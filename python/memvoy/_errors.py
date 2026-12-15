@@ -13,3 +13,11 @@ class InvalidHashKeyError(MemvoyError):
 
 class HashInputError(MemvoyError):
     """A value cannot be hashed (lone surrogate, non-JSON number, nesting too deep, wrong type)."""
+
+
+class InvalidEventError(MemvoyError):
+    """An event builder produced something that is not a non-empty JSON object without `seq`."""
+
+
+class RequestDeadlineError(MemvoyError, TimeoutError):
+    """A collector request exceeded its whole-request deadline (design 9.8)."""

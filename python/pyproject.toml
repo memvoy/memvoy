@@ -8,7 +8,11 @@ version = "0.0.0"
 description = "Memvoy SDK: metadata-only capture of AI agent memory activity"
 license = "Apache-2.0"
 requires-python = ">=3.10"
-dependencies = ["unicodedata2==15.1.0"]  # D2 exception: pins the Unicode version (design 9.4)
+dependencies = [
+    "unicodedata2==15.1.0",  # D2 exception: pins the Unicode version (design 9.4)
+    "orjson>=3,<4",  # event serialization on the caller thread (design 9.8, 9.9)
+    "zstandard>=0.23,<1",  # batch compression on the sender thread (design 9.8)
+]
 
 [project.optional-dependencies]
 dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1", "rfc8785==0.1.4", "cryptography==51.0.1", "unicodedata2==15.1.0"]
