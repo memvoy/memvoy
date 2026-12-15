@@ -135,7 +135,11 @@ def _object_allows_free_text(schema: dict, here: pathlib.Path) -> bool:
         _allows_free_text(v, here) for v in schema.get("properties", {}).values()
     ):
         return True
-    if schema.get("additionalProperties", True) is False or schema.get("unevaluatedProperties") is False:
+    # Only additionalProperties: false closes an object inside a map value. unevaluatedProperties:
+    # false also admits properties declared in allOf/anyOf/oneOf/$ref/if branches, which this lint
+    # does not walk, so it never counts as closed here (top-level events still use it with the
+    # common mixin; there it only closes the object, and the free-text rule does not apply).
+    if schema.get("additionalProperties", True) is False:
         return False
     return not _map_is_closed(schema, here)
 
@@ -247,6 +251,35 @@ _KEY = {"$ref": "../defs.json#/$defs/key_name"}
                 "type": "object",
                 "propertyNames": _KEY,
                 "additionalProperties": {"type": "array", "items": _LABEL},
+            },
+        },
+        # unevaluatedProperties: false with a branch that declares a free string (review of #19).
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "allOf": [{"properties": {"t": {"type": "string"}}}],
+                "unevaluatedProperties": False,
+            },
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "$ref": "../defs.json#/$defs/common",
+                "unevaluatedProperties": False,
+            },
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "properties": {"id": _ULID},
+                "oneOf": [{"properties": {"t": _LABEL}}],
+                "unevaluatedProperties": False,
             },
         },
     ],
