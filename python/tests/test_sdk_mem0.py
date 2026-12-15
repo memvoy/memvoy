@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import threading
 import types
 from pathlib import Path
 
@@ -40,7 +41,9 @@ class FakeProducer:
     def __init__(self) -> None:
         self.events: list[dict] = []
 
-    def capture(self, event: dict) -> None:
+    def capture(self, event: dict, finish=None, size: int = 0) -> None:
+        if finish is not None:
+            finish(event)  # the real producer runs this on its sender thread
         self.events.append(json.loads(json.dumps(event)))  # what orjson would serialize
 
 
@@ -298,6 +301,7 @@ def test_disabled_sdk_is_a_pure_pass_through(monkeypatch, fake_mem0):
     try:
         assert make(Memory).add("hello", user_id=USER) is ADD_RESULT
         assert make(Memory).search("q", filters={"user_id": USER}) == search_result(explain=False)
+        assert fake_mem0[-1] == ("search", {"filters": {"user_id": USER}})  # no forced explain (#45-4)
         assert fake.events == []
     finally:
         _config.reset_for_tests()
@@ -344,9 +348,15 @@ def test_p1_basic_p99_overhead_under_1ms(monkeypatch):
         {"role": "user", "content": "I really like green tea. I drink it every morning before work."},
         {"role": "assistant", "content": "Got it, I will remember that you prefer green tea."},
     ]
+    line = "Note {}: I really like green tea and drink it every morning before work."
+    sentences = [line.format(i) for i in range(110)]
+    long_input = " ".join(sentences)  # ~8 KB, ~110 sentences: hashed on the sender thread (review #45-1)
+    assert 7_500 < len(long_input) <= 8_192
     try:
         for call in (
             lambda: m.add(messages, user_id=USER),
+            lambda: m.add(long_input, user_id=USER),
+            lambda: m.add([{"role": "user", "content": long_input[:2048]}] * 4, user_id=USER),
             lambda: m.search("tea", filters={"user_id": USER}),
         ):
             p99s = []
@@ -356,8 +366,78 @@ def test_p1_basic_p99_overhead_under_1ms(monkeypatch):
                     t0 = time.perf_counter()
                     call()
                     samples.append(time.perf_counter() - t0)
+                    if len(real._queue) >= 100:  # the sender's share of the work is not timed here
+                        real._queue.clear()
+                        real._deferred_bytes = 0
                 samples.sort()
                 p99s.append(samples[int(len(samples) * 0.99)])
             assert min(p99s) < 0.001
     finally:
         _config.reset_for_tests()
+
+
+def test_reused_explicit_run_ref_gets_a_new_run_start(producer, fake_mem0):
+    """Review #45-3: run.end forgets the run, so the next run with the same ref starts again."""
+    for _ in range(2):
+        with memvoy.run(ref="req-42"):
+            make(Memory).add("hello", user_id=USER)
+    assert [e["kind"] for e in producer.events] == ["run.start", "memory.write", "run.end"] * 2
+
+
+def test_run_start_precedes_every_event_of_its_run_under_races(producer, fake_mem0):
+    """Review #45-2: run.start is queued under the seen-runs lock, so no racing event comes first."""
+    m = make(Memory)
+    for r in range(60):
+        barrier = threading.Barrier(8)
+
+        def call(r: int = r, barrier: threading.Barrier = barrier) -> None:
+            barrier.wait()
+            m.add("hello", user_id=USER, run_id=f"race-{r}")
+
+        threads = [threading.Thread(target=call) for _ in range(8)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    for r in range(60):
+        kinds = [e["kind"] for e in producer.events if e["run"]["ref"] == HASHER.native(f"race-{r}")]
+        assert kinds and kinds[0] == "run.start" and kinds.count("run.start") == 1, kinds
+
+
+def test_rejected_ids_stay_off_the_wire(producer, fake_mem0, monkeypatch):
+    """Review #45-5: on error the caller's memory_id may be free text: no outputs are recorded."""
+
+    def reject(self, memory_id, *a, **kw):
+        raise ValueError("bad id")
+
+    monkeypatch.setattr(mem0.Memory, "update", reject)
+    monkeypatch.setattr(mem0.Memory, "delete", reject)
+    m = make(Memory)
+    for call in (lambda: m.update(CANARY + " call the bank", text="x"), lambda: m.delete(CANARY + " note")):
+        with pytest.raises(ValueError):
+            call()
+    writes = [e for e in producer.events if e["kind"] == "memory.write"]
+    assert [(e["op"], e["status"], "outputs" in e) for e in writes] == [
+        ("update", "error", False),
+        ("delete", "error", False),
+    ]
+    assert CANARY not in json.dumps(producer.events)
+    valid(producer.events)
+
+
+def test_scope_values_are_stripped_like_mem0(producer, fake_mem0):
+    """Review #45-6: Mem0 strips entity ids, so " u1 " and "u1" are one native id."""
+    m = make(Memory)
+    m.add("hello", user_id=" u1 ")
+    m.search("q", filters={"user_id": "u1 "})
+    m.delete_all(user_id="\tu1")
+    assert [e["scope"]["user_id"]["v"] for e in producer.events if "scope" in e] == ["u1"] * 3
+
+
+def test_reranked_only_with_a_configured_reranker(producer, fake_mem0):
+    """Review #45 nit: rerank=True without a reranker is not a rerank."""
+    m = make(Memory)
+    m.search("q", filters={"user_id": USER}, rerank=True)
+    m.reranker = object()
+    m.search("q", filters={"user_id": USER}, rerank=True)
+    assert [e["reranked"] for e in producer.events if e["kind"] == "memory.read"] == [False, True]

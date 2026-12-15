@@ -54,6 +54,7 @@ MAX_RETRY_AFTER_S = 3600.0
 MAX_DROPPED_RANGES = 1000  # schemas/v1/defs.json seq_ranges maxItems
 MAX_RESPONSE_BYTES = 64 * 1024
 CONTENT_TYPE = "application/vnd.memvoy.batch+json"
+MAX_DEFERRED_BYTES = 16 * 1024 * 1024  # text held for sender-side hashing; past it, hash on the caller
 
 
 def _utc_now(clock: Callable[[], float]) -> str:
@@ -197,6 +198,15 @@ class HttpTransport:
 
 
 @dataclass
+class _Pending:
+    """An event whose content hashes and fingerprints the sender thread computes (design 9.9)."""
+
+    event: dict[str, object]
+    finish: Callable[[dict[str, object]], None]
+    size: int
+
+
+@dataclass
 class _Batch:
     events: list[tuple[int, bytes]]
     priority: str = "live"
@@ -234,7 +244,8 @@ class Producer:
         self._producer_header: dict[str, object] | None = None  # built on the sender thread
         # Shared with caller threads; guarded by _lock (held for a few hundred ns, never during I/O).
         self._lock = threading.Lock()
-        self._queue: deque[tuple[int, bytes]] = deque()
+        self._queue: deque[tuple[int, bytes | _Pending]] = deque()
+        self._deferred_bytes = 0
         self._next_seq = 0
         self._in_flight = 0  # events taken by the sender and not yet acknowledged or discarded
         self._caller_dropped: list[list[int]] = []  # ranges, so a long outage costs O(1) memory
@@ -253,15 +264,35 @@ class Producer:
 
     # ---- caller thread ---------------------------------------------------------------------------
 
-    def capture(self, event: dict[str, object]) -> None:
+    def capture(
+        self,
+        event: dict[str, object],
+        finish: Callable[[dict[str, object]], None] | None = None,
+        size: int = 0,
+    ) -> None:
         """Queue one event built by an allowlisted builder (it must have `kind` and no `seq`).
 
         Serialization happens before a seq is taken, so an event that cannot be serialized leaves no
-        hole in the numbering. Raises only for such an event (the hook boundary catches it)."""
+        hole in the numbering. Raises only for such an event (the hook boundary catches it).
+
+        `finish` completes the event on the sender thread: content hashes and fingerprints of `size`
+        characters of text, which cost far more than the 1 ms caller budget (design 9.9). The event is
+        then serialized there; a failure is reported as a dropped seq. Above MAX_DEFERRED_BYTES of text
+        waiting, `finish` runs here instead, so a backlog cannot hold unbounded text in memory."""
         if "seq" in event:
             raise InvalidEventError("event must not carry seq")
-        body = orjson.dumps(event)
-        if len(body) <= 2 or not body.startswith(b'{"'):
+        if finish is not None:
+            with self._lock:
+                room = self._deferred_bytes + size <= MAX_DEFERRED_BYTES
+            if not room:
+                finish(event)
+                finish = None
+        item: bytes | _Pending
+        if finish is None:
+            body = orjson.dumps(event)
+            if len(body) <= 2 or not body.startswith(b'{"'):
+                raise InvalidEventError("event must be a non-empty object")
+        elif not isinstance(event, dict) or not event:
             raise InvalidEventError("event must be a non-empty object")
         with self._lock:
             seq = self._next_seq
@@ -274,7 +305,12 @@ class Producer:
                     dropped.append([seq, seq])
                 self.dropped_total += 1
                 return
-            self._queue.append((seq, b'{"seq":%d,' % seq + body[1:]))
+            if finish is None:
+                item = b'{"seq":%d,' % seq + body[1:]
+            else:
+                item = _Pending(event, finish, size)
+                self._deferred_bytes += size
+            self._queue.append((seq, item))
             full = len(self._queue) >= self._batch_events
         if full:
             self._wake.set()
@@ -335,12 +371,27 @@ class Producer:
             self._send(_Batch(events))
 
     def _take(self) -> list[tuple[int, bytes]]:
-        out: list[tuple[int, bytes]] = []
         with self._lock:
             n = min(len(self._queue), self._batch_events)
             self._in_flight += n
-            for _ in range(n):
-                out.append(self._queue.popleft())
+            taken = [self._queue.popleft() for _ in range(n)]
+        out: list[tuple[int, bytes]] = []
+        for seq, item in taken:
+            if isinstance(item, bytes):
+                out.append((seq, item))
+                continue
+            with self._lock:
+                self._deferred_bytes -= item.size
+            try:
+                item.finish(item.event)
+                body = orjson.dumps(item.event)
+                out.append((seq, b'{"seq":%d,' % seq + body[1:]))
+            except Exception as exc:  # noqa: BLE001 - one bad event must not stop the sender
+                logger.warning("memvoy: event dropped while finishing it (%s)", type(exc).__name__)
+                with self._lock:
+                    self._in_flight -= 1
+                    self.dropped_total += 1
+                self._add_dropped([seq])
         return out
 
     def _collect_dropped(self) -> None:
@@ -482,6 +533,11 @@ def _merge(ranges: list[list[int]]) -> list[list[int]]:
 
 _create_lock = threading.Lock()
 _producer: Producer | None = None
+
+
+def current() -> Producer | None:
+    """The process producer if one was created, without creating it."""
+    return _producer
 
 
 def get(settings: Settings) -> Producer | None:

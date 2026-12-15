@@ -80,15 +80,12 @@ def _model(memory: Any, hasher: Hasher, prompt: object) -> dict[str, str]:
     return out
 
 
-def _text_fields(hasher: Hasher, text: object, out: dict[str, object], key: str = "content_hash") -> None:
-    if isinstance(text, str):
-        out[key] = hasher.content(text)
-        fps = hasher.fingerprints(text)
-        if fps:
-            out["fps"] = fps
+def _entity(value: object) -> object:
+    """Scope values as Mem0 stores them: it strips entity ids (mem0 `_validate_entity_id`)."""
+    return value.strip() if isinstance(value, str) else value
 
 
-def _inputs(hasher: Hasher, messages: object) -> list[dict[str, object]]:
+def _inputs(text: _events.TextJobs, messages: object) -> list[dict[str, object]]:
     if isinstance(messages, str):
         messages = [{"role": "user", "content": messages}]
     elif isinstance(messages, dict):
@@ -103,7 +100,7 @@ def _inputs(hasher: Hasher, messages: object) -> list[dict[str, object]]:
         if role not in ROLES or not isinstance(content, str):
             continue  # vision parts and unknown roles carry no text we can hash exactly
         item: dict[str, object] = {"role": role}
-        _text_fields(hasher, content, item, "hash")
+        text.add(content, item, "hash")
         item["len"] = len(content)
         out.append(item)
     return out
@@ -129,11 +126,14 @@ def _write(
     metadata: object = None,
     prompt: object = None,
     exc: BaseException | None = None,
+    text: _events.TextJobs | None = None,
 ) -> None:
     current = _events.active()
     if current is None:
         return
     settings, hasher = current
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
+    text = text if text is not None else _events.TextJobs(hasher)
     event: dict[str, object] = {
         "kind": "memory.write",
         "op_id": new_ulid(),
@@ -142,7 +142,7 @@ def _write(
         "scope": _events.scope(hasher, scope_values),
     }
     if inputs_from is not None:
-        event["inputs"] = _inputs(hasher, inputs_from)
+        event["inputs"] = _inputs(text, inputs_from)
         sources = _sources(settings, hasher, metadata)
         if sources:
             event["sources"] = sources
@@ -164,10 +164,11 @@ def _write(
         call_agent=agent_id if isinstance(agent_id, str) else None,
         framework_ref=run_id,
         framework="mem0" if run_id is not None else "none",
+        text=text,
     )
 
 
-def _write_outputs(hasher: Hasher, result: object) -> list[dict[str, object]]:
+def _write_outputs(hasher: Hasher, text: _events.TextJobs, result: object) -> list[dict[str, object]]:
     items = result.get("results") if isinstance(result, dict) else None
     out: list[dict[str, object]] = []
     for item in (items if isinstance(items, list) else [])[:MAX_RESULTS]:
@@ -178,7 +179,7 @@ def _write_outputs(hasher: Hasher, result: object) -> list[dict[str, object]]:
         if native_id is None or event not in EVENTS:
             continue
         output: dict[str, object] = {"native_id": native_id, "event": event}
-        _text_fields(hasher, item.get("memory"), output)
+        text.add(item.get("memory"), output)
         out.append(output)
     return out
 
@@ -204,6 +205,7 @@ def _read(
     if current is None:
         return
     settings, hasher = current
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
     event: dict[str, object] = {
         "kind": "memory.read",
         "op_id": new_ulid(),
@@ -287,7 +289,10 @@ def _after_add(
     m: Any, messages: object, kw: dict[str, Any], result: object, exc: BaseException | None
 ) -> None:
     current = _events.active()
-    outputs = _write_outputs(current[1], result) if current is not None and exc is None else []
+    if current is None:
+        return
+    text = _events.TextJobs(current[1])
+    outputs = _write_outputs(current[1], text, result) if exc is None else []
     _write(
         m,
         "add",
@@ -297,6 +302,7 @@ def _after_add(
         metadata=kw.get("metadata"),
         prompt=kw.get("prompt"),
         exc=exc,
+        text=text,
     )
 
 
@@ -310,7 +316,8 @@ def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> 
         query=query,
         filters=filters,
         top_k=kw.get("top_k", 20),
-        reranked=bool(kw.get("rerank", False)),
+        # Mem0 reranks only with a configured reranker (and silently falls back if it raises).
+        reranked=bool(kw.get("rerank", False)) and getattr(m, "reranker", None) is not None,
     )
 
 
@@ -334,28 +341,31 @@ def _after_update(m: Any, memory_id: object, kw: dict[str, Any], exc: BaseExcept
     current = _events.active()
     if current is None:
         return
-    pair = _events.native(current[1], memory_id)
+    text = _events.TextJobs(current[1])
+    # On error Mem0 may have rejected the id: it is caller input, not a store id, so it stays off the wire.
+    pair = _events.native(current[1], memory_id) if exc is None else None
     output: dict[str, object] = {"native_id": pair, "event": "UPDATE"} if pair is not None else {}
-    text = kw.get("text") if kw.get("text") is not None else kw.get("data")
     if output:
-        _text_fields(current[1], text, output)
-    _write(
-        m, "update", scope_values={}, outputs=[output] if output else [], metadata=kw.get("metadata"), exc=exc
-    )
+        text.add(kw.get("text") if kw.get("text") is not None else kw.get("data"), output)
+    outputs = [output] if output else []
+    _write(m, "update", scope_values={}, outputs=outputs, metadata=kw.get("metadata"), exc=exc, text=text)
 
 
 def _after_delete(m: Any, memory_id: object, exc: BaseException | None) -> None:
     current = _events.active()
     if current is None:
         return
-    pair = _events.native(current[1], memory_id)
+    pair = _events.native(current[1], memory_id) if exc is None else None  # as in _after_update
     outputs: list[dict[str, object]] = [{"native_id": pair, "event": "DELETE"}] if pair is not None else []
     _write(m, "delete", scope_values={}, outputs=outputs, exc=exc)
 
 
 def _search_kwargs(kwargs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
-    """Force explain=True so scores are captured; report whether the caller asked for it (C19)."""
+    """Force explain=True so scores are captured (C19), only while capture is on; report whether the
+    caller asked for it. Disabled, the call goes to Mem0 untouched."""
     asked = bool(kwargs.get("explain", False))
+    if _events.active() is None:
+        return kwargs, True
     return {**kwargs, "explain": True}, asked
 
 

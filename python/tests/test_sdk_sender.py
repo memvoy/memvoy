@@ -458,3 +458,47 @@ def test_ack_after_merge_does_not_resend_acked_ranges(collector):
     assert p._dropped_ranges == [[0, 2]]
     p._acknowledged(batch)
     assert p._dropped_ranges == [[2, 2]]
+
+
+def test_deferred_finish_runs_on_the_sender_thread(collector, started):
+    """Review #45-1: text hashing is deferred to the sender; the caller only queues the event."""
+    threads: list[str] = []
+
+    def finish(e: dict) -> None:
+        threads.append(threading.current_thread().name)
+        e["framework"] = "mem0"
+
+    p = make(collector)
+    p.capture(event(0), finish, 10)
+    assert threads == [] and p._deferred_bytes == 10
+    started(p)
+    collector.wait_for(lambda bs: len(bs) == 1)
+    assert threads == ["memvoy-sender"] and p._deferred_bytes == 0
+    assert collector.batches[0]["events"][0]["framework"] == "mem0"
+    assert collector.batches[0]["events"][0]["seq"] == 0
+
+
+def test_deferred_finish_failure_is_an_exact_drop(collector, started):
+    def boom(e: dict) -> None:
+        raise ValueError(CANARY)
+
+    p = make(collector)
+    p.capture(event(0))
+    p.capture(event(1), boom, 1)
+    p.capture(event(2))
+    started(p)
+    collector.wait_for(lambda bs: len(bs) == 1)
+    assert [e["seq"] for e in collector.batches[0]["events"]] == [0, 2]
+    assert collector.batches[0]["batch"]["dropped"] == [[1, 1]]  # known before the batch was built
+    eventually(lambda: p.status()["dropped"] == 1)
+
+
+def test_deferred_text_is_bounded(collector, monkeypatch):
+    """Past MAX_DEFERRED_BYTES waiting, finish runs on the caller instead of holding more text."""
+    monkeypatch.setattr(_producer, "MAX_DEFERRED_BYTES", 100)
+    ran: list[int] = []
+    p = make(collector)
+    p.capture(event(0), lambda e: ran.append(0), 80)
+    p.capture(event(1), lambda e: ran.append(1), 80)
+    assert ran == [1] and p._deferred_bytes == 80
+    assert isinstance(p._queue[1][1], bytes)
