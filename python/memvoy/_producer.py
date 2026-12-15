@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import socket
 import ssl
@@ -80,6 +81,8 @@ MAX_DEFERRED_CHARS = 16 * 1024 * 1024  # text waiting for sender-side hashing (s
 REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
 FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
+_SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.json producer.sdk
+_REJECT_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a constant code, never a message
 SPILL_GRACE_S = 2.0  # at exit, after the send budget: time left to write the rest to the spill file
 
 
@@ -139,7 +142,9 @@ class Response:
 class HttpTransport:
     """One keep-alive connection to the collector, used only by the sender thread."""
 
-    def __init__(self, settings: Settings, deadline_s: float = REQUEST_DEADLINE_S) -> None:
+    def __init__(
+        self, settings: Settings, deadline_s: float = REQUEST_DEADLINE_S, user_agent: str = SDK_NAME
+    ) -> None:
         """Cheap: parses the endpoint only. The TLS context (which reads CA files) is built on the
         first connect, on the sender thread (P5)."""
         assert settings.endpoint is not None and settings.token is not None
@@ -152,7 +157,7 @@ class HttpTransport:
             "Authorization": "Bearer " + settings.token,
             "Content-Type": CONTENT_TYPE,
             "Content-Encoding": "zstd",
-            "User-Agent": SDK_NAME,
+            "User-Agent": user_agent,
         }
         self._tls_ca = settings.tls_ca
         self._ssl: ssl.SSLContext | None = None
@@ -271,7 +276,8 @@ class _Part:
 
 
 class Producer:
-    """One per process (a forked child gets its own, #26). Thread-safe `capture`; one sender thread."""
+    """One per process for the SDK (a forked child gets its own, #26), one per connector instance in the
+    data plane (`memvoy_connectors.Emitter`). Thread-safe `capture`; one sender thread."""
 
     def __init__(
         self,
@@ -283,9 +289,17 @@ class Producer:
         heartbeat_s: float = HEARTBEAT_S,
         backoff_base_s: float = BACKOFF_BASE_S,
         schema_retry_s: float = SCHEMA_RETRY_S,
+        kind: str = "sdk",
+        sdk: str = SDK_NAME,
     ) -> None:
+        """`kind` and `sdk` go in the batch `producer` header: a connector instance is its own producer
+        (design 10.1) with kind "connector" and no agent."""
         assert settings.enabled and settings.hasher is not None
+        if kind not in ("sdk", "connector") or not _SDK_LABEL.fullmatch(sdk):
+            raise ValueError("bad producer kind or sdk label")
         self.id = new_ulid()
+        self.kind = kind
+        self._sdk = sdk
         self._settings = settings
         self._capacity = settings.queue_events
         self._batch_events = settings.batch_events
@@ -337,6 +351,7 @@ class Producer:
         self.dropped_total = 0
         self.last_status: int | None = None
         self.last_error_class: str | None = None
+        self.last_reject: str | None = None  # collector error code of the last refused (400) batch
 
     # ---- caller thread ---------------------------------------------------------------------------
 
@@ -405,6 +420,15 @@ class Producer:
             if self._thread.is_alive():
                 return
         self._close_files()
+
+    def wait_for_room(self, timeout: float) -> bool:
+        """Block until the queue has room for one more event (connectors, which may wait; the SDK
+        hot path never calls this). False after `timeout` s without room."""
+        with self._done:
+            return self._done.wait_for(
+                lambda: self._closing or len(self._queue) + self._in_flight < self._capacity,
+                max(0.0, timeout),
+            )
 
     def flush(self, timeout: float = 0.5) -> bool:
         """Send what is queued now and wait up to `timeout` s. True when every event captured so far
@@ -513,6 +537,7 @@ class Producer:
             "spill_bytes": spill.spilled_bytes if (spill := self._spill) is not None else 0,
             "last_status": self.last_status,
             "last_error_class": self.last_error_class,
+            "last_reject": self.last_reject,
         }
 
     # ---- sender thread ---------------------------------------------------------------------------
@@ -794,15 +819,18 @@ class Producer:
         if self._producer_header is None:
             hasher = self._settings.hasher
             assert hasher is not None
-            self._producer_header = {
-                "id": self.id,
-                "kind": "sdk",
-                "agent": self._settings.agent or "unknown",
-                "sdk": SDK_NAME,
-                "host_hash": hasher.host(socket.gethostname()),
-                "started_at": self._started_at,
-                "max_buffer_events": self._capacity,
-            }
+            header: dict[str, object] = {"id": self.id, "kind": self.kind}
+            if self.kind == "sdk":
+                header["agent"] = self._settings.agent or "unknown"
+            header.update(
+                {
+                    "sdk": self._sdk,
+                    "host_hash": hasher.host(socket.gethostname()),
+                    "started_at": self._started_at,
+                    "max_buffer_events": self._capacity,
+                }
+            )
+            self._producer_header = header
         return self._producer_header
 
     def _body(self, batch: _Batch) -> bytes:
@@ -846,7 +874,7 @@ class Producer:
         self._last_send = time.monotonic()
         self._probe = False
         if self._transport is None:
-            self._transport = HttpTransport(self._settings)
+            self._transport = HttpTransport(self._settings, user_agent=self._sdk)
         try:
             resp = self._transport.post(self._compressor.compress(self._body(batch)), until)
         except (OSError, http.client.HTTPException) as exc:
@@ -860,6 +888,8 @@ class Producer:
             logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
             self._retry_later(batch, None, delay=self._schema_retry_s)
         elif resp.status == 400:
+            code = error_code(resp.body)
+            self.last_reject = code if code is not None and _REJECT_CODE.fullmatch(code) else "unknown"
             self._discard(batch)
             self._attempt += 1  # dropped ranges then wait for the next batch or heartbeat (no hot loop)
             logger.warning("memvoy: collector rejected a batch of %d events", len(batch.events))
