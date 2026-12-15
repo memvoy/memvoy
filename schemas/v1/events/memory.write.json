@@ -46,7 +46,7 @@
         "type": "object",
         "properties": {
           "kind": {"$ref": "../defs.json#/$defs/key_name"},
-          "ref": {"$ref": "../defs.json#/$defs/ref_token"},
+          "ref": {"$ref": "../defs.json#/$defs/native"},
           "resolver": {"$ref": "../defs.json#/$defs/key_name"}
         },
         "required": ["kind", "ref"],
