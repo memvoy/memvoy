@@ -19,9 +19,11 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 ## Rules
 
 **Canonical JSON (§5.13).** RFC 8785, applied to the raw input bytes. Reject, never repair: invalid UTF-8,
-duplicate object keys (at any depth), lone surrogates, NaN/Infinity, trailing data, and **any number whose value
-is outside ±(2^53−1)**, integer or not, however it is spelled (`1e20`, `100000000000000000000` and
-`9007199254740992.0` are all rejected). Canonical output therefore re-canonicalizes to itself. Never canonicalize by decoding into a generic map and re-encoding (that hides
+a top level that is not an object or array, duplicate object keys (at any depth), lone surrogates, NaN/Infinity,
+trailing data, and **any number whose value, after rounding to the nearest binary64, is outside ±(2^53−1)**,
+integer or not, however it is spelled (`9007199254740991.4` rounds to 2^53−1 and is accepted;
+`9007199254740991.6` rounds to 2^53 and is rejected, as are `1e20`, `100000000000000000000` and
+`9007199254740992.0`). Canonical output therefore re-canonicalizes to itself. Never canonicalize by decoding into a generic map and re-encoding (that hides
 duplicates and lone surrogates).
 
 **Hash root (`MEMVOY_HMAC_KEY`, §9.1).** Exactly `mvk1.<tenant>.<kid>.<secret>`, matched in full by

@@ -41,6 +41,9 @@ func load(t *testing.T, group string, v any) {
 // lone surrogates, invalid UTF-8, NaN and overflow; numbers whose value is
 // beyond ±(2^53-1) are rejected here, however they are spelled.
 func canon(raw []byte) ([]byte, error) {
+	if t := bytes.TrimLeft(raw, " \t\r\n"); len(t) == 0 || (t[0] != '{' && t[0] != '[') {
+		return nil, errors.New("top level must be an object or array")
+	}
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
 	for {
