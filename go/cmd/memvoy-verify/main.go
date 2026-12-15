@@ -9,6 +9,11 @@
 // 0 verified and every entry covered by a signed checkpoint, 1 verification
 // failed, 2 usage or I/O error, 3 consistent but some entries are not covered
 // by any signed checkpoint (0 instead with --allow-unsigned-tail).
+//
+// A ledger that records a database restore (design §7.11) is never reported
+// as OK: the status line reads ACKNOWLEDGED_RESTORE, a RESTORE line gives the
+// details, and stderr says acknowledged_restore. The exit status is still 0
+// when every entry is signed.
 package main
 
 import (
@@ -100,10 +105,27 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	for _, r := range res.Redactions {
 		_, _ = fmt.Fprintf(stdout, "REDACTED entry seq=%d by %s\n", r.Seq, r.RedactedBy)
 	}
+	for _, r := range res.Rotations {
+		if r.SignedAt > 0 {
+			_, _ = fmt.Fprintf(stdout, "KEY_ROTATION entry seq=%d old=%s new=%s signed_at=%d\n", r.Seq, r.OldKey, r.NewKey, r.SignedAt)
+		} else {
+			_, _ = fmt.Fprintf(stdout, "KEY_ROTATION entry seq=%d old=%s new=%s not yet signed (trust stays on the old key)\n", r.Seq, r.OldKey, r.NewKey)
+		}
+	}
+	for _, r := range res.Restores {
+		_, _ = fmt.Fprintf(stdout, "RESTORE acknowledged restore at seq=%d: seqs from %d were re-issued; %d lost unanchored checkpoints, at least %d unanchored entries lost\n",
+			r.Seq, r.ReissuedFrom, r.LostCheckpoints, r.LostEntries)
+	}
 	complete := res.SignedThrough == res.Entries
+	restored := len(res.Restores) > 0
 	if complete || *allowTail {
-		_, _ = fmt.Fprintf(stdout, "OK entries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
-			res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
+		// An acknowledged restore is never reported as OK: entries were lost.
+		status := "OK"
+		if restored {
+			status = "ACKNOWLEDGED_RESTORE"
+		}
+		_, _ = fmt.Fprintf(stdout, "%s entries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
+			status, res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
 	}
 	if !complete {
 		_, _ = fmt.Fprintf(stdout, "UNSIGNED entries=%d..%d not covered by any checkpoint\n", res.SignedThrough, res.Entries-1)
@@ -114,6 +136,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 			_, _ = fmt.Fprintln(stderr, "unsigned_tail")
 			return exitIncomplete
 		}
+	}
+	if restored {
+		_, _ = fmt.Fprintln(stderr, string(verify.StatusAcknowledgedRestore))
 	}
 	return exitOK
 }

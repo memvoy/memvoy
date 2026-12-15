@@ -3,10 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/memvoy/memvoy/go/internal/testledger"
 )
@@ -96,5 +98,68 @@ func TestCLIForkAfterLastCheckpoint(t *testing.T) {
 	if code != exitIncomplete || !strings.Contains(out, "UNSIGNED entries=100..199 not covered by any checkpoint") ||
 		strings.Contains(out, "OK ") || !strings.Contains(errs, "unsigned_tail") {
 		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+}
+
+// An acknowledged restore is a separate verdict: never "OK", exit 0 only
+// when every entry is signed.
+func TestCLIAcknowledgedRestoreAndRotation(t *testing.T) {
+	a, err := testledger.NewKey("memvoy-ledger-a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, err := testledger.NewKey("memvoy-ledger-b", 2)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	l := testledger.NewBuilder()
+	steps := []func() error{
+		func() error { return l.Fill(10) },
+		func() error {
+			return l.Add("ledger.key_rotate", fmt.Sprintf(`{"kind":"ledger.key_rotate","new_key_name":%q,"new_public_key":%q,"old_key_name":%q}`, b.Name, b.VerifierKey, a.Name))
+		},
+		func() error { return l.Fill(4) },
+	}
+	for _, s := range steps {
+		if err := s(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cp15, err := l.Sign(a, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	head := l.Hash()
+	l.SetClock(t0.Add(time.Hour))
+	if err := l.Add("ledger.restore", fmt.Sprintf(`{"anchored_tree_size":15,"backup_time":"2026-12-12T03:00:00Z","db_head_before":{"head_hash":%q,"next_seq":15},"kind":"ledger.restore","operator":"01JF2Y7A1B2C3D4E5F6G7H8J9K","reason_code":"incident","reissued_from_seq":15}`, head)); err != nil {
+		t.Fatal(err)
+	}
+	if err := l.Fill(4); err != nil {
+		t.Fatal(err)
+	}
+	cp20, err := l.Sign(b, t0.Add(2*time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	export := write(t, "export.jsonl", l.Export())
+	args := []string{"--key", a.VerifierKey, "--origin", testledger.Origin, "--checkpoint", write(t, "15.note", cp15)}
+
+	code, out, errs := runCLI(t, nil, append(append(append([]string{}, args...), "--checkpoint", write(t, "20.note", cp20)), export)...)
+	if code != exitOK || strings.Contains(out, "OK ") || !strings.Contains(out, "ACKNOWLEDGED_RESTORE entries=20 signed_through=20") ||
+		!strings.Contains(out, "RESTORE acknowledged restore at seq=15: seqs from 15 were re-issued") ||
+		!strings.Contains(out, "KEY_ROTATION entry seq=10 old=memvoy-ledger-a new=memvoy-ledger-b signed_at=15") ||
+		strings.TrimSpace(errs) != "acknowledged_restore" {
+		t.Fatalf("signed: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	// The restore is in the unsigned tail: exit 3, still never OK.
+	code, out, errs = runCLI(t, nil, append(append([]string{}, args...), export)...)
+	if code != exitIncomplete || strings.Contains(out, "OK ") || !strings.Contains(out, "RESTORE acknowledged restore at seq=15") ||
+		!strings.Contains(errs, "unsigned_tail") {
+		t.Fatalf("unsigned: code=%d stdout=%q stderr=%q", code, out, errs)
+	}
+	code, out, _ = runCLI(t, nil, append(append(append([]string{}, args...), "--allow-unsigned-tail"), export)...)
+	if code != exitOK || strings.Contains(out, "OK ") || !strings.Contains(out, "ACKNOWLEDGED_RESTORE entries=20 signed_through=15") {
+		t.Fatalf("tail allowed: code=%d stdout=%q", code, out)
 	}
 }
