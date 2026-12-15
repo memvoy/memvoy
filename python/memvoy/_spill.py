@@ -10,7 +10,9 @@ exact numbering. Metadata only: the events are the same allowlisted events the s
 (never the token itself; not the endpoint, so a moved collector URL does not strand files). Several
 services on one host can share the spill directory with different tokens; a process adopts only orphans
 with its own destination, so events are never uploaded under another token, where the collector would
-reject them (lost) or bind them to the wrong tenant.
+reject them (lost) or bind them to the wrong tenant. A foreign file nobody has touched for
+`FOREIGN_TTL_S` (its token was likely rotated or revoked) is deleted with a warning, so it cannot hold
+the directory cap forever; by then the collector has turned its holes into final gaps (PC-14).
 
 The owning process holds an exclusive `flock` on its file for its whole life. A file whose lock can be
 taken belongs to a dead process: the next SDK process on the host adopts it, uploads it under the
@@ -29,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import logging
 import os
 import stat
 import struct
@@ -53,8 +56,10 @@ SUFFIX = ".spill"
 TMP_SUFFIX = ".spill.tmp"
 MAX_HEADER_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 64 * MB
+FOREIGN_TTL_S = 24 * 3600.0  # the collector's pending-hole window (PC-14)
 STALE_TMP_S = 60.0  # a younger `.spill.tmp` may be between create and flock in another process
 _LEN = struct.Struct(">I")
+logger = logging.getLogger(__name__)
 _datasync = getattr(os, "fdatasync", os.fsync)  # no fdatasync on macOS
 _FLAGS = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
@@ -305,8 +310,9 @@ class SpillFile:
 
 def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
     """The first spill file in `directory` whose lock can be taken and whose destination is `dest`.
-    Files of another destination are left for a process with that token. Stale
-    `.spill.tmp` files (a crash between create and rename, header at most) are deleted on the way."""
+    Files of another destination are left for a process with that token, unless unmodified for
+    `FOREIGN_TTL_S`: those are deleted. Stale `.spill.tmp` files (a crash between create and rename,
+    header at most) are deleted on the way."""
     try:
         names = sorted(os.listdir(directory))
     except (FileNotFoundError, NotADirectoryError):
@@ -330,5 +336,13 @@ def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
                 continue
             if found.destination is None or found.destination == dest:
                 return found  # an unreadable header comes back with nothing pending: the caller deletes it
-            found.close(unlink=False)
+            expired = False
+            with suppress(OSError):
+                expired = time.time() - os.fstat(found.fd).st_mtime > FOREIGN_TTL_S
+            if expired:
+                logger.warning(
+                    "memvoy: deleted a spill file of another ingest token unused for 24 h (%d bytes)",
+                    found.spilled_bytes,
+                )
+            found.close(unlink=expired)
     return None

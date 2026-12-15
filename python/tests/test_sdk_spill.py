@@ -296,6 +296,25 @@ def test_orphan_of_another_token_is_left_for_its_owner(collector, tmp_path):
         p.stop()
 
 
+def test_foreign_orphan_unused_for_a_day_is_deleted(tmp_path, caplog):
+    """After a token rotation nobody can upload the old token's files: they must not hold the 1 GB
+    directory cap forever."""
+    spill_dir = tmp_path / "spill"
+    donor = make("http://127.0.0.1:9", tmp_path / "unused")
+    header = {
+        "destination": _spill.destination("mv_ingest_old"),
+        "producer": dict(donor._header(), id=ORPHAN_ID),
+    }
+    path = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", frame_of(range(3)))
+    assert _spill.find_orphan(str(spill_dir), None, donor._destination()) is None
+    assert path.exists()  # a recent foreign file is kept for its owner
+    old = path.stat().st_mtime - _spill.FOREIGN_TTL_S - 1
+    os.utime(path, (old, old))
+    assert _spill.find_orphan(str(spill_dir), None, donor._destination()) is None
+    assert not path.exists()
+    assert "another ingest token" in caplog.text
+
+
 def seq_event(seq: int) -> tuple[int, bytes]:
     return seq, json.dumps(dict(event(seq), seq=seq), separators=(",", ":")).encode()
 
