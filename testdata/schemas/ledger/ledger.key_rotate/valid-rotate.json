@@ -1,0 +1,6 @@
+{
+  "kind": "ledger.key_rotate",
+  "old_key_name": "memvoy-ledger-202612",
+  "new_key_name": "memvoy-ledger-202701",
+  "new_public_key": "memvoy-ledger-202701+0a1b2c3d+AR6vOXqmOUD8D67cfwCaosW2jsuRycG90plm30nbkn6D"
+}

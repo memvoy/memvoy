@@ -1,0 +1,9 @@
+{
+  "kind": "ledger.restore",
+  "backup_time": "2026-12-12T03:00:00Z",
+  "db_head_before": {"next_seq": 1200, "head_hash": "aaa9402664f1a41f40ebbc52c9993eb66aeb366602958fdfaa283b71e64db123"},
+  "anchored_tree_size": 1234,
+  "reissued_from_seq": 1234,
+  "operator": "ops@example.com",
+  "reason_code": "incident"
+}

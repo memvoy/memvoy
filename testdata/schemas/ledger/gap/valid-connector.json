@@ -1,0 +1,11 @@
+{
+  "seq": 960,
+  "kind": "gap",
+  "ts": "2026-12-13T03:00:00.000000Z",
+  "source": "connector",
+  "reason": "poll_window",
+  "count_exact": null,
+  "count_max": 40,
+  "time_from": "2026-12-13T01:00:00Z",
+  "time_to": "2026-12-13T01:05:00Z"
+}

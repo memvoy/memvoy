@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 
+import ledgerschemas
 import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -61,43 +62,225 @@ def _object_nodes(node, where="#"):
 EXEMPT = ("x-memvoy-open", "x-memvoy-mixin")
 
 
-def _resolve(ref: str, here: pathlib.Path) -> dict:
+DEFS = SCHEMAS / "defs.json"
+# Map values that are strings must be one of these id formats (or an enum/const).
+ID_DEFS = frozenset({"ulid", "uuid", "sha256_hex", "keyed_hash", "fingerprint", "key_name"})
+# native {v, h} is the wire's one sanctioned carrier of a plaintext native id (design 5.2): the
+# sequencer moves it to native_id and ledgers a ULID, and no ledger schema admits it.
+CARRIER_DEFS = frozenset({"native"})
+
+
+def _resolve(ref: str, here: pathlib.Path) -> tuple[pathlib.Path, dict]:
     file, _, frag = ref.partition("#")
-    doc = _load((here.parent / file).resolve()) if file else _load(here)
+    path = (here.parent / file).resolve() if file else here
+    doc = _load(path)
     for part in frag.strip("/").split("/") if frag else []:
         doc = doc[part]
-    return doc
+    return path, doc
 
 
-def _allows_strings(schema, here: pathlib.Path) -> bool:
+def _def_name(ref: str, here: pathlib.Path) -> str | None:
+    """The defs.json definition a $ref names, or None if it points anywhere else."""
+    file, _, frag = ref.partition("#")
+    path = (here.parent / file).resolve() if file else here
+    if path != DEFS or not frag.startswith("/$defs/"):
+        return None
+    name = frag.removeprefix("/$defs/")
+    return name if "/" not in name else None
+
+
+def _keys_constrained(names, here: pathlib.Path) -> bool:
+    """propertyNames must be an enum, a const, or $ref key_name; nothing else."""
+    if not isinstance(names, dict):
+        return False
+    if "$ref" in names:
+        return _def_name(names["$ref"], here) == "key_name"
+    return "enum" in names or "const" in names
+
+
+def _allows_free_text(schema, here: pathlib.Path) -> bool:
+    """True unless every string admitted, at any depth, is an enum/const value or an allowlisted id."""
     if schema is False:
         return False
     if schema is True or not isinstance(schema, dict):
         return True
     if "$ref" in schema:
-        return _allows_strings(_resolve(schema["$ref"], here), here)
+        if _def_name(schema["$ref"], here) in ID_DEFS | CARRIER_DEFS:
+            return False
+        return _allows_free_text(*reversed(_resolve(schema["$ref"], here)))
+    if "const" in schema or "enum" in schema:
+        return False
+    branches = schema.get("anyOf", []) + schema.get("oneOf", [])
     t = schema.get("type")
     if t is None:
-        return not ("const" in schema or "enum" in schema)
-    return t == "string" or (isinstance(t, list) and "string" in t)
+        return not branches or any(_allows_free_text(b, here) for b in branches)
+    types = [t] if isinstance(t, str) else t
+    # A raw "pattern" is never enough: a pattern loose enough to admit text would pass.
+    if "string" in types:
+        return True
+    if "array" in types and _array_allows_free_text(schema, here):
+        return True
+    return "object" in types and _object_allows_free_text(schema, here)
+
+
+def _array_allows_free_text(schema: dict, here: pathlib.Path) -> bool:
+    children = [*schema.get("prefixItems", []), schema.get("items", True)]
+    if "contains" in schema:
+        children.append(schema["contains"])
+    return any(_allows_free_text(c, here) for c in children)
+
+
+def _object_allows_free_text(schema: dict, here: pathlib.Path) -> bool:
+    if schema.get("patternProperties") or any(
+        _allows_free_text(v, here) for v in schema.get("properties", {}).values()
+    ):
+        return True
+    if schema.get("additionalProperties", True) is False or schema.get("unevaluatedProperties") is False:
+        return False
+    return not _map_is_closed(schema, here)
+
+
+def _map_is_closed(node: dict, here: pathlib.Path) -> bool:
+    ap = node.get("additionalProperties")
+    return (
+        isinstance(ap, dict)
+        and _keys_constrained(node.get("propertyNames"), here)
+        and not _allows_free_text(ap, here)
+    )
 
 
 @pytest.mark.parametrize("path", SCHEMA_FILES, ids=_rel)
 def test_objects_are_closed(path):
     """No-text rule (design 5.2): every object is an allowlist, so a stray field cannot carry text.
 
-    Allowed: additionalProperties or unevaluatedProperties false; a map whose keys are constrained
-    by propertyNames and whose values cannot be strings; or an explicit x-memvoy-open / mixin marker.
+    Allowed: additionalProperties or unevaluatedProperties false; a map whose propertyNames is an
+    enum, a const or $ref key_name, and whose values admit no string except an enum/const value or
+    an allowlisted id def (ID_DEFS); or an explicit x-memvoy-open / mixin marker.
     """
     for where, node in _object_nodes(_load(path)):
         if any(node.get(k) for k in EXEMPT):
             continue
         if node.get("additionalProperties") is False or node.get("unevaluatedProperties") is False:
             continue
-        ap = node.get("additionalProperties")
-        if isinstance(ap, dict) and "propertyNames" in node and not _allows_strings(ap, path):
+        if _map_is_closed(node, path):
             continue
         pytest.fail(f"{_rel(path)} {where}: object is not closed")
+
+
+_LABEL = {"$ref": "../defs.json#/$defs/label"}
+_ULID = {"$ref": "../defs.json#/$defs/ulid"}
+_KEY = {"$ref": "../defs.json#/$defs/key_name"}
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        # The three shapes from the review of #19: each must fail.
+        {
+            "type": "object",
+            "propertyNames": {"type": "string"},
+            "additionalProperties": {"type": "string", "pattern": ".*"},
+        },
+        {"type": "object", "propertyNames": {"maxLength": 10000}, "additionalProperties": _LABEL},
+        {"type": "object", "propertyNames": {}, "additionalProperties": _ULID},
+        # Constrained keys do not rescue free values, and vice versa.
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": _LABEL},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "string", "pattern": "^[A-Z]{26}$"},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"anyOf": [_ULID, {"type": "string"}]},
+        },
+        {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}, "additionalProperties": _ULID},
+        {
+            "type": "object",
+            "propertyNames": {"$ref": "../defs.json#/$defs/label"},
+            "additionalProperties": _ULID,
+        },
+        {"type": "object", "additionalProperties": _ULID},
+        {"type": "object", "propertyNames": _KEY},
+        # Strings nested inside map values (review of #19, second round).
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "items": {"type": "string", "maxLength": 5000}},
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "array", "items": _LABEL}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "properties": {"t": {"type": "string"}},
+                "additionalProperties": False,
+            },
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "array"}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "prefixItems": [_ULID, _LABEL], "items": False},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "items": _ULID, "contains": _LABEL},
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "object"}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "patternProperties": {"^a": _ULID},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "propertyNames": _KEY,
+                "additionalProperties": {"type": "array", "items": _LABEL},
+            },
+        },
+    ],
+    ids=lambda n: json.dumps(n, sort_keys=True)[:80],
+)
+def test_lint_rejects_open_maps(node):
+    assert not _map_is_closed(node, SCHEMAS / "ledger" / "x.json")
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": _ULID},
+        {
+            "type": "object",
+            "propertyNames": {"enum": ["a", "b"]},
+            "additionalProperties": {"$ref": "../defs.json#/$defs/bounded_number"},
+        },
+        {"type": "object", "propertyNames": {"const": "a"}, "additionalProperties": {"enum": ["x", "y"]}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"$ref": "../defs.json#/$defs/native"},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"anyOf": [_ULID, {"type": "null"}]},
+        },
+    ],
+    ids=lambda n: json.dumps(n, sort_keys=True)[:80],
+)
+def test_lint_accepts_closed_maps(node):
+    assert _map_is_closed(node, SCHEMAS / "ledger" / "x.json")
 
 
 def test_open_markers_only_on_batch_envelope():
@@ -176,3 +359,19 @@ def test_schema_version_only_on_batch():
     event = _load(EXAMPLES / "events" / "run.start" / "valid-5.4-example.json")
     event["schema_version"] = 1
     assert not _validator("events/run.start").is_valid(event)
+
+
+SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
+SERVER_KINDS += ["ledger.archive"]
+
+
+@pytest.mark.parametrize("kind", ledgerschemas.WIRE_KINDS)
+def test_ledger_schemas_are_derived_from_wire(kind):
+    """schemas/v1/ledger/<wire kind>.json must equal the derivation (run ledgerschemas.py --write)."""
+    committed = (SCHEMAS / "ledger" / f"{kind}.json").read_text(encoding="utf-8")
+    assert committed == ledgerschemas.render(kind), "run: python -I python/tests/ledgerschemas.py --write"
+
+
+def test_every_ledgered_kind_has_a_schema():
+    have = {p.stem for p in (SCHEMAS / "ledger").glob("*.json")}
+    assert have == set(ledgerschemas.WIRE_KINDS) | set(SERVER_KINDS)
