@@ -271,6 +271,14 @@ def test_casefold_table_is_full_folding_only():
     assert len(table) == 1530
 
 
+def test_fingerprints_pause_is_called_per_sentence_and_changes_nothing():
+    h = _hasher(load("fingerprints")["hmac_key"])
+    text = "First sentence here, long enough. Second one, also long enough. Third, the same."
+    calls: list[None] = []
+    assert h.fingerprints(text, lambda: calls.append(None)) == h.fingerprints(text)
+    assert len(calls) == 3
+
+
 def test_fingerprints_never_log_text(caplog):
     caplog.set_level(logging.DEBUG)
     h = _hasher(load("fingerprints")["hmac_key"])

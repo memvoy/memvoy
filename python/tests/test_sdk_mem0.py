@@ -470,20 +470,29 @@ def test_reranked_only_with_a_configured_reranker(producer, fake_mem0):
     assert [e["reranked"] for e in producer.events if e["kind"] == "memory.read"] == [False, True]
 
 
-def test_sender_side_hashing_never_yields_the_gil_voluntarily(monkeypatch):
-    """Review #45 round 3: a sleep(0) per text or per few sentences hands a CPU-bound agent thread a
-    whole switch interval each time (2-3x slower hashing, so more drops at the deferred cap). CPython
-    already bounds a waiting caller's GIL wait at one switch interval."""
-    import time
-
-    def no_sleep(seconds: float) -> None:
-        raise AssertionError("sender-side hashing must not sleep")
-
-    monkeypatch.setattr(time, "sleep", no_sleep)
-    jobs = _events.TextJobs(_keys.Hasher(_keys.parse_hash_key(KEY)))
+def test_sender_side_hashing_hands_over_the_gil_every_pace_interval(monkeypatch):
+    """P1 (DECISIONS 2026-12-15): the sender releases the GIL (sleep(0)) once PACE_S has passed, also
+    inside one long text, so an agent thread resuming after I/O waits about PACE_S, not a 5 ms switch
+    interval per handover. bench_sdk_overhead measures the wait and the throughput it costs."""
+    clock = iter(range(10**9))  # each perf_counter() call is 1 ms later
+    monkeypatch.setattr(_events, "_paced_at", 0.0)  # earlier tests paced on the real clock
+    monkeypatch.setattr(_events.time, "perf_counter", lambda: next(clock) / 1000)
+    sleeps: list[float] = []
+    monkeypatch.setattr(_events.time, "sleep", sleeps.append)
+    hasher = _keys.Hasher(_keys.parse_hash_key(KEY))
+    jobs = _events.TextJobs(hasher)
     long_text = " ".join(f"Sentence number {i} about green tea and mornings." for i in range(400))
     outs: list[dict[str, object]] = [{}, {}]
     jobs.add(long_text, outs[0])
     jobs.add("Short text, but a sentence long enough.", outs[1])
     jobs({})
-    assert all("content_hash" in o and "fps" in o for o in outs) and len(outs[0]["fps"]) == 256
+    assert outs[0] == {"content_hash": hasher.content(long_text), "fps": hasher.fingerprints(long_text)}
+    assert len(outs[0]["fps"]) == 256 and "fps" in outs[1]
+    assert sleeps and set(sleeps) == {0}
+    assert len(sleeps) > 100  # within the long text (256 sentences scanned), not only between texts
+
+    sleeps.clear()
+    monkeypatch.setattr(_events.time, "perf_counter", lambda: 5.0)  # no time passes
+    _events._paced_at = 0.0
+    jobs({})
+    assert sleeps == [0]  # the first call after PACE_S hands over once, then no more

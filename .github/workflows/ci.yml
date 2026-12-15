@@ -40,6 +40,23 @@ jobs:
         env:
           MEMVOY_TEST_PGVECTOR: postgresql://postgres:admin@127.0.0.1:55440/postgres
 
+  bench:
+    # P1 (design 9.9): fails the PR. GitHub's ubuntu-latest stands in for the reference runner (B13).
+    name: bench_sdk_overhead (P1)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - shell: bash  # -eo pipefail: the bench's exit status, not tee's, decides the step
+        run: python bench/bench_sdk_overhead.py | tee -a "$GITHUB_STEP_SUMMARY"
+
   go:
     name: go (vet, gofmt, tests)
     runs-on: ubuntu-latest
