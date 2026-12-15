@@ -20,6 +20,13 @@ PRODUCER = "01JF3Q8M2N4P6R8T0V2X4Z6B8D"
 CANARY = "CANARY-context-7f3a"
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warnings():
+    _context._warned.clear()
+    yield
+    _context._warned.clear()
+
+
 def run_of(**kw):
     args = {
         "producer_id": PRODUCER,
@@ -150,6 +157,10 @@ def test_unattributed_groups_per_five_minutes():
         ("jane.doe", False),  # name-like
         ("Jane-Doe-support-chat", False),
         ("81JF3Q9X0M6V0KQ3T4F6Y8Z2AB", False),  # not a ULID (first char > 7)
+        ("4111111111111111", False),  # all digits: a card number, not a hex id
+        ("1234567890123456789", False),  # all digits: account or national id
+        ("01234567890123456789012345", False),  # 26 digits: ULID-shaped but all digits
+        ("9" * 64, False),
         ("1b4e28ba2fa1-41d2-883f-0016d3cca427x", False),
     ],
 )
@@ -284,3 +295,124 @@ def test_wrap_executor_copies_context_and_plain_pool_does_not():
             plain = raw.submit(probe).result()
     assert wrapped == ("support", ["ticket"]) and mapped == [wrapped, wrapped]
     assert plain == ("unknown", [])
+
+
+# ---- shared scope objects (review #42-1) ------------------------------------------------------
+
+
+def _shared_scopes():
+    return [
+        (memvoy.agent("support"), lambda: _context.resolve_agent(None, None)[0], "support"),
+        (memvoy.run(ref="shared-run"), lambda: run_of()["ref"], "shared-run"),
+        (memvoy.source("t:1", kind="ticket"), lambda: len(_context.resolve_sources(HASHER)), 1),
+    ]
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["agent", "run", "source"])
+def test_one_scope_object_shared_by_concurrent_tasks(index):
+    scope, probe, expected = _shared_scopes()[index]
+
+    async def handler(delay):
+        with scope:
+            await asyncio.sleep(delay)
+            inside = probe()
+        return inside
+
+    async def main():
+        return await asyncio.gather(handler(0.02), handler(0.01), handler(0))
+
+    assert asyncio.run(main()) == [expected] * 3
+    assert probe() != expected
+
+
+@pytest.mark.parametrize("index", [0, 1, 2], ids=["agent", "run", "source"])
+def test_one_scope_object_shared_by_two_threads(index):
+    import threading
+
+    scope, probe, expected = _shared_scopes()[index]
+    inside_both = threading.Barrier(2)
+    results, errors = [], []
+
+    def worker():
+        try:
+            with scope:
+                inside_both.wait(5)
+                results.append(probe())
+                inside_both.wait(5)
+        except Exception as exc:  # noqa: BLE001 - collected for the assertion below
+            errors.append(type(exc).__name__)
+
+    threads = [threading.Thread(target=worker) for _ in range(2)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join(10)
+    assert errors == [] and results == [expected, expected]
+
+
+def test_shared_run_scope_reports_each_task_its_own_run():
+    seen = []
+    _context.run_end_listeners.append(seen.append)
+    scope = memvoy.run()
+
+    async def handler(fail):
+        with scope as r:
+            await asyncio.sleep(0.01)
+            if fail:
+                raise KeyError("x")
+            return r
+
+    async def main():
+        return await asyncio.gather(handler(False), handler(True), return_exceptions=True)
+
+    try:
+        ok_run, err = asyncio.run(main())
+        assert isinstance(err, KeyError)
+        statuses = {r.ref: r.status for r in seen}
+        assert statuses[ok_run.ref] == "ok" and sorted(statuses.values()) == ["error", "ok"]
+    finally:
+        _context.run_end_listeners.remove(seen.append)
+
+
+def test_exit_out_of_order_never_raises(caplog):
+    a, b = memvoy.agent("a"), memvoy.agent("b")
+    a.__enter__()
+    b.__enter__()
+    a.__exit__(None, None, None)  # wrong order: logged, not raised; "b" stays in force
+    assert _context.resolve_agent(None, None)[0] == "b"
+    b.__exit__(None, None, None)
+    assert _context.resolve_agent(None, None)[0] == "unknown"  # back to the value before "a"
+    memvoy.agent("c").__exit__(None, None, None)  # exit without enter
+    assert "scope exit" in caplog.text
+
+
+def test_invalid_input_warns_once_per_kind(caplog):
+    caplog.set_level(logging.WARNING, logger="memvoy")
+    for _ in range(50):
+        with memvoy.agent("bad name"):
+            pass
+        with memvoy.source("", kind="ticket"):
+            pass
+    assert len(caplog.records) == 2
+
+
+def test_context_copy_carries_scopes_into_a_thread():
+    import threading
+
+    out = []
+    with memvoy.agent("support"):
+        ctx = memvoy.context.copy()
+    t = threading.Thread(target=ctx.run, args=(lambda: out.append(_context.resolve_agent(None, None)[0]),))
+    t.start()
+    t.join(5)
+    assert out == ["support"]
+
+
+def test_generator_functions_get_no_context_documented():
+    """Decorators cover plain and async functions only (documented on _Scope)."""
+
+    @memvoy.agent("gen")
+    def gen():
+        yield _context.resolve_agent(None, None)[0]
+
+    assert list(gen()) == ["unknown"]

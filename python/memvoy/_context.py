@@ -28,11 +28,12 @@ logger = logging.getLogger(__name__)
 AGENT_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")  # defs.json agent_name
 REF_TOKEN = re.compile(r"[\x21-\x7e]{1,256}")  # defs.json ref_token
 # Framework ids are kept as run refs only when opaque-shaped (DECISIONS 2026-12-15): UUID, ULID or 16-64
-# hex. Anything else (an email, a name, a user-chosen thread id) is replaced by its native keyed hash.
+# hex. Anything else (an email, a name, a user-chosen thread id, an all-digit number such as a card or
+# account number) is replaced by its native keyed hash.
 OPAQUE_ID = re.compile(
     r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"  # UUID
-    r"|[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}"  # ULID
-    r"|[0-9A-Fa-f]{16,64}"  # hex id
+    r"|(?=[0-9]*[A-Za-z])[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}"  # ULID, not all digits
+    r"|(?=[0-9]*[A-Fa-f])[0-9A-Fa-f]{16,64}"  # hex id with at least one letter: never a card/account number
 )
 KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")  # defs.json key_name
 MAX_SOURCE_LEN = 1024  # defs.json native.v maxLength
@@ -64,32 +65,74 @@ _agent: contextvars.ContextVar[str | None] = contextvars.ContextVar("memvoy_agen
 _run: contextvars.ContextVar[Run | None] = contextvars.ContextVar("memvoy_run", default=None)
 _sources: contextvars.ContextVar[tuple[Source, ...]] = contextvars.ContextVar("memvoy_sources", default=())
 
+# Open scopes of the current context, innermost last: (scope id, variable, previous value, value).
+# Kept in a context variable rather than on the scope object, so one scope object (e.g. a module-level
+# `AGENT = memvoy.agent("support")`) can be entered by many threads and asyncio tasks at once.
+_Entry = tuple[int, contextvars.ContextVar[Any], Any, Any]
+_open: contextvars.ContextVar[tuple[_Entry, ...]] = contextvars.ContextVar("memvoy_open_scopes", default=())
+
 # Called with the Run when an explicit run block exits (event builders subscribe; #28).
 run_end_listeners: list[Callable[[Run], None]] = []
 
+_warned: set[str] = set()
+
+
+def _warn_once(what: str) -> None:
+    """One warning per kind of problem per process, so a bad call in a hot path cannot flood logs."""
+    if what not in _warned:
+        _warned.add(what)
+        logger.warning("memvoy: ignoring invalid %s (reported once)", what)
+
 
 def _warn_invalid(what: str) -> None:
-    logger.warning("memvoy: ignoring invalid %s", what)
+    _warn_once(what)
 
 
 class _Scope:
-    """Sets one context variable for a `with` block or, used as a decorator, for each call."""
+    """Sets one context variable for a `with` block or, used as a decorator, for each call.
+
+    As a decorator it supports plain and async functions only: generator and async-generator functions
+    get no context while they are iterated."""
 
     def __init__(self, var: contextvars.ContextVar[Any], value: Callable[[], Any] | None) -> None:
         self._var = var
         self._value = value  # None: invalid input, the scope is a no-op
-        self._tokens: list[contextvars.Token[Any]] = []
 
     def _enter(self) -> Any:
         if self._value is None:
             return None
         value = self._value()
-        self._tokens.append(self._var.set(value))
+        _open.set((*_open.get(), (id(self), self._var, self._var.get(), value)))
+        self._var.set(value)
         return value
 
-    def _exit(self, exc: BaseException | None) -> None:
-        if self._tokens:
-            self._var.reset(self._tokens.pop())
+    def _exit(self, exc: BaseException | None) -> Any:
+        """Close this scope's innermost entry in the current context and return its value. Never raises.
+
+        Entries form a chain (each remembers the value before it), so an out-of-order exit unlinks
+        itself and the innermost remaining scope stays in force; no token reset can raise."""
+        if self._value is None:
+            return None
+        stack = _open.get()
+        for i in range(len(stack) - 1, -1, -1):
+            if stack[i][0] == id(self):
+                break
+        else:
+            _warn_once("scope exit without enter")
+            return None
+        entry = stack[i]
+        rest = list(stack[:i] + stack[i + 1 :])
+        later = [j for j in range(i, len(rest)) if rest[j][1] is self._var]
+        if later:
+            # Exited before an inner scope of the same variable: that scope now restores what this one
+            # would have restored, and stays in force.
+            _warn_once("scope exit order")
+            sid, var, _, value = rest[later[0]]
+            rest[later[0]] = (sid, var, entry[2], value)
+        else:
+            self._var.set(entry[2])
+        _open.set(tuple(rest))
+        return entry[3]
 
     def __enter__(self) -> Any:
         return self._enter()
@@ -97,47 +140,41 @@ class _Scope:
     def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
         self._exit(exc)
 
-    def _fresh(self) -> _Scope:
-        return type(self)(self._var, self._value)  # one scope per call: safe across threads and tasks
-
     def __call__(self, fn: F) -> F:
         if inspect.iscoroutinefunction(fn):
 
             @functools.wraps(fn)
             async def awrapper(*args: Any, **kwargs: Any) -> Any:
-                scope = self._fresh()
-                scope._enter()
+                self._enter()
                 try:
                     result = await fn(*args, **kwargs)
                 except BaseException as exc:
-                    scope._exit(exc)
+                    self._exit(exc)
                     raise
-                scope._exit(None)
+                self._exit(None)
                 return result
 
             return awrapper  # type: ignore[return-value]
 
         @functools.wraps(fn)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            scope = self._fresh()
-            scope._enter()
+            self._enter()
             try:
                 result = fn(*args, **kwargs)
             except BaseException as exc:
-                scope._exit(exc)
+                self._exit(exc)
                 raise
-            scope._exit(None)
+            self._exit(None)
             return result
 
         return wrapper  # type: ignore[return-value]
 
 
 class _RunScope(_Scope):
-    def _exit(self, exc: BaseException | None) -> None:
-        run = _run.get()
-        super()._exit(exc)
-        if run is None or self._value is None:
-            return
+    def _exit(self, exc: BaseException | None) -> Any:
+        run = super()._exit(exc)
+        if not isinstance(run, Run):
+            return run
         if exc is None:
             run.status = "ok"
         elif isinstance(exc, asyncio.CancelledError):
@@ -149,6 +186,7 @@ class _RunScope(_Scope):
                 listener(run)
             except Exception as err:  # noqa: BLE001 - SDK boundary: a listener must not break the run
                 logger.warning("memvoy: run end listener failed (%s)", type(err).__name__)
+        return run
 
 
 def agent(name: str) -> _Scope:
