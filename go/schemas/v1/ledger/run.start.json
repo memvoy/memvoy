@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/run.start.json",
+  "title": "run.start as ledgered (derived from events/run.start.json; native values are native_id ULIDs)",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "run.start"},
+    "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
+    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"}
+  },
+  "required": ["kind", "seq", "ts", "run"],
+  "unevaluatedProperties": false
+}
