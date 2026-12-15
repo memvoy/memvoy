@@ -47,6 +47,15 @@ Maruf agent in the PR thread. Design: memvoy-hub `docs/ENGINEERING-DESIGN.md`; d
 - **G9 Crypto and encoding.** Standard library or the libraries named in the design only
   (`cyberphone/json-canonicalization`, `crypto/ed25519`, `crypto/hmac`). Compare secrets with
   `hmac.Equal`/`subtle.ConstantTimeCompare`. Never roll your own.
+- **G10 Decoding security-relevant JSON.** JSON from an untrusted or signed source whose keys decide
+  a security outcome (attestations, `kind`, commands, grants, checkpoints, ledger payloads, upcaster
+  output) is canonicalized first (`ledger.Canonicalize`, which rejects duplicate keys and invalid
+  UTF-8). It is then decoded into a case-sensitive `map[string]json.RawMessage` with exact-key
+  checks: required keys present, no others, values of the right type. Never rely on `encoding/json`
+  struct decoding for such keys: it matches keys case-insensitively, keeps the last duplicate and
+  ignores unknown keys. (`DisallowUnknownFields` plus an exact-key check of the canonical bytes is
+  acceptable.) Each such decoder has negative tests for a miscased key, a duplicate key and an extra
+  key.
 
 ## P. Python
 
@@ -64,6 +73,9 @@ Maruf agent in the PR thread. Design: memvoy-hub `docs/ENGINEERING-DESIGN.md`; d
   per event and never logs event bodies (design §9.7).
 - **P5 Hot path (SDK).** No network I/O, no blocking lock waits and no allocation-heavy work on the
   caller's thread (design §9.9, P1 budget). Anything slow goes to the background sender.
+- **P6 Decoding security-relevant JSON.** Same rule as G10: canonicalize (or parse with an
+  `object_pairs_hook` that rejects duplicate keys), then check exact keys and value types. Never
+  read such fields with `dict.get` on a document that may hold extra keys.
 
 ## T. Tests
 
