@@ -43,6 +43,7 @@ class Collector:
         self.script: list[tuple[int, dict[str, str], bytes] | str] = []
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
+        self.peers: list[tuple[str, int]] = []  # client address per batch: a new port is a new connection
         self.cond = threading.Condition()
         collector = self
 
@@ -60,6 +61,7 @@ class Collector:
                 status, headers, body = reply
                 with collector.cond:
                     collector.headers.append(dict(self.headers))
+                    collector.peers.append(self.client_address)
                     batch = json.loads(zstandard.ZstdDecompressor().decompress(raw, max_output_size=1 << 24))
                     batch["_status"] = status
                     collector.batches.append(batch)

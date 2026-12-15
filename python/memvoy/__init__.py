@@ -13,7 +13,18 @@ from ._errors import InvalidStoreRefError
 from ._keys import Hasher, parse_hash_key
 from ._version import __version__
 
-__all__ = ["__version__", "agent", "configure", "context", "run", "source", "store_ref", "wrap_executor"]
+__all__ = [
+    "__version__",
+    "agent",
+    "configure",
+    "context",
+    "flush",
+    "run",
+    "shutdown",
+    "source",
+    "store_ref",
+    "wrap_executor",
+]
 
 
 def configure(
@@ -62,6 +73,25 @@ def configure(
             "disabled": disabled,
         }
     )
+
+
+def flush(timeout: float = 0.5) -> bool:
+    """Send queued events now and wait up to `timeout` seconds; call it at the end of a serverless
+    handler. True when every event captured so far is accepted (also when nothing was captured)."""
+    from . import _producer  # imported on first use: importing memvoy stays cheap (design 9.2)
+
+    p = _producer.current()
+    return True if p is None else p.flush(timeout)
+
+
+def shutdown(timeout: float | None = None) -> None:
+    """Stop capture for the rest of the process: send the queue for up to `timeout` seconds (default
+    MEMVOY_SHUTDOWN_MS), spill the rest, close the producer. Runs by itself at exit."""
+    from . import _producer
+
+    p = _producer.current()
+    if p is not None:
+        p.shutdown(timeout)
 
 
 def store_ref(

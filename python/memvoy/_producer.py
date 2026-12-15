@@ -15,19 +15,30 @@ A spill file that is full or unwritable drops the events and reports their seqs 
 When the collector is healthy and the live queue is empty, the spill is replayed at <= 200 events/s with
 priority `spill`, then orphan spill files of dead processes are uploaded under their own producer id
 (scanned every 5 minutes). An empty batch (heartbeat) goes out when nothing was sent for `heartbeat_s`.
-Fork, atexit and flush (#26) build on this class.
+
+Fork, exit and serverless (design 9.8): a forked child drops the inherited producer and makes its own on
+its first event (new producer id, empty queue, new sender thread); the parent keeps its events. At exit
+the queue is sent for up to MEMVOY_SHUTDOWN_MS, the rest goes to the spill file, and `close(final_seq)`
+is sent only when nothing is left unsent. `flush()` sends the queue now and waits until every event is
+accepted. A wall-clock jump of more than 30 s between two sender steps (a frozen Lambda) restarts the
+connection and sends a heartbeat at once.
 """
 
 from __future__ import annotations
 
+import atexit
 import http.client
 import json
 import logging
+import os
 import random
+import signal
 import socket
 import ssl
+import sys
 import threading
 import time
+import types
 from collections import deque
 from collections.abc import Callable
 from contextlib import suppress
@@ -60,6 +71,8 @@ MAX_RESPONSE_BYTES = 64 * 1024
 CONTENT_TYPE = "application/vnd.memvoy.batch+json"
 REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
+FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
+SPILL_GRACE_S = 2.0  # at exit, after the send budget: time left to write the rest to the spill file
 
 
 def _utc_now(clock: Callable[[], float]) -> str:
@@ -137,25 +150,28 @@ class HttpTransport:
         self._ssl: ssl.SSLContext | None = None
         self._deadline_s = deadline_s
         self._conn: http.client.HTTPConnection | None = None
+        self._expire: Callable[[], None] | None = None  # the running request's watchdog action
 
-    def _connect(self) -> http.client.HTTPConnection:
+    def _connect(self, timeout: float) -> http.client.HTTPConnection:
         conn: http.client.HTTPConnection
         if self._https:
             if self._ssl is None:
                 self._ssl = ssl.create_default_context(cafile=self._tls_ca)
-            conn = http.client.HTTPSConnection(
-                self._host, self._port, timeout=CONNECT_TIMEOUT_S, context=self._ssl
-            )
+            conn = http.client.HTTPSConnection(self._host, self._port, timeout=timeout, context=self._ssl)
         else:
-            conn = http.client.HTTPConnection(self._host, self._port, timeout=CONNECT_TIMEOUT_S)
+            conn = http.client.HTTPConnection(self._host, self._port, timeout=timeout)
         conn.connect()
         if conn.sock is not None:
             conn.sock.settimeout(IO_TIMEOUT_S)
         return conn
 
-    def post(self, body: bytes) -> Response:
-        """One request under a whole-request deadline: a watchdog timer shuts the socket down when it
-        expires, and the request then fails with RequestDeadlineError (a TimeoutError)."""
+    def post(self, body: bytes, until: float | None = None) -> Response:
+        """One request under a whole-request deadline (5 s, or sooner if `until`, a time.monotonic()
+        value, comes first): a watchdog timer shuts the socket down when it expires, and the request
+        then fails with RequestDeadlineError (a TimeoutError)."""
+        deadline_s = self._deadline_s
+        if until is not None:
+            deadline_s = max(0.0, min(deadline_s, until - time.monotonic()))
         expired = threading.Event()
         used: list[http.client.HTTPConnection] = []  # this request's connection, never a later one
 
@@ -166,12 +182,13 @@ class HttpTransport:
                 with suppress(OSError):  # already closed by the sender thread
                     sock.shutdown(socket.SHUT_RDWR)
 
-        timer = threading.Timer(self._deadline_s, expire)
+        timer = threading.Timer(deadline_s, expire)
         timer.daemon = True
+        self._expire = expire
         timer.start()
         try:
             if self._conn is None:
-                self._conn = self._connect()
+                self._conn = self._connect(max(0.001, min(CONNECT_TIMEOUT_S, deadline_s)))
             used.append(self._conn)
             if expired.is_set():
                 raise RequestDeadlineError("request deadline exceeded")
@@ -196,8 +213,15 @@ class HttpTransport:
             raise
         finally:
             timer.cancel()
+            self._expire = None
             if expired.is_set():
                 self.close()  # the watchdog fired after the last check: the socket is shut down
+
+    def abort(self) -> None:
+        """From another thread: end the running request now, as if its deadline had passed."""
+        expire = self._expire
+        if expire is not None:
+            expire()
 
     def close(self) -> None:
         if self._conn is not None:
@@ -215,6 +239,7 @@ class _Batch:
     end: int = 0
     orphan_dropped: list[list[int]] | None = None  # a dead producer's file: the drops it recorded
     part_of: _Part | None = None  # a half of a replay batch split by 413
+    close: bool = False  # carries close(final_seq): nothing is left unsent
 
 
 @dataclass(eq=False)
@@ -263,12 +288,18 @@ class Producer:
         self._next_seq = 0
         self._in_flight = 0  # events taken by the sender and not yet acknowledged or discarded
         self._caller_dropped: list[list[int]] = []  # ranges, so a long outage costs O(1) memory
+        self._closing = False  # shutdown began: capture is off, the sender drains and stops
+        self._hurry = 0  # flush() callers waiting: send what is queued without waiting flush_ms
+        self._clean = True  # sender's view after its last step: nothing unsent or unacknowledged
+        self._done = threading.Condition(self._lock)  # notified after every sender step
+        self._deadline = 0.0  # time.monotonic() when the exit send budget ends
         # Sender-thread state.
         self._retry: deque[_Batch] = deque()
         self._dropped_ranges: list[list[int]] = []  # known drops not yet acknowledged by a 202
         self._attempt = 0
         self._next_attempt = 0.0
         self._last_send = time.monotonic()
+        self._last_tick = clock()  # wall clock at the previous sender step (freeze detection)
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
@@ -295,6 +326,8 @@ class Producer:
         if len(body) <= 2 or not body.startswith(b'{"'):
             raise InvalidEventError("event must be a non-empty object")
         with self._lock:
+            if self._closing:
+                return  # after shutdown nothing gets a seq: close(final_seq) stays true
             seq = self._next_seq
             self._next_seq = seq + 1
             if len(self._queue) + self._in_flight >= self._capacity:
@@ -317,14 +350,58 @@ class Producer:
         self._thread.start()
 
     def stop(self, timeout: float = 1.0) -> None:
-        """Stop the sender without flushing (flush and close arrive with #26). An own spill file that
-        still holds events is unlocked and left for the next process; an empty one is deleted."""
+        """Stop the sender without flushing (tests). An own spill file that still holds events is
+        unlocked and left for the next process; an empty one is deleted."""
         self._stop.set()
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
             if self._thread.is_alive():
                 return
+        self._close_files()
+
+    def flush(self, timeout: float = 0.5) -> bool:
+        """Send what is queued now and wait up to `timeout` s. True when every event captured so far
+        is accepted by the collector (or reported dropped, and that report accepted)."""
+        end = time.monotonic() + max(0.0, timeout)
+        with self._lock:
+            self._hurry += 1
+        self._wake.set()
+        try:
+            with self._done:
+                return self._done.wait_for(self._all_accepted, max(0.0, end - time.monotonic()))
+        finally:
+            with self._lock:
+                self._hurry -= 1
+
+    def shutdown(self, timeout: float | None = None) -> None:
+        """Stop capture; send the queue for up to `timeout` s (default MEMVOY_SHUTDOWN_MS), write the
+        rest to the spill file, and send close(final_seq) if nothing is left unsent. Idempotent."""
+        budget = self._settings.shutdown_ms / 1000.0 if timeout is None else max(0.0, timeout)
+        thread = self._thread
+        with self._lock:
+            first = not self._closing
+            if first:
+                self._deadline = time.monotonic() + budget
+                self._closing = True
+        if thread is None or thread is threading.current_thread():
+            return
+        if first:
+            self._stop.set()  # ends an error pause; the sender drains before it stops
+            self._wake.set()
+        thread.join(max(0.0, self._deadline - time.monotonic()))
+        if thread.is_alive():
+            transport = self._transport
+            if transport is not None:
+                transport.abort()  # a request that began before shutdown, with its own 5 s deadline
+            thread.join(SPILL_GRACE_S)
+
+    def _all_accepted(self) -> bool:
+        # Called with _lock held. `_clean` is the sender's view after its last step; the rest is
+        # what callers may have added since.
+        return self._clean and not self._queue and not self._in_flight and not self._caller_dropped
+
+    def _close_files(self) -> None:
         if self._transport is not None:
             self._transport.close()
         if self._spill is not None:
@@ -333,6 +410,21 @@ class Producer:
         if self._orphan is not None:
             self._orphan.close(unlink=False)
             self._orphan = None
+
+    def _forget_in_child(self) -> None:
+        """In a forked child: let go of this (the parent's) producer. Its files and socket are closed
+        here without unlocking or unlinking: the flock belongs to the open file, which the parent still
+        uses. Its queued events are the parent's to send."""
+        self._closing = True
+        self._queue.clear()
+        for f in (self._spill, self._orphan):
+            if f is not None:
+                with suppress(OSError):
+                    os.close(f.fd)
+        self._spill = self._orphan = None
+        if self._transport is not None:
+            with suppress(OSError):
+                self._transport.close()  # closes our copy of the socket only: no shutdown, no TLS alert
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -350,20 +442,50 @@ class Producer:
     # ---- sender thread ---------------------------------------------------------------------------
 
     def _run(self) -> None:
-        while not self._stop.is_set():
+        while not self._closing and not self._stop.is_set():
             try:
                 self._step()
             except Exception as exc:  # noqa: BLE001 - SDK boundary: the sender thread must survive
                 self.last_error_class = type(exc).__name__
                 logger.warning("memvoy: sender error (%s)", type(exc).__name__)
                 self._stop.wait(1.0)
+            self._publish()
+        if self._closing:
+            try:
+                self._drain()
+            except Exception as exc:  # noqa: BLE001 - SDK boundary
+                self.last_error_class = type(exc).__name__
+                logger.warning("memvoy: error while flushing at exit (%s)", type(exc).__name__)
+            finally:
+                self._publish()  # before the files close: a spill file still holding events is unsent
+                self._close_files()
+
+    def _publish(self) -> None:
+        """Tell flush() whether anything is unsent or unacknowledged."""
+        clean = not self._retry and not self._dropped_ranges
+        clean = clean and not (self._spill is not None and self._spill.pending)
+        with self._lock:
+            self._clean = clean
+            self._done.notify_all()
 
     def _step(self) -> None:
+        now_wall = self._clock()
+        if now_wall - self._last_tick > FREEZE_S + self._flush_s:
+            self._last_tick = now_wall
+            logger.info("memvoy: process was frozen; reconnecting")
+            if self._transport is not None:
+                self._transport.close()  # the collector has long dropped the idle connection
+            self._send(_Batch([]))  # heartbeat at once (design 9.8 serverless)
+            return
+        self._last_tick = now_wall
         if self._retry and time.monotonic() >= self._next_attempt:
             self._send(self._retry.popleft())  # halves of a 413
             return
-        self._wake.wait(self._flush_s)
+        if not self._hurry or self._queue_empty():
+            self._wake.wait(self._flush_s)
         self._wake.clear()
+        if self._closing:
+            return
         events = self._take()
         self._collect_dropped()
         now = time.monotonic()
@@ -380,8 +502,34 @@ class Producer:
                 self._replay(now)  # replay shares the line with steady live traffic (design 8.6)
         elif not self._replay(now):
             idle = now - self._last_send >= self._heartbeat_s
-            if idle or (self._dropped_ranges and (self._attempt == 0 or self._probe)):
+            if idle or (self._dropped_ranges and (self._attempt == 0 or self._probe or self._hurry)):
                 self._send(_Batch([]))
+
+    def _drain(self) -> None:
+        """At exit: send the queue until the budget ends, then spill the rest. close(final_seq) goes
+        out only when nothing is unsent: queue, 413 halves and own spill file empty."""
+        deadline = self._deadline
+        while True:
+            self._collect_dropped()
+            if self._retry:
+                batch = self._retry.popleft()
+            else:
+                events = self._take()
+                if not events:
+                    break
+                batch = _Batch(events)
+            now = time.monotonic()
+            if self._next_attempt <= now < deadline:
+                self._send(batch, deadline)
+            else:
+                self._spill_batch(batch)  # a replayed half stays in its file
+        with self._lock:
+            final_seq = self._next_seq - 1
+        unsent = self._spill is not None and self._spill.pending
+        now = time.monotonic()
+        if final_seq >= 0 and not unsent and len(self._dropped_ranges) <= MAX_DROPPED_RANGES:
+            if self._next_attempt <= now < deadline:
+                self._send(_Batch([], close=True), deadline)  # also reports the drops not yet acked
 
     def _replay(self, now: float) -> bool:
         """Send the next chunk of the own spill file, else of an orphan file. False if none is due."""
@@ -496,6 +644,8 @@ class Producer:
         with self._lock:
             n = min(len(self._queue), self._batch_events)
             self._in_flight += n
+            if n:
+                self._clean = False
             for _ in range(n):
                 out.append(self._queue.popleft())
         return out
@@ -503,6 +653,8 @@ class Producer:
     def _collect_dropped(self) -> None:
         with self._lock:
             ranges, self._caller_dropped = self._caller_dropped, []
+            if ranges:
+                self._clean = False
         if ranges:
             self._dropped_ranges = _merge(self._dropped_ranges + ranges)
 
@@ -552,19 +704,21 @@ class Producer:
                 "sent_at": _utc_now(self._clock),
                 "priority": batch.priority,
             },
-            "events": [],
         }
+        if batch.close:
+            envelope["close"] = {"final_seq": highest}
+        envelope["events"] = []  # last, so the pre-serialized events are spliced in at the end
         head = orjson.dumps(envelope)
         assert head.endswith(b"[]}")
         return head[:-3] + b"[" + b",".join(e for _, e in batch.events) + b"]}"
 
-    def _send(self, batch: _Batch) -> None:
+    def _send(self, batch: _Batch, until: float | None = None) -> None:
         self._last_send = time.monotonic()
         self._probe = False
         if self._transport is None:
             self._transport = HttpTransport(self._settings)
         try:
-            resp = self._transport.post(self._compressor.compress(self._body(batch)))
+            resp = self._transport.post(self._compressor.compress(self._body(batch)), until)
         except (OSError, http.client.HTTPException) as exc:
             self.last_status, self.last_error_class = None, type(exc).__name__
             self._retry_later(batch, None)
@@ -680,6 +834,8 @@ def _merge(ranges: list[list[int]]) -> list[list[int]]:
 
 _create_lock = threading.Lock()
 _producer: Producer | None = None
+_forking: Producer | None = None
+_exit_hooks = False
 
 
 def get(settings: Settings) -> Producer | None:
@@ -693,4 +849,102 @@ def get(settings: Settings) -> Producer | None:
             p = Producer(settings)
             p.start()
             _producer = p
+            _install_exit_hooks(settings)
         return _producer
+
+
+def current() -> Producer | None:
+    return _producer
+
+
+def _at_exit() -> None:
+    p = _producer
+    if p is not None:
+        p.shutdown()
+
+
+def _install_exit_hooks(settings: Settings) -> None:
+    """Once per process, at the first producer (called with _create_lock held)."""
+    global _exit_hooks
+    if _exit_hooks:
+        return
+    _exit_hooks = True
+    atexit.register(_at_exit)
+    if settings.handle_sigterm:
+        if threading.current_thread() is threading.main_thread():
+            _chain_sigterm(settings.shutdown_ms / 1000.0)
+        else:
+            logger.warning("memvoy: SIGTERM handler not installed (first event not on the main thread)")
+
+
+def _chain_sigterm(budget: float) -> None:
+    """MEMVOY_HANDLE_SIGTERM=1: flush, then run the previous handler (the default one terminates)."""
+    previous = signal.getsignal(signal.SIGTERM)
+
+    def on_sigterm(signum: int, frame: types.FrameType | None) -> None:
+        # Flush on another thread: this handler may have interrupted a capture() holding the lock.
+        t = threading.Thread(target=_at_exit, name="memvoy-sigterm", daemon=True)
+        t.start()
+        t.join(budget + SPILL_GRACE_S)
+        if callable(previous):
+            previous(signum, frame)
+        elif previous != signal.SIG_IGN:  # SIG_DFL, or a handler not set from Python
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+            os.kill(os.getpid(), signal.SIGTERM)
+
+    signal.signal(signal.SIGTERM, on_sigterm)
+
+
+def _before_fork() -> None:
+    global _forking
+    _create_lock.acquire()
+    _forking = _producer
+    if _forking is not None:
+        _forking._lock.acquire()  # the child must not inherit a queue caught mid-change
+    _register_pool_exit()
+
+
+def _after_fork_in_parent() -> None:
+    if _forking is not None:
+        _forking._lock.release()
+    _create_lock.release()
+
+
+def _after_fork_in_child() -> None:
+    """The child starts with no producer: its first event makes one with a new producer id, an empty
+    queue and its own sender thread (design 9.8, B1, C8)."""
+    global _producer
+    if _forking is not None:
+        _forking._lock.release()
+        _forking._forget_in_child()
+    _producer = None
+    _create_lock.release()
+
+
+class _Anchor:
+    """Weak-referenceable owner of the multiprocessing after-fork registration."""
+
+
+_anchor = _Anchor()
+_pool_hooked: set[str] = set()
+
+
+def _register_pool_exit() -> None:
+    """multiprocessing and billiard (Celery prefork) children end with os._exit, after their own exit
+    functions but without atexit: flush there too."""
+    for name in ("multiprocessing.util", "billiard.util"):
+        util = sys.modules.get(name)
+        if util is None or name in _pool_hooked:
+            continue
+        _pool_hooked.add(name)
+
+        def in_child(_: object, util: types.ModuleType = util) -> None:
+            util.Finalize(None, _at_exit, exitpriority=0)
+
+        util.register_after_fork(_anchor, in_child)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(
+        before=_before_fork, after_in_parent=_after_fork_in_parent, after_in_child=_after_fork_in_child
+    )
