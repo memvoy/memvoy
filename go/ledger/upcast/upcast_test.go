@@ -125,6 +125,13 @@ func TestUpcastFailuresDoNotLeak(t *testing.T) {
 		{"kind missing", func([]byte) ([]byte, error) { return []byte(`{"new":"` + canary + `"}`), nil }},
 		{"kind not a string", func([]byte) ([]byte, error) { return []byte(`{"kind":1}`), nil }},
 		{"empty", func([]byte) ([]byte, error) { return nil, nil }},
+		{"kind null", func([]byte) ([]byte, error) { return []byte(`{"kind":null}`), nil }},
+		// CONVENTIONS G10: exact, case-sensitive keys; no duplicates.
+		{"miscased KIND carries the kind", func([]byte) ([]byte, error) { return []byte(`{"kind":"run.end","KIND":"test.rename"}`), nil }},
+		{"only Kind", func([]byte) ([]byte, error) { return []byte(`{"Kind":"test.rename"}`), nil }},
+		{"duplicate kind", func([]byte) ([]byte, error) { return []byte(`{"kind":"run.end","kind":"test.rename"}`), nil }},
+		{"duplicate same kind", func([]byte) ([]byte, error) { return []byte(`{"kind":"test.rename","kind":"test.rename"}`), nil }},
+		{"invalid utf-8", func([]byte) ([]byte, error) { return []byte("{\"kind\":\"test.rename\",\"a\":\"\xff\"}"), nil }},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -144,6 +151,19 @@ func TestUpcastFailuresDoNotLeak(t *testing.T) {
 	r, _ := New(2, Upcaster{Key{"test.rename", 1}, tests[0].fn})
 	if _, err := r.Upcast("test.rename", 1, []byte(`{}`)); !errors.Is(err, errInner) {
 		t.Fatal("upcaster error is not reachable with errors.Is")
+	}
+}
+
+func TestUpcastOutputIsCanonical(t *testing.T) {
+	r, err := New(2, Upcaster{Key{"test.rename", 1}, func([]byte) ([]byte, error) {
+		return []byte(` { "n": 1.50, "kind" : "test.rename", "s": "\u00e9" } `), nil
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, err := r.Upcast("test.rename", 1, []byte(`{"kind":"test.rename"}`))
+	if err != nil || string(got) != `{"kind":"test.rename","n":1.5,"s":"é"}` {
+		t.Fatalf("got %s, %v", got, err)
 	}
 }
 

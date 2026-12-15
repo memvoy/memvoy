@@ -21,6 +21,8 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+
+	"github.com/memvoy/memvoy/go/ledger"
 )
 
 // CurrentSchemaVersion is the wire schema version this build writes (N).
@@ -38,8 +40,8 @@ var (
 )
 
 // Func converts one N-1 payload (a JSON object) to its version N form. It
-// must be pure: no I/O, no clock, no randomness. It returns JSON, which the
-// sequencer then canonicalizes; it must keep "kind" unchanged. Its errors
+// must be pure: no I/O, no clock, no randomness. It returns a JSON object
+// with "kind" unchanged; Upcast returns its canonical form. Its errors
 // never reach callers as text, so they cannot leak payload values.
 type Func func(payload []byte) ([]byte, error)
 
@@ -114,7 +116,7 @@ func (r *Registry) Keys() []Key {
 
 // Upcast returns payload in its current-version form. A payload already at
 // the current version, or of a kind with no upcaster, is returned unchanged
-// (the same bytes). The caller ledgers the result with schema_version set
+// (the same bytes); an upcaster's output is returned canonicalized. The caller ledgers the result with schema_version set
 // to version, the batch's original, never to Current.
 func (r *Registry) Upcast(kind string, version int, payload []byte) ([]byte, error) {
 	if !r.Accepts(version) {
@@ -128,28 +130,22 @@ func (r *Registry) Upcast(kind string, version int, payload []byte) ([]byte, err
 	if err != nil {
 		return nil, &upcastError{kind: kind, from: version, err: err}
 	}
-	var head struct {
-		Kind *string `json:"kind"`
-	}
-	if !json.Valid(out) || len(out) == 0 || firstNonSpace(out) != '{' ||
-		json.Unmarshal(out, &head) != nil || head.Kind == nil || *head.Kind != kind {
+	// CONVENTIONS G10: canonicalize, then check the exact, case-sensitive
+	// key. Canonicalize rejects duplicate keys and invalid UTF-8.
+	canon, err := ledger.Canonicalize(out)
+	if err != nil {
 		return nil, &upcastError{kind: kind, from: version, err: errBadOutput}
 	}
-	return out, nil
+	var m map[string]json.RawMessage
+	var gotKind string
+	if json.Unmarshal(canon, &m) != nil || m["kind"] == nil ||
+		json.Unmarshal(m["kind"], &gotKind) != nil || gotKind != kind {
+		return nil, &upcastError{kind: kind, from: version, err: errBadOutput}
+	}
+	return canon, nil
 }
 
 var errBadOutput = errors.New("upcast: output is not a JSON object with the same kind")
-
-func firstNonSpace(b []byte) byte {
-	for _, c := range b {
-		switch c {
-		case ' ', '\t', '\n', '\r':
-		default:
-			return c
-		}
-	}
-	return 0
-}
 
 // upcastError names the upcaster that failed but never prints the
 // upcaster's own error, which might quote payload values (CONVENTIONS T4).
