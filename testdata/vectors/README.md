@@ -70,6 +70,8 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
     or containing `,` (several hosts): `unparsed`.
   - *port*: an integer or a string of ASCII digits; leading zeros dropped; must be 1-65535, else
     `unparsed`. Absent or empty: the provider default.
+  - Any `connection_string`, `url`, `host`, `port`, `dbname`, `user` or `path` string (read or not) that is
+    not valid Unicode (a lone surrogate): `unparsed`.
   - *dbname*, *path*: exact. A config value that is neither absent, empty nor a string: `unparsed`.
 - `pgvector`, default port 5432. If `connection_string` is a non-empty string:
   - It starts with `postgresql://` or `postgres://` (case-sensitive): a URI. Any `#` in it: `unparsed`.
