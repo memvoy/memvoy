@@ -1,0 +1,14 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/ledger.redact.json",
+  "title": "ledger.redact (design 7.4): attests that an approved command removed a payload; memvoy-verify requires exactly these keys",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "ledger.redact"},
+    "payload_hash_redacted": {"$ref": "../defs.json#/$defs/sha256_hex"},
+    "command_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "reason_code": {"$ref": "../defs.json#/$defs/reason_code"}
+  },
+  "required": ["kind", "payload_hash_redacted", "command_id"],
+  "additionalProperties": false
+}

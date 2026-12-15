@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import pathlib
 
+import ledgerschemas
 import pytest
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
@@ -69,17 +70,21 @@ def _resolve(ref: str, here: pathlib.Path) -> dict:
     return doc
 
 
-def _allows_strings(schema, here: pathlib.Path) -> bool:
+def _allows_free_text(schema, here: pathlib.Path) -> bool:
     if schema is False:
         return False
     if schema is True or not isinstance(schema, dict):
         return True
     if "$ref" in schema:
-        return _allows_strings(_resolve(schema["$ref"], here), here)
+        return _allows_free_text(_resolve(schema["$ref"], here), here)
+    if "const" in schema or "enum" in schema:
+        return False
     t = schema.get("type")
     if t is None:
-        return not ("const" in schema or "enum" in schema)
-    return t == "string" or (isinstance(t, list) and "string" in t)
+        return True
+    is_string = t == "string" or (isinstance(t, list) and "string" in t)
+    # A string constrained by a pattern (e.g. a ULID) cannot carry free text.
+    return is_string and "pattern" not in schema
 
 
 @pytest.mark.parametrize("path", SCHEMA_FILES, ids=_rel)
@@ -87,7 +92,8 @@ def test_objects_are_closed(path):
     """No-text rule (design 5.2): every object is an allowlist, so a stray field cannot carry text.
 
     Allowed: additionalProperties or unevaluatedProperties false; a map whose keys are constrained
-    by propertyNames and whose values cannot be strings; or an explicit x-memvoy-open / mixin marker.
+    by propertyNames and whose values cannot be free strings (non-strings, or pattern-constrained
+    strings such as ULIDs); or an explicit x-memvoy-open / mixin marker.
     """
     for where, node in _object_nodes(_load(path)):
         if any(node.get(k) for k in EXEMPT):
@@ -95,7 +101,7 @@ def test_objects_are_closed(path):
         if node.get("additionalProperties") is False or node.get("unevaluatedProperties") is False:
             continue
         ap = node.get("additionalProperties")
-        if isinstance(ap, dict) and "propertyNames" in node and not _allows_strings(ap, path):
+        if isinstance(ap, dict) and "propertyNames" in node and not _allows_free_text(ap, path):
             continue
         pytest.fail(f"{_rel(path)} {where}: object is not closed")
 
@@ -176,3 +182,19 @@ def test_schema_version_only_on_batch():
     event = _load(EXAMPLES / "events" / "run.start" / "valid-5.4-example.json")
     event["schema_version"] = 1
     assert not _validator("events/run.start").is_valid(event)
+
+
+SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
+SERVER_KINDS += ["ledger.archive"]
+
+
+@pytest.mark.parametrize("kind", ledgerschemas.WIRE_KINDS)
+def test_ledger_schemas_are_derived_from_wire(kind):
+    """schemas/v1/ledger/<wire kind>.json must equal the derivation (run ledgerschemas.py --write)."""
+    committed = (SCHEMAS / "ledger" / f"{kind}.json").read_text(encoding="utf-8")
+    assert committed == ledgerschemas.render(kind), "run: python -I python/tests/ledgerschemas.py --write"
+
+
+def test_every_ledgered_kind_has_a_schema():
+    have = {p.stem for p in (SCHEMAS / "ledger").glob("*.json")}
+    assert have == set(ledgerschemas.WIRE_KINDS) | set(SERVER_KINDS)

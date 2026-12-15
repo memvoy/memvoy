@@ -72,6 +72,14 @@
       "additionalProperties": {"$ref": "#/$defs/native"},
       "maxProperties": 16
     },
+    "ledger_scope": {
+      "description": "Scope as ledgered: each native scope value replaced by the ULID of its native_id row (design 8.4)",
+      "type": "object",
+      "propertyNames": {"$ref": "#/$defs/key_name"},
+      "additionalProperties": {"$ref": "#/$defs/ulid"},
+      "maxProperties": 16
+    },
+    "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]},
     "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti"]},
     "store": {
       "type": "object",

@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/ledger.key_rotate.json",
+  "title": "ledger.key_rotate (design 7.9): the checkpoint covering this entry is signed by the old key, later ones by the new key",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "ledger.key_rotate"},
+    "old_key_name": {"type": "string", "pattern": "^[\\x21-\\x2A\\x2C-\\x7E]{1,128}$"},
+    "new_key_name": {"type": "string", "pattern": "^[\\x21-\\x2A\\x2C-\\x7E]{1,128}$"},
+    "new_public_key": {
+      "description": "C2SP verifier key: <name>+<key id hex>+base64(0x01 || Ed25519 public key)",
+      "type": "string",
+      "pattern": "^[\\x21-\\x2A\\x2C-\\x7E]{1,128}\\+[0-9a-f]{8}\\+[A-Za-z0-9+/]{44}$"
+    }
+  },
+  "required": ["kind", "old_key_name", "new_key_name", "new_public_key"],
+  "additionalProperties": false
+}

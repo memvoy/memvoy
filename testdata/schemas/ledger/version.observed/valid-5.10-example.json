@@ -1,0 +1,16 @@
+{
+  "seq": 902,
+  "kind": "version.observed",
+  "ts": "2026-12-12T15:03:05.000000Z",
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "scope": {"user_id": "01VVHED4BVGQYQBRZ2G65VHVJN"},
+  "native_id": "01PHFH4EKXMQQDMZW7ZV1F6HPR",
+  "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+  "fps": ["k1:E_WrfB_ARGje5ywTzenRrA"],
+  "native_version_ref": null,
+  "store_ts": "2026-12-12T15:02:13.540000Z",
+  "store_author": null,
+  "observation": "poll",
+  "precision": "exact",
+  "history": "partial"
+}

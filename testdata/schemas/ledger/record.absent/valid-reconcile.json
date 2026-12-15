@@ -1,0 +1,10 @@
+{
+  "seq": 950,
+  "kind": "record.absent",
+  "ts": "2026-12-13T02:00:00.000000Z",
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "scope": {"user_id": "01FWA0810CA29SQ4QSNRC8C94M"},
+  "native_id": "01PHFH4EKXMQQDMZW7ZV1F6HPR",
+  "observation": "reconcile",
+  "store_ts": null
+}
