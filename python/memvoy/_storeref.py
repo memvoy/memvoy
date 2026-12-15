@@ -1,26 +1,52 @@
 """`store.ref`: the natural key of a memory store, shared by the SDK and the connectors (design 5.5,
 DECISIONS 2026-12-15). Exact rules and golden vectors: testdata/vectors/README.md, store_ref/.
 
-    store.ref = <provider> ":" <host-purpose keyed hash of the endpoint> ":" <collection>
+    store.ref = <provider> ":" <host keyed hash of the endpoint> ":" <native keyed hash of the collection>
+
+The endpoint is one of `<host>:<port>/<dbname>`, `<host>:<port>`, `path:<abs>`, `default` or
+`unparsed`. Parsing is a strict, documented subset of libpq and URL syntax. It never raises and never
+echoes its input: anything outside the subset gives `unparsed` and one fixed warning per process.
 
 The agent and a connector can reach one database under different hostnames (localhost vs a compose
 service name) and so compute different refs. Set MEMVOY_STORE_REF (and the connector's equivalent)
-when that happens: either one ref for every store, or `collection=ref` pairs separated by commas.
+when that happens: either one computed ref for every store, or `collection=ref` pairs separated by
+commas.
 """
 
 from __future__ import annotations
 
+import logging
+import os
 import re
 from collections.abc import Mapping
-from urllib.parse import unquote, urlsplit
 
+from ._errors import HashInputError
 from ._keys import Hasher
+
+logger = logging.getLogger(__name__)
 
 REF_TOKEN = re.compile(r"[\x21-\x7e]{1,256}")  # defs.json ref_token
 _PROVIDER = re.compile(r"[a-z0-9_]{1,32}")
-_COLLECTION = re.compile(r"[\x21-\x7e]{1,128}")
-PG_DEFAULT_PORT = 5432
-QDRANT_DEFAULT_PORT = 6333
+_HASH = r"k[1-9][0-9]{0,3}:[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]"  # 32 bytes, canonical base64url
+REF_SHAPE = re.compile(rf"[a-z0-9_]{{1,32}}:{_HASH}:{_HASH}")
+_PAIR_KEY = re.compile(r"[\x21-\x7e]{1,128}")
+_DIGITS = re.compile(r"[0-9]+")
+_HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
+_IPV6 = re.compile(r"[0-9A-Fa-f:.]+")
+_SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_UPPER_ASCII = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
+_LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
+_PG_URI_PREFIXES = ("postgresql://", "postgres://")
+
+PG_DEFAULT_PORT = "5432"
+QDRANT_DEFAULT_PORT = "6333"
+DEFAULT_COLLECTION = "mem0"
+DEFAULT = "default"
+UNPARSED = "unparsed"
+
+
+class _Unparsed(Exception):
+    """Internal: the input is outside the documented subset. Carries no message."""
 
 
 class StoreRefOverride:
@@ -35,91 +61,299 @@ class StoreRefOverride:
 
 
 def parse_override(text: str) -> StoreRefOverride | None:
-    """`ref` or `collection=ref[,collection=ref...]`; None when malformed (the caller warns)."""
-    text = text.strip()
-    if not text:
-        return StoreRefOverride()
-    if "=" not in text:
-        return StoreRefOverride(single=text) if REF_TOKEN.fullmatch(text) and "," not in text else None
+    """`ref` or `collection=ref[,collection=ref...]`, where every ref has the computed shape.
+
+    One trailing newline is dropped; any other whitespace makes the text invalid. None when invalid
+    (the caller warns or raises with a fixed message)."""
+    if not isinstance(text, str):
+        return None
+    if text.endswith("\n"):
+        text = text[:-1]
+    if REF_SHAPE.fullmatch(text):
+        return StoreRefOverride(single=text)
     pairs: dict[str, str] = {}
     for item in text.split(","):
-        name, sep, ref = item.strip().partition("=")
-        bad_ref = not REF_TOKEN.fullmatch(ref) or "=" in ref
-        if not sep or not _COLLECTION.fullmatch(name) or bad_ref or name in pairs:
+        name, sep, ref = item.partition("=")
+        if not sep or not _PAIR_KEY.fullmatch(name) or not REF_SHAPE.fullmatch(ref) or name in pairs:
             return None
         pairs[name] = ref
     return StoreRefOverride(by_collection=pairs)
 
 
+# --- config access -------------------------------------------------------------------------------
+
+_BAD = object()  # a config attribute that raised when read
+
+
 def _field(config: object, name: str) -> object:
-    if isinstance(config, Mapping):
-        return config.get(name)
-    return getattr(config, name, None)
+    try:
+        if isinstance(config, Mapping):
+            return config.get(name)
+        return getattr(config, name, None)
+    except Exception:  # noqa: BLE001 - a config object's property must not break the store call
+        return _BAD
 
 
-def _host_port(host: str, port: object) -> str:
-    host = host.lower()
-    if ":" in host:  # IPv6 literal
-        host = f"[{host}]"
-    return f"{host}:{port}"
+def _opt_str(value: object) -> str | None:
+    """None for an absent or empty value, the string itself, or _Unparsed for anything else."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, str):
+        return value
+    raise _Unparsed
+
+
+# --- shared pieces -------------------------------------------------------------------------------
+
+
+def _port(value: object) -> str | None:
+    """Canonical decimal port 1-65535 from an int or an ASCII digit string; None when absent."""
+    if value is None or value == "":
+        return None
+    if isinstance(value, int) and not isinstance(value, bool):
+        digits = str(value) if value > 0 else ""
+    elif isinstance(value, str) and _DIGITS.fullmatch(value):
+        digits = value.lstrip("0")
+    else:
+        raise _Unparsed
+    if not digits or len(digits) > 5 or int(digits) > 65535:
+        raise _Unparsed
+    return digits
+
+
+def _host(host: str) -> str:
+    """Host as it appears in the endpoint: a Unix socket directory (leading "/") is kept exact;
+    otherwise one trailing dot is dropped and ASCII A-Z lowercased, and an IPv6 literal bracketed."""
+    if "," in host:  # libpq multi-host
+        raise _Unparsed
+    if host.startswith("/"):
+        return host
+    host = (host[:-1] if host.endswith(".") else host).translate(_UPPER_ASCII)
+    if not host:
+        raise _Unparsed
+    return f"[{host}]" if ":" in host else host
+
+
+def _pct_decode(text: str) -> str:
+    """Strict percent-decoding: every % starts a two-hex-digit escape and the bytes are UTF-8."""
+    if "%" not in text:
+        return text
+    out = bytearray()
+    i = 0
+    while i < len(text):
+        if text[i] == "%":
+            if not _HEX2.fullmatch(text[i + 1 : i + 3]):
+                raise _Unparsed
+            out.append(int(text[i + 1 : i + 3], 16))
+            i += 3
+        else:
+            out += text[i].encode("utf-8")  # a lone surrogate raises UnicodeEncodeError -> unparsed
+            i += 1
+    try:
+        return out.decode("utf-8")
+    except UnicodeDecodeError:
+        raise _Unparsed from None
+
+
+def _authority(rest: str) -> tuple[str, str | None, str | None, str]:
+    """Split `[userinfo@]host[:port]<tail>`: authority ends at the first / ? #, userinfo at its last @.
+    Returns (userinfo, host or None, port text or None, tail); the caller checks the port. An @ in
+    the tail means an unencoded / ? or # inside a password, so the whole string is unparsed."""
+    found = [i for i in (rest.find(c) for c in "/?#") if i >= 0]
+    end = min(found, default=len(rest))
+    auth, tail = rest[:end], rest[end:]
+    if "@" in tail:
+        raise _Unparsed
+    userinfo, _, hostport = auth.rpartition("@")
+    if hostport.startswith("["):
+        close = hostport.find("]")
+        host, after = hostport[1:close], hostport[close + 1 :]
+        if close < 0 or not _IPV6.fullmatch(host) or (after and not after.startswith(":")):
+            raise _Unparsed
+        port = after[1:] if after else None
+    else:
+        host, colon, port_text = hostport.partition(":")
+        if ":" in port_text:
+            raise _Unparsed
+        host = _pct_decode(host)
+        port = port_text if colon else None
+    return userinfo, host or None, port, tail
+
+
+# --- pgvector ------------------------------------------------------------------------------------
+
+
+def _pg_uri(dsn: str) -> dict[str, str]:
+    if "#" in dsn:
+        raise _Unparsed
+    rest = dsn.split("://", 1)[1]
+    userinfo, host, port, tail = _authority(rest)
+    out: dict[str, str] = {}
+    if userinfo:
+        user = _pct_decode(userinfo.partition(":")[0])
+        if user:
+            out["user"] = user
+    if host is not None:
+        out["host"] = host
+    if port is not None:
+        out["port"] = port
+    path, _, query = tail.partition("?")
+    if path.startswith("/") and len(path) > 1:
+        out["dbname"] = _pct_decode(path[1:])
+    if query:
+        for param in query.split("&"):
+            key, eq, value = param.partition("=")
+            if not eq:
+                raise _Unparsed
+            key, value = _pct_decode(key), _pct_decode(value)
+            if key in ("host", "port", "dbname", "user"):
+                out[key] = value
+    return out
+
+
+def _pg_keyword_value(dsn: str) -> dict[str, str]:
+    """libpq keyword/value syntax: `key = value` separated by whitespace; a value is either single
+    quoted (backslash escapes any character) or runs to the next whitespace (backslash escapes too)."""
+    out: dict[str, str] = {}
+    i, n = 0, len(dsn)
+    while True:
+        while i < n and dsn[i] in _LIBPQ_SPACE:
+            i += 1
+        if i == n:
+            return out
+        start = i
+        while i < n and dsn[i] != "=" and dsn[i] not in _LIBPQ_SPACE:
+            i += 1
+        key = dsn[start:i]
+        while i < n and dsn[i] in _LIBPQ_SPACE:
+            i += 1
+        if not key or i == n or dsn[i] != "=":
+            raise _Unparsed
+        i += 1
+        while i < n and dsn[i] in _LIBPQ_SPACE:
+            i += 1
+        value: list[str] = []
+        if i < n and dsn[i] == "'":
+            i += 1
+            while True:
+                if i == n:
+                    raise _Unparsed  # unterminated quote
+                if dsn[i] == "'":
+                    i += 1
+                    break
+                if dsn[i] == "\\":
+                    i += 1
+                    if i == n:
+                        raise _Unparsed
+                value.append(dsn[i])
+                i += 1
+        else:
+            while i < n and dsn[i] not in _LIBPQ_SPACE:
+                if dsn[i] == "\\":
+                    i += 1
+                    if i == n:
+                        raise _Unparsed
+                value.append(dsn[i])
+                i += 1
+        out[key] = "".join(value)
 
 
 def _pg_endpoint(config: object) -> str:
-    dsn = _field(config, "connection_string")
-    if isinstance(dsn, str) and dsn:
-        if "://" in dsn:
-            parts = urlsplit(dsn)
-            host = unquote(parts.hostname or "localhost")
-            port = parts.port or PG_DEFAULT_PORT
-            dbname = unquote(parts.path.lstrip("/")) or "postgres"
-        else:  # libpq key=value form
-            kv = {k: v for k, _, v in (item.partition("=") for item in dsn.split())}
-            host = kv.get("host") or "localhost"
-            port = int(kv.get("port") or PG_DEFAULT_PORT)
-            dbname = kv.get("dbname") or "postgres"
-        return f"{_host_port(host, port)}/{dbname}"
-    if _field(config, "connection_pool") is not None:
-        return "default"  # a pool object hides its address: set MEMVOY_STORE_REF
-    f_host, f_port, f_db = _field(config, "host"), _field(config, "port"), _field(config, "dbname")
-    host = f_host if isinstance(f_host, str) and f_host else "localhost"
-    port = f_port if isinstance(f_port, int) and not isinstance(f_port, bool) else PG_DEFAULT_PORT
-    dbname = f_db if isinstance(f_db, str) and f_db else "postgres"
-    return f"{_host_port(host, port)}/{dbname}"
+    dsn = _opt_str(_field(config, "connection_string"))
+    if dsn is not None:
+        is_uri = dsn.startswith(_PG_URI_PREFIXES)
+        kv = _pg_uri(dsn) if is_uri else _pg_keyword_value(dsn)
+        host = kv.get("host") or (None if is_uri else kv.get("hostaddr")) or None
+        port, dbname, user = kv.get("port"), kv.get("dbname") or None, kv.get("user") or None
+        if dbname is not None and ("=" in dbname or dbname.startswith(_PG_URI_PREFIXES)):
+            raise _Unparsed  # libpq would expand it as a second connection string
+    else:
+        if _field(config, "connection_pool") is not None:
+            return DEFAULT  # a pool object hides its address: set MEMVOY_STORE_REF
+        host = _opt_str(_field(config, "host"))
+        port = _field(config, "port")  # type: ignore[assignment]
+        dbname = _opt_str(_field(config, "dbname"))
+        user = _opt_str(_field(config, "user"))
+    port_text = _port(port) or PG_DEFAULT_PORT
+    return f"{_host(host or 'localhost')}:{port_text}/{dbname or user or 'postgres'}"
+
+
+# --- qdrant --------------------------------------------------------------------------------------
 
 
 def _qdrant_endpoint(config: object) -> str:
-    url = _field(config, "url")
-    if isinstance(url, str) and url:
-        parts = urlsplit(url)
-        return _host_port(parts.hostname or "localhost", parts.port or QDRANT_DEFAULT_PORT)
-    host = _field(config, "host")
-    if isinstance(host, str) and host:
-        q_port = _field(config, "port")
-        return _host_port(
-            host, q_port if isinstance(q_port, int) and not isinstance(q_port, bool) else QDRANT_DEFAULT_PORT
-        )
-    path = _field(config, "path")
-    return f"path:{path}" if isinstance(path, str) and path else "default"
+    url = _opt_str(_field(config, "url"))
+    if url is not None:
+        scheme, sep, rest = url.partition("://")
+        if not sep:
+            rest = url  # scheme-less: host:port
+        elif not _SCHEME.fullmatch(scheme):
+            raise _Unparsed
+        _, host, port, _ = _authority(rest)
+        if host is None:
+            raise _Unparsed
+        return f"{_host(host)}:{_port(port) or QDRANT_DEFAULT_PORT}"
+    host = _opt_str(_field(config, "host"))
+    if host is not None:
+        return f"{_host(host)}:{_port(_field(config, 'port')) or QDRANT_DEFAULT_PORT}"
+    path = _opt_str(_field(config, "path"))
+    if path is not None:
+        return "path:" + os.path.abspath(path)
+    return DEFAULT
+
+
+# --- public --------------------------------------------------------------------------------------
+
+_warned = False
+
+
+def _warn_unparsed() -> None:
+    global _warned
+    if not _warned:
+        _warned = True
+        logger.warning("memvoy: store address not recognised, store ref uses 'unparsed' (reported once)")
+
+
+def provider_name(provider: object) -> str:
+    prov = provider.lower() if isinstance(provider, str) else ""
+    return prov if _PROVIDER.fullmatch(prov) else "other"
 
 
 def endpoint(provider: str, config: object) -> str:
-    """The plain endpoint string that is hashed; never sent."""
-    if provider == "pgvector":
-        return _pg_endpoint(config)
-    if provider == "qdrant":
-        return _qdrant_endpoint(config)
-    return "default"
+    """The plain endpoint string that is hashed; never sent, logged or raised."""
+    try:
+        if provider == "pgvector":
+            text = _pg_endpoint(config)
+        elif provider == "qdrant":
+            text = _qdrant_endpoint(config)
+        else:
+            return DEFAULT
+        text.encode("utf-8")  # lone surrogates cannot be hashed
+        return text
+    except Exception:  # noqa: BLE001 - _Unparsed, or anything unexpected: never raise, never echo
+        _warn_unparsed()
+        return UNPARSED
+
+
+def collection_name(config: object) -> str:
+    name = _field(config, "collection_name")
+    return name if isinstance(name, str) and name else DEFAULT_COLLECTION
+
+
+def collection_hash(hasher: Hasher, name: str) -> str:
+    """The collection part of every computed ref: always the native keyed hash, never the plain name."""
+    try:
+        return hasher.native(name)
+    except HashInputError:  # lone surrogate
+        return hasher.native(UNPARSED)
 
 
 def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefOverride | None = None) -> str:
     """The store ref for a Mem0 `vector_store` (provider name and its config object or dict)."""
-    raw_collection = _field(config, "collection_name")
-    collection_name = raw_collection if isinstance(raw_collection, str) and raw_collection else "mem0"
+    name = collection_name(config)
     if override is not None:
-        forced = override.get(collection_name)
+        forced = override.get(name)
         if forced is not None:
             return forced
-    prov = provider.lower() if isinstance(provider, str) else ""
-    prov = prov if _PROVIDER.fullmatch(prov) else "other"
-    collection = collection_name if _COLLECTION.fullmatch(collection_name) else hasher.native(collection_name)
-    return f"{prov}:{hasher.host(endpoint(prov, config))}:{collection}"
+    prov = provider_name(provider)
+    return f"{prov}:{hasher.host_exact(endpoint(prov, config))}:{collection_hash(hasher, name)}"

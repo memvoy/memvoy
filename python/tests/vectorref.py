@@ -15,6 +15,7 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import pathlib
 import re
 import sys
@@ -791,148 +792,396 @@ def gen_signatures() -> dict:
 
 
 # ---- store.ref (design 5.5, DECISIONS 2026-12-15) ------------------------------------------------
+# Written from the README "Store ref" text, not from the SDK. None stands for "unparsed".
+PROD = "{PROD}"  # placeholder for a computed ref used as an override value
+PG = "pgvector"
+QD = "qdrant"
+
+
+def pg(**cfg):
+    return {"collection_name": "memories", **cfg}
+
+
+def dsn(text):
+    return pg(connection_string=text)
+
+
 STORE_REF_CASES = [
-    (
-        "pgvector-fields",
-        "pgvector",
-        {"host": "DB.Example.com", "port": 5433, "dbname": "agents", "collection_name": "memories"},
-        None,
-    ),
-    ("pgvector-defaults", "pgvector", {"collection_name": "mem0"}, None),
-    (
-        "pgvector-url",
-        "pgvector",
-        {
-            "connection_string": "postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require",
-            "collection_name": "memories",
-        },
-        None,
-    ),
-    (
-        "pgvector-url-default-port",
-        "pgvector",
-        {"connection_string": "postgres://db.example.com/agents", "collection_name": "memories"},
-        None,
-    ),
+    # name, provider, config, override
+    ("pgvector-fields", PG, pg(host="DB.Example.com", port=5433, dbname="agents"), None),
+    ("pgvector-defaults", PG, {"collection_name": "mem0"}, None),
+    ("pgvector-url", PG, dsn("postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require"), None),
+    ("pgvector-url-default-port", PG, dsn("postgres://db.example.com/agents"), None),
     (
         "pgvector-libpq",
-        "pgvector",
-        {
-            "connection_string": "host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw",
-            "collection_name": "memories",
-        },
+        PG,
+        dsn("host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw"),
         None,
     ),
-    (
-        "pgvector-ipv6",
-        "pgvector",
-        {"host": "::1", "port": 5432, "dbname": "agents", "collection_name": "memories"},
-        None,
-    ),
-    ("pgvector-pool", "pgvector", {"connection_pool": "<pool object>", "collection_name": "memories"}, None),
-    (
-        "qdrant-url",
-        "qdrant",
-        {"url": "https://Qdrant.Example.com:6334/api?x=1", "collection_name": "memories"},
-        None,
-    ),
-    ("qdrant-url-default-port", "qdrant", {"url": "http://qdrant", "collection_name": "memories"}, None),
-    ("qdrant-host", "qdrant", {"host": "qdrant", "port": 6333, "collection_name": "memories"}, None),
-    ("qdrant-path", "qdrant", {"path": "/tmp/qdrant", "collection_name": "mem0"}, None),
-    ("other-provider", "chroma", {"host": "chroma", "collection_name": "memories"}, None),
-    ("provider-not-a-token", "My Store!", {"collection_name": "memories"}, None),
-    ("collection-with-space", "pgvector", {"host": "db", "collection_name": "CANARY team memories"}, None),
-    ("collection-missing", "pgvector", {"host": "db"}, None),
-    (
-        "override-single",
-        "pgvector",
-        {"host": "localhost", "collection_name": "memories"},
-        "pgvector:prod-db:memories",
-    ),
-    (
-        "override-by-collection",
-        "pgvector",
-        {"host": "localhost", "collection_name": "memories"},
-        "other=x:1,memories=pgvector:prod-db:memories",
-    ),
-    (
-        "override-other-collection",
-        "pgvector",
-        {"host": "localhost", "collection_name": "memories"},
-        "other=x:1",
-    ),
+    ("pgvector-ipv6-field", PG, pg(host="::1", port=5432, dbname="agents"), None),
+    ("pgvector-ipv6-url", PG, dsn("postgresql://u:CANARY@[2001:DB8::1]:5433/agents"), None),
+    ("pgvector-ipv6-url-bad", PG, dsn("postgresql://[2001:db8::1]x/agents"), None),
+    ("pgvector-pool", PG, pg(connection_pool="<pool object>"), None),
+    ("pw-slash", PG, dsn("postgresql://u:CANARY/x@db.example.com:5432/agents"), None),
+    ("pw-slash-digits", PG, dsn("postgresql://u:5432/CANARY@db.example.com/agents"), None),
+    ("pw-hash", PG, dsn("postgresql://u:CANARY#x@db.example.com/agents"), None),
+    ("pw-question", PG, dsn("postgresql://u:CANARY?x@db.example.com/agents"), None),
+    ("pw-question-digits", PG, dsn("postgresql://u:5432?a=CANARY@db.example.com/agents"), None),
+    ("pw-at", PG, dsn("postgresql://u:CAN@RY@db.example.com/agents"), None),
+    ("url-port-out-of-range", PG, dsn("postgresql://db.example.com:70000/agents"), None),
+    ("url-port-zero", PG, dsn("postgresql://db.example.com:0/agents"), None),
+    ("url-port-leading-zero", PG, dsn("postgresql://db.example.com:05433/agents"), None),
+    ("url-multi-host", PG, dsn("postgresql://a.example.com,b.example.com/agents"), None),
+    ("url-query-host-port", PG, dsn("postgresql:///agents?host=DB.example.com&port=5433"), None),
+    ("url-query-socket", PG, dsn("postgresql:///agents?host=%2Fvar%2Frun%2Fpostgresql"), None),
+    ("url-query-item-without-eq", PG, dsn("postgresql://db.example.com/agents?sslmode"), None),
+    ("url-query-multi-host", PG, dsn("postgresql:///agents?host=a.example.com,b.example.com"), None),
+    ("url-dbname-pct-space", PG, dsn("postgresql://db.example.com/my%20db"), None),
+    ("url-dbname-pct-letter", PG, dsn("postgresql://db.example.com/%64b"), None),
+    ("url-dbname-plain-db", PG, dsn("postgresql://db.example.com/db"), None),
+    ("url-bad-pct", PG, dsn("postgresql://db.example.com/a%zz"), None),
+    ("url-bad-utf8-pct", PG, dsn("postgresql://db.example.com/a%ff"), None),
+    ("url-dbname-default-user", PG, dsn("postgresql://Alice:CANARY@db.example.com"), None),
+    ("url-dbname-default-query-user", PG, dsn("postgresql://db.example.com?user=bob"), None),
+    ("url-dbname-expands", PG, dsn("postgresql://db.example.com?dbname=host%3Devil.example.com"), None),
+    ("url-two-colons", PG, dsn("postgresql://db.example.com:5432:1/agents"), None),
+    ("libpq-bad-port", PG, dsn("host=db.example.com port=x5432 dbname=agents"), None),
+    ("libpq-quoted", PG, dsn("host=db.example.com password='CANARY host=evil' dbname=agents"), None),
+    ("libpq-quoted-escape", PG, dsn(r"host=db.example.com password='CAN\'ARY' dbname='a\\b'"), None),
+    ("libpq-spaces-around-eq", PG, dsn("host = db.example.com  port =5433\tdbname= agents"), None),
+    ("libpq-unquoted-escape", PG, dsn(r"host=db.example.com dbname=my\ db"), None),
+    ("libpq-unterminated-quote", PG, dsn("host=db.example.com password='CANARY"), None),
+    ("libpq-trailing-backslash", PG, dsn("host=db.example.com password=CANARY\\"), None),
+    ("libpq-no-eq", PG, dsn("host=db.example.com CANARY"), None),
+    ("libpq-dbname-default-user", PG, dsn("host=db.example.com user=Alice"), None),
+    ("libpq-hostaddr", PG, dsn("hostaddr=192.0.2.7 dbname=agents"), None),
+    ("libpq-multi-host", PG, dsn("host=a.example.com,b.example.com dbname=agents"), None),
+    ("libpq-port-leading-zero", PG, dsn("host=db.example.com port=05433 dbname=agents"), None),
+    ("libpq-socket-dir", PG, dsn("host=/Var/Run/PostgreSQL. dbname=agents"), None),
+    ("fields-port-string", PG, pg(host="db.example.com", port="5433", dbname="agents"), None),
+    ("fields-port-bool", PG, pg(host="db.example.com", port=True, dbname="agents"), None),
+    ("fields-port-float", PG, pg(host="db.example.com", port=5433.0, dbname="agents"), None),
+    ("fields-host-not-string", PG, pg(host=7, dbname="agents"), None),
+    ("fields-dbname-default-user", PG, pg(host="db.example.com", user="Alice"), None),
+    ("fields-host-trailing-dot", PG, pg(host="db.", port=5433, dbname="agents"), None),
+    ("fields-host-no-dot", PG, pg(host="db", port=5433, dbname="agents"), None),
+    ("fields-dbname-case-upper", PG, pg(host="db", dbname="Agents"), None),
+    ("fields-dbname-case-lower", PG, pg(host="db", dbname="agents"), None),
+    ("fields-host-only-dot", PG, pg(host=".", dbname="agents"), None),
+    ("qdrant-url", QD, pg(url="https://Qdrant.Example.com:6334/api?x=1"), None),
+    ("qdrant-url-default-port", QD, pg(url="http://qdrant"), None),
+    ("qdrant-url-userinfo-slash", QD, pg(url="https://u:CANARY/x@q.example.com:6333"), None),
+    ("qdrant-url-no-scheme-a", QD, pg(url="a.example.com:6333"), None),
+    ("qdrant-url-no-scheme-b", QD, pg(url="b.example.com:6333"), None),
+    ("qdrant-url-no-scheme-no-port", QD, pg(url="a.example.com"), None),
+    ("qdrant-url-bad-scheme", QD, pg(url="1http://a.example.com"), None),
+    ("qdrant-url-no-host", QD, pg(url="http://:6333"), None),
+    ("qdrant-url-ipv6", QD, pg(url="http://[::1]:6334"), None),
+    ("qdrant-host", QD, pg(host="qdrant", port=6333), None),
+    ("qdrant-host-port-string", QD, pg(host="qdrant", port="06334"), None),
+    ("qdrant-path", QD, {"path": "/tmp/qdrant", "collection_name": "mem0"}, None),
+    ("qdrant-path-dotdot", QD, {"path": "/tmp/qdrant/../qdrant", "collection_name": "mem0"}, None),
+    ("qdrant-path-slashes", QD, {"path": "/tmp//qdrant/./", "collection_name": "mem0"}, None),
+    ("qdrant-default", QD, {"collection_name": "mem0"}, None),
+    ("other-provider", "chroma", pg(host="chroma"), None),
+    ("provider-not-a-token", "My Store!", pg(), None),
+    ("provider-uppercase", "PGVector", pg(host="db"), None),
+    ("collection-with-space", PG, {"host": "db", "collection_name": "CANARY team memories"}, None),
+    ("collection-missing", PG, {"host": "db"}, None),
+    ("override-single", PG, pg(host="localhost"), PROD),
+    ("override-single-newline", PG, pg(host="localhost"), PROD + "\n"),
+    ("override-by-collection", PG, pg(host="localhost"), "other={OTHER},memories=" + PROD),
+    ("override-other-collection", PG, pg(host="localhost"), "other=" + PROD),
 ]
-STORE_REF_BAD_OVERRIDES = ["has space", "a=b=c", "a=", "=x", "a=x,a=y", "x,y", "a=ok,b"]
+STORE_REF_BAD_OVERRIDES = [
+    "",
+    "has space",
+    "prod-db.example.com",
+    "pgvector:prod-db:memories",
+    "memories=pgvector:prod-db:memories",
+    PROD + "\n\n",
+    PROD + "\r\n",
+    PROD + " ",
+    " " + PROD,
+    "\t" + PROD,
+    "a=" + PROD + ", b=" + PROD,
+    "a = " + PROD,
+    "a=b, c=d",
+    "a=" + PROD + ",a=" + PROD,
+    "=" + PROD,
+    "a=",
+    PROD + "," + PROD,
+    "a=" + PROD + ",",
+    "{UPPER}",
+    "{K0}",
+    "{K_LEADING_ZERO}",
+    "{NONCANONICAL}",
+    "{SHORT}",
+    "{PADDED}",
+    "{THREE_PARTS}",
+]
+
+_SP = " \t\n\v\f\r"
+_HOSTPORT = re.compile(
+    r"\[(?P<v6>[0-9A-Fa-f:.]+)\](?::(?P<p6>.*))?|(?P<h>(?!\[)[^:]*)(?::(?P<p>[^:]*))?", re.S
+)
+_LIBPQ_ITEM = re.compile(
+    rf"[{_SP}]*(?P<k>[^={_SP}]+)[{_SP}]*=[{_SP}]*(?P<v>'(?:[^'\\]|\\.)*'|(?!')(?:[^{_SP}\\]|\\.)*)", re.S
+)
 
 
-def _ref_endpoint(provider: str, cfg: dict) -> str:
-    def hp(host, port):
-        host = host.lower()
-        return ("[" + host + "]" if ":" in host else host) + ":" + str(port)
+def _pct(text):
+    """Strict percent-decoding, None when malformed."""
+    if not re.fullmatch(r"(?:[^%]|%[0-9A-Fa-f]{2})*", text, re.S):
+        return None
+    try:
+        return urllib.parse.unquote_to_bytes(text).decode("utf-8")
+    except (UnicodeEncodeError, UnicodeDecodeError):
+        return None
 
-    if provider == "pgvector":
-        dsn = cfg.get("connection_string")
-        if dsn and "://" in dsn:
-            u = urllib.parse.urlsplit(dsn)
-            return hp(u.hostname or "localhost", u.port or 5432) + "/" + (u.path[1:] or "postgres")
-        if dsn:
-            kv = dict(x.split("=", 1) for x in dsn.split() if "=" in x)
-            return hp(kv.get("host", "localhost"), kv.get("port", 5432)) + "/" + kv.get("dbname", "postgres")
-        if cfg.get("connection_pool") is not None:
-            return "default"
-        return (
-            hp(cfg.get("host") or "localhost", cfg.get("port") or 5432)
-            + "/"
-            + (cfg.get("dbname") or "postgres")
-        )
-    if provider == "qdrant":
-        if cfg.get("url"):
-            u = urllib.parse.urlsplit(cfg["url"])
-            return hp(u.hostname, u.port or 6333)
-        if cfg.get("host"):
-            return hp(cfg["host"], cfg.get("port") or 6333)
-        return "path:" + cfg["path"] if cfg.get("path") else "default"
+
+def _canon_port(v):
+    if isinstance(v, bool):
+        return None
+    if isinstance(v, int):
+        v = str(v)
+    if not isinstance(v, str):
+        return None
+    m = re.fullmatch(r"0*([1-9][0-9]{0,4})", v)
+    return m.group(1) if m and int(m.group(1)) <= 65535 else None
+
+
+def _endpoint_host(h):
+    if "," in h:
+        return None
+    if h[:1] == "/":
+        return h
+    if h[-1:] == ".":
+        h = h[:-1]
+    h = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in h)
+    if h == "":
+        return None
+    return "[" + h + "]" if ":" in h else h
+
+
+def _split_authority(rest):
+    """(user or None, host or None, port text or None) or None."""
+    m = re.match(r"[^/?#]*", rest)
+    auth, after = m.group(0), rest[m.end() :]
+    if "@" in after:
+        return None
+    user = None
+    if "@" in auth:
+        info, auth = auth.rsplit("@", 1)
+        user = _pct(info.split(":", 1)[0])
+        if user is None:
+            return None
+    hp = _HOSTPORT.fullmatch(auth)
+    if hp is None:
+        return None
+    if hp.group("v6") is not None:
+        host, port = hp.group("v6"), hp.group("p6")
+    else:
+        host, port = _pct(hp.group("h")), hp.group("p")
+        if host is None:
+            return None
+    return user, host, port, after
+
+
+def _absent(v):
+    return v is None or v == ""
+
+
+def _ref_pg(cfg):
+    conn = cfg.get("connection_string")
+    vals = {}
+    if not _absent(conn):
+        if not isinstance(conn, str):
+            return None
+        if conn.startswith("postgresql://") or conn.startswith("postgres://"):
+            if "#" in conn:
+                return None
+            parts = _split_authority(conn.split("://", 1)[1])
+            if parts is None:
+                return None
+            user, host, port, after = parts
+            vals.update(user=user, host=host, port=port)
+            path, _, query = after.partition("?")
+            if path[1:]:
+                vals["dbname"] = _pct(path[1:])
+                if vals["dbname"] is None:
+                    return None
+            for item in query.split("&") if query else []:
+                if "=" not in item:
+                    return None
+                k, v = (_pct(x) for x in item.split("=", 1))
+                if k is None or v is None:
+                    return None
+                if k in ("host", "port", "dbname", "user"):
+                    vals[k] = v
+        else:
+            pos = 0
+            while conn[pos:].strip(_SP):
+                m = _LIBPQ_ITEM.match(conn, pos)
+                if m is None:
+                    return None
+                v = m.group("v")
+                if v.startswith("'"):
+                    v = v[1:-1]
+                vals[m.group("k")] = re.sub(r"\\(.)", r"\1", v, flags=re.S)
+                pos = m.end()
+            if _absent(vals.get("host")):
+                vals["host"] = vals.get("hostaddr")
+        db = vals.get("dbname")
+        if not _absent(db) and ("=" in db or db.startswith(("postgresql://", "postgres://"))):
+            return None
+    elif cfg.get("connection_pool") is not None:
+        return "default"
+    else:
+        for k in ("host", "dbname", "user"):
+            if not _absent(cfg.get(k)) and not isinstance(cfg.get(k), str):
+                return None
+        vals = {k: cfg.get(k) for k in ("host", "port", "dbname", "user")}
+    port = "5432" if _absent(vals.get("port")) else _canon_port(vals["port"])
+    host = _endpoint_host("localhost" if _absent(vals.get("host")) else vals["host"])
+    if port is None or host is None:
+        return None
+    db = next((x for x in (vals.get("dbname"), vals.get("user")) if not _absent(x)), "postgres")
+    return f"{host}:{port}/{db}"
+
+
+def _posix_abspath(p):
+    if not p.startswith("/"):
+        p = os.getcwd() + "/" + p
+    lead = "//" if p.startswith("//") and not p.startswith("///") else "/"
+    out = []
+    for seg in p.split("/"):
+        if seg == "..":
+            out = out[:-1]
+        elif seg not in ("", "."):
+            out.append(seg)
+    return lead + "/".join(out)
+
+
+def _ref_qdrant(cfg):
+    url, host, path = cfg.get("url"), cfg.get("host"), cfg.get("path")
+    if not _absent(url):
+        if not isinstance(url, str):
+            return None
+        if "://" in url:
+            m = re.fullmatch(r"[A-Za-z][A-Za-z0-9+.\-]*://(.*)", url, re.S)
+            if m is None:
+                return None
+            url = m.group(1)
+        parts = _split_authority(url)
+        if parts is None or not parts[1]:
+            return None
+        h, p = _endpoint_host(parts[1]), "6333" if _absent(parts[2]) else _canon_port(parts[2])
+        return None if h is None or p is None else f"{h}:{p}"
+    if not _absent(host):
+        if not isinstance(host, str):
+            return None
+        h = _endpoint_host(host)
+        p = "6333" if _absent(cfg.get("port")) else _canon_port(cfg.get("port"))
+        return None if h is None or p is None else f"{h}:{p}"
+    if not _absent(path):
+        return "path:" + _posix_abspath(path) if isinstance(path, str) else None
     return "default"
 
 
-def ref_store_ref(provider: str, cfg: dict, override: str | None, root: bytes, kid: int, tenant: str) -> str:
-    coll = cfg.get("collection_name") or "mem0"
-    if override:
-        if "=" in override:
-            pairs = dict(x.split("=", 1) for x in override.split(","))
-            if coll in pairs:
-                return pairs[coll]
-        else:
-            return override
-    prov = provider.lower()
-    if not re.fullmatch(r"[a-z0-9_]{1,32}", prov):
-        prov = "other"
-    host_hash = keyed_hash(
-        purpose_key(root, "host", tenant), kid, normalize_host(_ref_endpoint(prov, cfg)).encode()
-    )
-    if not re.fullmatch(r"[\x21-\x7e]{1,128}", coll):
-        coll = keyed_hash(purpose_key(root, "native", tenant), kid, coll.encode())
-    return f"{prov}:{host_hash}:{coll}"
+def ref_provider(provider):
+    p = provider.lower()
+    return p if re.fullmatch(r"[a-z0-9_]{1,32}", p) else "other"
+
+
+def ref_endpoint(provider, cfg):
+    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant}.get(ref_provider(provider))
+    if fn is None:
+        return "default"
+    ep = fn(cfg)
+    return "unparsed" if ep is None else ep
+
+
+_REF_SHAPE = r"[a-z0-9_]{1,32}(?::k[1-9][0-9]{0,3}:[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]){2}"
+
+
+def ref_override(text, coll):
+    """The forced ref for `coll`, None if the override does not cover it; raises on a bad override."""
+    if text.endswith("\n"):
+        text = text[:-1]
+    if re.fullmatch(_REF_SHAPE, text):
+        return text
+    pairs = {}
+    for item in text.split(","):
+        m = re.fullmatch(r"([\x21-\x2b\x2d-\x3c\x3e-\x7e]{1,128})=(" + _REF_SHAPE + ")", item)
+        if m is None or m.group(1) in pairs:
+            raise ValueError("bad override")
+        pairs[m.group(1)] = m.group(2)
+    return pairs.get(coll)
+
+
+def ref_store_ref(provider, cfg, override, root, kid, tenant):
+    coll = cfg.get("collection_name")
+    if _absent(coll) or not isinstance(coll, str):
+        coll = "mem0"
+    if override is not None:
+        forced = ref_override(override, coll)
+        if forced is not None:
+            return forced
+    ep = ref_endpoint(provider, cfg)
+    host_hash = keyed_hash(purpose_key(root, "host", tenant), kid, ep.encode("utf-8"))
+    coll_hash = keyed_hash(purpose_key(root, "native", tenant), kid, coll.encode("utf-8"))
+    return f"{ref_provider(provider)}:{host_hash}:{coll_hash}"
 
 
 def gen_store_ref() -> dict:
     key_string = gen_keys()["hmac_key"]
     tenant, kid, root = parse_mvk1(key_string)
+
+    def computed(cfg):
+        return ref_store_ref("pgvector", cfg, None, root, kid, tenant)
+
+    prod = computed({"host": "prod-db.example.com", "collection_name": "memories"})
+    head, h1, h2 = prod.rsplit(":", 4)[0], prod.split(":")[2], prod.split(":")[4]
+    fill = {
+        "{PROD}": prod,
+        "{OTHER}": computed({"host": "prod-db.example.com", "collection_name": "other"}),
+        "{UPPER}": "PG" + prod[2:],
+        "{K0}": prod.replace(":k1:", ":k0:", 1),
+        "{K_LEADING_ZERO}": prod.replace(":k1:", ":k01:", 1),
+        "{NONCANONICAL}": prod[:-1] + ("B" if prod[-1] != "B" else "C"),
+        "{SHORT}": prod[:-1],
+        "{PADDED}": prod + "=",
+        "{THREE_PARTS}": f"{head}:k1:{h1}",
+    }
+    assert re.fullmatch(_REF_SHAPE, prod) and h2
+
+    def sub(text):
+        for k, v in fill.items():
+            text = text.replace(k, v)
+        return text
+
     cases = []
     for name, provider, cfg, override in STORE_REF_CASES:
         case = {"name": name, "provider": provider, "config": cfg}
         if override is not None:
-            case["override"] = override
-        case["endpoint"] = _ref_endpoint(
-            provider.lower() if re.fullmatch(r"[a-z0-9_]{1,32}", provider.lower()) else "other", cfg
-        )
+            case["override"] = override = sub(override)
+        else:
+            case["endpoint"] = ref_endpoint(provider, cfg)
         case["ref"] = ref_store_ref(provider, cfg, override, root, kid, tenant)
         cases.append(case)
+    bad = [sub(x) for x in STORE_REF_BAD_OVERRIDES]
+    for x in bad:
+        try:
+            ref_override(x, "a")
+        except ValueError:
+            continue
+        raise AssertionError("override accepted: " + repr(x))
     return {
-        "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):collection, with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent. Python SDK and connectors.",
+        "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):native-hash(collection), with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent ('unparsed' when the address is outside the documented subset). Python SDK and connectors.",
         "hmac_key": key_string,
         "cases": cases,
-        "invalid_overrides": STORE_REF_BAD_OVERRIDES,
+        "invalid_overrides": bad,
     }
 
 

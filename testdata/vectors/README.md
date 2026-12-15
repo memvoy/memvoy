@@ -57,22 +57,54 @@ engine's `\s` or `\d`.
 - Pin Unicode 15.1.0 regardless of the runtime (Python: `unicodedata2==15.1.0` for NFKC and the vendored
   case-fold table, not `str.casefold`).
 
-**Store ref (§5.5, DECISIONS 2026-12-15).** `store.ref = provider ":" host_hash(endpoint) ":" collection`.
+**Store ref (§5.5, DECISIONS 2026-12-15).** `store.ref = provider ":" host_hash(endpoint) ":" native_hash(collection)`.
+Computing a ref never fails and never echoes its input: whatever falls outside the subset below gives the
+endpoint `unparsed` (the SDK logs one fixed warning per process).
 - *provider*: Mem0 `vector_store.provider`, lowercased; `other` unless it matches `[a-z0-9_]{1,32}`.
-- *endpoint* (plain, never sent; `host` is lowercased and an IPv6 literal is bracketed):
-  `pgvector`: `connection_string` if set (URL form: host, port, path without its leading `/`; libpq
-  `key=value` form: `host`, `port`, `dbname`), else the `host`, `port`, `dbname` fields; then
-  `<host>:<port>/<dbname>` with defaults `localhost`, `5432`, `postgres`. A `connection_pool` object
-  without a connection string gives `default`. `qdrant`: `url` → `<host>:<port>` (port 6333 if absent;
-  scheme, path and query dropped), else `host` + `port` (6333), else `path:<path>`, else `default`.
-  Any other provider: `default`.
-- *host_hash*: the `host` keyed hash of the endpoint (one trailing dot dropped, ASCII-lowercased).
-- *collection*: `collection_name` (default `mem0`) when it matches `[\x21-\x7E]{1,128}`, else its `native`
-  keyed hash. User names and passwords in a connection string are never used.
-- *Override* (`MEMVOY_STORE_REF`, and the same option in connector config; set it when the agent and the
-  connector reach the database under different hostnames): either one ref (`[\x21-\x7E]{1,256}`, no `,`
-  or `=`) for every store, or `collection=ref` pairs separated by commas (no duplicates, no empty side).
-  A collection without a pair uses the computed ref. `invalid_overrides` must be rejected.
+- *collection*: `collection_name` if it is a non-empty string, else `mem0`. The ref always carries its
+  `native` keyed hash (UTF-8 bytes; a name that is not valid Unicode hashes as `unparsed`), never the name.
+- *endpoint*: the plain string below, hashed byte for byte with the `host` purpose key (no further
+  normalization). One of `<host>:<port>/<dbname>`, `<host>:<port>`, `path:<abs>`, `default`, `unparsed`.
+  - *host*: a value starting with `/` (Unix socket directory) is kept exactly; otherwise drop one trailing
+    `.`, lowercase ASCII `A`-`Z` only, and wrap it in `[` `]` if it contains `:` (IPv6). Empty after that,
+    or containing `,` (several hosts): `unparsed`.
+  - *port*: an integer or a string of ASCII digits; leading zeros dropped; must be 1-65535, else
+    `unparsed`. Absent or empty: the provider default.
+  - *dbname*, *path*: exact. A config value that is neither absent, empty nor a string: `unparsed`.
+- `pgvector`, default port 5432. If `connection_string` is a non-empty string:
+  - It starts with `postgresql://` or `postgres://` (case-sensitive): a URI. Any `#` in it: `unparsed`.
+    The authority runs from after `//` to the first `/`, `?` or `#`; an `@` anywhere after the authority
+    means an unencoded `/ ? #` in a password: `unparsed`. Userinfo is the part before the authority's last
+    `@`; its user is the part before the first `:` (the password is never read). The rest of the authority
+    is `[ipv6]` (hex digits, `:` and `.` only, optionally followed by `:port`) or `host[:port]` (at most one
+    `:`). The path after `/` up to `?` is the dbname. The query is `&`-separated `key=value` items (an item
+    without `=`: `unparsed`); `host`, `port`, `dbname`, `user` replace the URI's values, other keys are
+    ignored. The host, user, dbname and query keys and values are percent-decoded strictly (`%` plus two hex
+    digits, result valid UTF-8, else `unparsed`); the port is not decoded.
+  - Otherwise libpq keyword/value form: items `key=value` separated by whitespace (space, `\t`, `\n`,
+    `\v`, `\f`, `\r`), with optional whitespace around `=`. A value is either single-quoted (ends at the
+    next unescaped `'`) or runs to the next whitespace; in both, `\` takes the next character literally.
+    An empty key, a key without `=`, an unterminated quote or a trailing `\`: `unparsed`. Later keys
+    replace earlier ones; keys other than `host`, `hostaddr`, `port`, `dbname`, `user` are ignored.
+    Host = `host`, else `hostaddr` (empty counts as absent).
+  - A dbname containing `=` or starting with a URI prefix (libpq would expand it): `unparsed`.
+  - Without a connection string: a non-null `connection_pool` gives `default` (set an override), else the
+    `host`, `port`, `dbname` and `user` fields.
+  - Then `<host>:<port>/<dbname>` with host default `localhost` and dbname default the user, else `postgres`.
+- `qdrant`, default port 6333: `url` if a non-empty string, else `host` + `port`, else `path`, else
+  `default`. A url is `scheme://authority...` (scheme `[A-Za-z][A-Za-z0-9+.-]*`) or, without `://`, an
+  authority alone (`host:port`); the authority, userinfo, `@` and percent rules are those of the
+  pgvector URI, a missing host is `unparsed`, and everything after the authority is dropped, giving
+  `<host>:<port>`. A path gives `path:` plus the absolute, normalized path (`os.path.abspath`:
+  relative to the working directory, `.` and `..` resolved, repeated `/` collapsed except a leading `//`).
+- Any other provider: `default`.
+- *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
+  option in connector config; set it when the agent and the connector reach the database under different
+  hostnames): one trailing `\n` is dropped, then either one ref for every store or `collection=ref` pairs
+  joined by `,` (collection `[\x21-\x7E]{1,128}` without `=` or `,`, no duplicates). Every ref must have
+  the computed shape `^[a-z0-9_]{1,32}:k<kid>:<43 base64url>:k<kid>:<43 base64url>$` (kid 1-9999 without
+  leading zeros, canonical base64url of 32 bytes). Any other whitespace or shape is invalid
+  (`invalid_overrides` must be rejected). A collection without a pair uses the computed ref.
 
 **Entries (§7.2).** `payload_hash = SHA-256(0x02 ‖ salt ‖ JCS(payload))`,
 `entry_hash = SHA-256(0x00 ‖ JCS(entry_object))`, `prev_hash` of seq 0 = 64 zeros, `at` is UTC with exactly six

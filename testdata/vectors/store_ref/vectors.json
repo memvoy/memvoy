@@ -1,18 +1,18 @@
 {
- "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):collection, with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent. Python SDK and connectors.",
+ "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):native-hash(collection), with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent ('unparsed' when the address is outside the documented subset). Python SDK and connectors.",
  "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
  "cases": [
   {
    "name": "pgvector-fields",
    "provider": "pgvector",
    "config": {
+    "collection_name": "memories",
     "host": "DB.Example.com",
     "port": 5433,
-    "dbname": "agents",
-    "collection_name": "memories"
+    "dbname": "agents"
    },
    "endpoint": "db.example.com:5433/agents",
-   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "pgvector-defaults",
@@ -21,90 +21,666 @@
     "collection_name": "mem0"
    },
    "endpoint": "localhost:5432/postgres",
-   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:mem0"
+   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
   },
   {
    "name": "pgvector-url",
    "provider": "pgvector",
    "config": {
-    "connection_string": "postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require"
    },
    "endpoint": "db.example.com:5433/agents",
-   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "pgvector-url-default-port",
    "provider": "pgvector",
    "config": {
-    "connection_string": "postgres://db.example.com/agents",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "connection_string": "postgres://db.example.com/agents"
    },
    "endpoint": "db.example.com:5432/agents",
-   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:memories"
+   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "pgvector-libpq",
    "provider": "pgvector",
    "config": {
-    "connection_string": "host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw"
    },
    "endpoint": "db.example.com:5433/agents",
-   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
-   "name": "pgvector-ipv6",
+   "name": "pgvector-ipv6-field",
    "provider": "pgvector",
    "config": {
+    "collection_name": "memories",
     "host": "::1",
     "port": 5432,
-    "dbname": "agents",
-    "collection_name": "memories"
+    "dbname": "agents"
    },
    "endpoint": "[::1]:5432/agents",
-   "ref": "pgvector:k1:kkFI2QB1CICV1Z5Q3Ei8_-QHuMfoXThrRDML56H7kGU:memories"
+   "ref": "pgvector:k1:kkFI2QB1CICV1Z5Q3Ei8_-QHuMfoXThrRDML56H7kGU:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pgvector-ipv6-url",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CANARY@[2001:DB8::1]:5433/agents"
+   },
+   "endpoint": "[2001:db8::1]:5433/agents",
+   "ref": "pgvector:k1:XVEIVabE5WJXG5z_f7_cx4yhYXRGRtwAxz6PiSOh24M:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pgvector-ipv6-url-bad",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://[2001:db8::1]x/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "pgvector-pool",
    "provider": "pgvector",
    "config": {
-    "connection_pool": "<pool object>",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "connection_pool": "<pool object>"
    },
    "endpoint": "default",
-   "ref": "pgvector:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+   "ref": "pgvector:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-slash",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CANARY/x@db.example.com:5432/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-slash-digits",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:5432/CANARY@db.example.com/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-hash",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CANARY#x@db.example.com/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-question",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CANARY?x@db.example.com/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-question-digits",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:5432?a=CANARY@db.example.com/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "pw-at",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://u:CAN@RY@db.example.com/agents"
+   },
+   "endpoint": "db.example.com:5432/agents",
+   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-port-out-of-range",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com:70000/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-port-zero",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com:0/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-port-leading-zero",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com:05433/agents"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-multi-host",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://a.example.com,b.example.com/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-query-host-port",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql:///agents?host=DB.example.com&port=5433"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-query-socket",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql:///agents?host=%2Fvar%2Frun%2Fpostgresql"
+   },
+   "endpoint": "/var/run/postgresql:5432/agents",
+   "ref": "pgvector:k1:rFbLJlfVBhnt4Dm2dnBM-o3Kflup-G8Xs_mD1xH_hFk:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-query-item-without-eq",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/agents?sslmode"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-query-multi-host",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql:///agents?host=a.example.com,b.example.com"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-pct-space",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/my%20db"
+   },
+   "endpoint": "db.example.com:5432/my db",
+   "ref": "pgvector:k1:n2VyHCxhmU_z3U1usp8UUAfKc55feVnPrFDpPGuEEOA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-pct-letter",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/%64b"
+   },
+   "endpoint": "db.example.com:5432/db",
+   "ref": "pgvector:k1:jy_54-5D--BAoocHDPyrQfR5HCtXXfX-L4pZid4msd8:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-plain-db",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/db"
+   },
+   "endpoint": "db.example.com:5432/db",
+   "ref": "pgvector:k1:jy_54-5D--BAoocHDPyrQfR5HCtXXfX-L4pZid4msd8:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-bad-pct",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/a%zz"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-bad-utf8-pct",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com/a%ff"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-default-user",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://Alice:CANARY@db.example.com"
+   },
+   "endpoint": "db.example.com:5432/Alice",
+   "ref": "pgvector:k1:1b2zx6fulTM8VETWsewRWe75nx8PP4sG_IGdSD3Pur8:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-default-query-user",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com?user=bob"
+   },
+   "endpoint": "db.example.com:5432/bob",
+   "ref": "pgvector:k1:ccdrIsRnsYc8xe0ibFkHYvxnUGjrf_VNZweO2ynxyDA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-dbname-expands",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com?dbname=host%3Devil.example.com"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "url-two-colons",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "postgresql://db.example.com:5432:1/agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-bad-port",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com port=x5432 dbname=agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-quoted",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com password='CANARY host=evil' dbname=agents"
+   },
+   "endpoint": "db.example.com:5432/agents",
+   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-quoted-escape",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com password='CAN\\'ARY' dbname='a\\\\b'"
+   },
+   "endpoint": "db.example.com:5432/a\\b",
+   "ref": "pgvector:k1:56ONASuHL5UDRSJsWl7sTCFf0fN2b7DkTvceQFKM7Hg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-spaces-around-eq",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host = db.example.com  port =5433\tdbname= agents"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-unquoted-escape",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com dbname=my\\ db"
+   },
+   "endpoint": "db.example.com:5432/my db",
+   "ref": "pgvector:k1:n2VyHCxhmU_z3U1usp8UUAfKc55feVnPrFDpPGuEEOA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-unterminated-quote",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com password='CANARY"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-trailing-backslash",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com password=CANARY\\"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-no-eq",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com CANARY"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-dbname-default-user",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com user=Alice"
+   },
+   "endpoint": "db.example.com:5432/Alice",
+   "ref": "pgvector:k1:1b2zx6fulTM8VETWsewRWe75nx8PP4sG_IGdSD3Pur8:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-hostaddr",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "hostaddr=192.0.2.7 dbname=agents"
+   },
+   "endpoint": "192.0.2.7:5432/agents",
+   "ref": "pgvector:k1:W_prVK8zJ6jD7eaLBsjBN2rlrTKg7syP2bpIpepeoHw:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-multi-host",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=a.example.com,b.example.com dbname=agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-port-leading-zero",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com port=05433 dbname=agents"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-socket-dir",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=/Var/Run/PostgreSQL. dbname=agents"
+   },
+   "endpoint": "/Var/Run/PostgreSQL.:5432/agents",
+   "ref": "pgvector:k1:1kS3_T78j9FEds2huNc59i2kY5dhuKCqLoPZNk0RvVw:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-port-string",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db.example.com",
+    "port": "5433",
+    "dbname": "agents"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-port-bool",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db.example.com",
+    "port": true,
+    "dbname": "agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-port-float",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db.example.com",
+    "port": 5433.0,
+    "dbname": "agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-host-not-string",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": 7,
+    "dbname": "agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-dbname-default-user",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db.example.com",
+    "user": "Alice"
+   },
+   "endpoint": "db.example.com:5432/Alice",
+   "ref": "pgvector:k1:1b2zx6fulTM8VETWsewRWe75nx8PP4sG_IGdSD3Pur8:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-host-trailing-dot",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db.",
+    "port": 5433,
+    "dbname": "agents"
+   },
+   "endpoint": "db:5433/agents",
+   "ref": "pgvector:k1:bxfCdsYhp1iP6rtFFAwjxFWlg24kJ7eouydrXMfwShY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-host-no-dot",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db",
+    "port": 5433,
+    "dbname": "agents"
+   },
+   "endpoint": "db:5433/agents",
+   "ref": "pgvector:k1:bxfCdsYhp1iP6rtFFAwjxFWlg24kJ7eouydrXMfwShY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-dbname-case-upper",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db",
+    "dbname": "Agents"
+   },
+   "endpoint": "db:5432/Agents",
+   "ref": "pgvector:k1:A2GeI_RiIUku_amTBOqGqxvqNrU3TxXIsqsQKsO_bnY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-dbname-case-lower",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db",
+    "dbname": "agents"
+   },
+   "endpoint": "db:5432/agents",
+   "ref": "pgvector:k1:2lw6lrchGwba07DpEOU8ys1_nOefyYWzcn5Rh8gIyRw:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "fields-host-only-dot",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": ".",
+    "dbname": "agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "qdrant-url",
    "provider": "qdrant",
    "config": {
-    "url": "https://Qdrant.Example.com:6334/api?x=1",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "url": "https://Qdrant.Example.com:6334/api?x=1"
    },
    "endpoint": "qdrant.example.com:6334",
-   "ref": "qdrant:k1:5Hg8Ui2s1-oXRJlPVHv9RV54Ece5Jv4ZLLck6AXbkFU:memories"
+   "ref": "qdrant:k1:5Hg8Ui2s1-oXRJlPVHv9RV54Ece5Jv4ZLLck6AXbkFU:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "qdrant-url-default-port",
    "provider": "qdrant",
    "config": {
-    "url": "http://qdrant",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "url": "http://qdrant"
    },
    "endpoint": "qdrant:6333",
-   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:memories"
+   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-userinfo-slash",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "https://u:CANARY/x@q.example.com:6333"
+   },
+   "endpoint": "unparsed",
+   "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-no-scheme-a",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "a.example.com:6333"
+   },
+   "endpoint": "a.example.com:6333",
+   "ref": "qdrant:k1:-FNCWsJlQuo1h6hsuQCIJbHOYDrfwcfTL6FYUAoqpRY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-no-scheme-b",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "b.example.com:6333"
+   },
+   "endpoint": "b.example.com:6333",
+   "ref": "qdrant:k1:RxZ8DgPC0H25_cLiVRxhxl2GwXglldJAFRH_8QzGs_E:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-no-scheme-no-port",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "a.example.com"
+   },
+   "endpoint": "a.example.com:6333",
+   "ref": "qdrant:k1:-FNCWsJlQuo1h6hsuQCIJbHOYDrfwcfTL6FYUAoqpRY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-bad-scheme",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "1http://a.example.com"
+   },
+   "endpoint": "unparsed",
+   "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-no-host",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "http://:6333"
+   },
+   "endpoint": "unparsed",
+   "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-ipv6",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "http://[::1]:6334"
+   },
+   "endpoint": "[::1]:6334",
+   "ref": "qdrant:k1:pVRbwjXytoWrwWXQYWLPFxfTSLY1FlcjWxRPA9xk_IA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "qdrant-host",
    "provider": "qdrant",
    "config": {
+    "collection_name": "memories",
     "host": "qdrant",
-    "port": 6333,
-    "collection_name": "memories"
+    "port": 6333
    },
    "endpoint": "qdrant:6333",
-   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:memories"
+   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-host-port-string",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "host": "qdrant",
+    "port": "06334"
+   },
+   "endpoint": "qdrant:6334",
+   "ref": "qdrant:k1:MAHqx-tr7Lseyx8WoS6zj-1U6iIIs_vnpBSAmmIFZQU:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "qdrant-path",
@@ -114,17 +690,46 @@
     "collection_name": "mem0"
    },
    "endpoint": "path:/tmp/qdrant",
-   "ref": "qdrant:k1:SyTggVb_RyZGpqK8aT97RFFvZ1xep1uq1Xbc76tnGjU:mem0"
+   "ref": "qdrant:k1:SyTggVb_RyZGpqK8aT97RFFvZ1xep1uq1Xbc76tnGjU:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+  },
+  {
+   "name": "qdrant-path-dotdot",
+   "provider": "qdrant",
+   "config": {
+    "path": "/tmp/qdrant/../qdrant",
+    "collection_name": "mem0"
+   },
+   "endpoint": "path:/tmp/qdrant",
+   "ref": "qdrant:k1:SyTggVb_RyZGpqK8aT97RFFvZ1xep1uq1Xbc76tnGjU:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+  },
+  {
+   "name": "qdrant-path-slashes",
+   "provider": "qdrant",
+   "config": {
+    "path": "/tmp//qdrant/./",
+    "collection_name": "mem0"
+   },
+   "endpoint": "path:/tmp/qdrant",
+   "ref": "qdrant:k1:SyTggVb_RyZGpqK8aT97RFFvZ1xep1uq1Xbc76tnGjU:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+  },
+  {
+   "name": "qdrant-default",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "mem0"
+   },
+   "endpoint": "default",
+   "ref": "qdrant:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
   },
   {
    "name": "other-provider",
    "provider": "chroma",
    "config": {
-    "host": "chroma",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "host": "chroma"
    },
    "endpoint": "default",
-   "ref": "chroma:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+   "ref": "chroma:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "provider-not-a-token",
@@ -133,7 +738,17 @@
     "collection_name": "memories"
    },
    "endpoint": "default",
-   "ref": "other:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+   "ref": "other:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "provider-uppercase",
+   "provider": "PGVector",
+   "config": {
+    "collection_name": "memories",
+    "host": "db"
+   },
+   "endpoint": "db:5432/postgres",
+   "ref": "pgvector:k1:RQoKWAooY8y3I8dua76WBp5wmLOZkfcN14ZiivNOjKc:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "collection-with-space",
@@ -152,49 +767,74 @@
     "host": "db"
    },
    "endpoint": "db:5432/postgres",
-   "ref": "pgvector:k1:RQoKWAooY8y3I8dua76WBp5wmLOZkfcN14ZiivNOjKc:mem0"
+   "ref": "pgvector:k1:RQoKWAooY8y3I8dua76WBp5wmLOZkfcN14ZiivNOjKc:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
   },
   {
    "name": "override-single",
    "provider": "pgvector",
    "config": {
-    "host": "localhost",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "host": "localhost"
    },
-   "override": "pgvector:prod-db:memories",
-   "endpoint": "localhost:5432/postgres",
-   "ref": "pgvector:prod-db:memories"
+   "override": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+   "ref": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "override-single-newline",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "host": "localhost"
+   },
+   "override": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI\n",
+   "ref": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "override-by-collection",
    "provider": "pgvector",
    "config": {
-    "host": "localhost",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "host": "localhost"
    },
-   "override": "other=x:1,memories=pgvector:prod-db:memories",
-   "endpoint": "localhost:5432/postgres",
-   "ref": "pgvector:prod-db:memories"
+   "override": "other=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:o2TI_nnKQap4nVy7HQU2l-SYUNDsGnQvTC5yIJlJnQI,memories=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+   "ref": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "override-other-collection",
    "provider": "pgvector",
    "config": {
-    "host": "localhost",
-    "collection_name": "memories"
+    "collection_name": "memories",
+    "host": "localhost"
    },
-   "override": "other=x:1",
-   "endpoint": "localhost:5432/postgres",
-   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:memories"
+   "override": "other=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   }
  ],
  "invalid_overrides": [
+  "",
   "has space",
-  "a=b=c",
+  "prod-db.example.com",
+  "pgvector:prod-db:memories",
+  "memories=pgvector:prod-db:memories",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI\n\n",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI\r\n",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI ",
+  " pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "\tpgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "a=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI, b=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "a = pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "a=b, c=d",
+  "a=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI,a=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
   "a=",
-  "=x",
-  "a=x,a=y",
-  "x,y",
-  "a=ok,b"
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI,pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "a=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI,",
+  "PGvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "pgvector:k0:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "pgvector:k01:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMB",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiM",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI=",
+  "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY"
  ]
 }
