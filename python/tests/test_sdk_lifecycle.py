@@ -426,3 +426,64 @@ def test_deferred_events_past_the_exit_budget_are_dropped_exactly(collector, tmp
     assert spilled_seqs(tmp_path) == [0, 2, 4] and p.status()["dropped"] == 3
     (path,) = tmp_path.glob("*.spill")
     assert frames(path)[1][-1]["dropped"] == [[1, 1], [3, 3], [5, 5]]
+
+
+def test_drops_at_exit_reach_disk_and_the_next_process_reports_them(collector, tmp_path):
+    """Review #48 re-review 1: a queue tail of deferred events dropped past the deadline leaves no event
+    frame; a drops-only frame keeps the exact seqs, and the next process reports them under the old id."""
+    p = make(collector.url, tmp_path, shutdown_ms=0, **QUIET)
+    p.start()
+    for i in range(4):
+        p.capture(event(i)) if i == 0 else p.capture(event(i), lambda ev: None, 10_000)
+    p.shutdown()
+    assert collector.batches == [] and spilled_seqs(tmp_path) == [0]
+    (path,) = tmp_path.glob("*.spill")
+    assert frames(path)[1][-1] == {**frames(path)[1][-1], "events": [], "dropped": [[1, 3]]}
+    q = make(collector.url, tmp_path)
+    q.start()
+    try:
+        collector.wait_for(lambda bs: any(b["batch"]["dropped"] for b in bs))
+        eventually(lambda: not path.exists())
+        mine = [b for b in collector.batches if b["producer"]["id"] == p.id]
+        assert [e["seq"] for b in mine for e in b["events"]] == [0]
+        assert mine[-1]["batch"]["dropped"] == [[1, 3]] and mine[-1]["batch"]["highest_seq_assigned"] == 3
+        for b in mine:
+            assert b.pop("_status") == 202
+            BATCH.validate(b)
+    finally:
+        q.stop()
+
+
+def test_fork_while_another_thread_holds_the_create_lock(collector, tmp_path):
+    """Review #48 re-review 2: the fork hook gave up waiting for that lock; the child must not inherit
+    it held by a thread it does not have."""
+    body = """
+    import threading
+    capture(0)
+    held = threading.Event()
+    def hold():
+        with _producer._create_lock:
+            held.set()
+            time.sleep(2.5)
+    threading.Thread(target=hold).start()
+    held.wait()
+    _producer._producer = None  # the child's first capture needs the lock
+    if os.fork() == 0:
+        capture(1)
+        sys.exit(0)
+    os.wait()
+    """
+    proc = run_script(collector, tmp_path, body)
+    assert proc.returncode == 0, proc.stderr
+    assert sorted(r for g in by_producer(collector).values() for r in refs(g)) == ["run-1"]
+
+
+def test_casefold_table_loads_on_the_caller_thread(collector, tmp_path, monkeypatch):
+    """Review #48 re-review 3: without native Unicode 15 casefold, loading the vendored table imports
+    modules lazily; that must not happen on the sender thread (fork hazard, as encodings.idna)."""
+    from memvoy import _text
+
+    monkeypatch.setattr(_text, "NATIVE_CASEFOLD", False)
+    monkeypatch.setattr(_text, "_casefold_table", None)
+    make(collector.url, tmp_path)
+    assert _text._casefold_table is not None

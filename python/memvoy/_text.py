@@ -37,7 +37,7 @@ _STRIP = " \"'\u201c\u201d\u2018\u2019\u201e\xab\xbb\u2039\u203a()[]{}<>.,;:!?\u
 # str.casefold() equals the vendored 15.1.0 table on interpreters whose Unicode is 15.0 or 15.1 (15.1 added
 # no case mappings; checked over every code point in tests). Elsewhere the table is used.
 UNICODE_OK = unicodedata2.unidata_version == UNICODE_VERSION  # else the SDK disables itself (_config)
-_NATIVE_CASEFOLD = unicodedata.unidata_version in ("15.0.0", "15.1.0")
+NATIVE_CASEFOLD = unicodedata.unidata_version in ("15.0.0", "15.1.0")
 _casefold_table: dict[int, str] | None = None
 
 
@@ -89,7 +89,7 @@ def iter_split(text: str) -> Iterator[str]:
 
 def casefold(s: str) -> str:
     """Unicode 15.1.0 full case folding (statuses C and F), independent of the interpreter."""
-    return s.casefold() if _NATIVE_CASEFOLD else s.translate(casefold_table())
+    return s.casefold() if NATIVE_CASEFOLD else s.translate(casefold_table())
 
 
 def normalize(piece: str) -> str:

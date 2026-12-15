@@ -50,6 +50,7 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
+from . import _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
 from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
@@ -296,6 +297,8 @@ class Producer:
         self._backoff_base_s = backoff_base_s
         self._schema_retry_s = schema_retry_s
         self._compressor = zstandard.ZstdCompressor(level=3)
+        if not _text.NATIVE_CASEFOLD:
+            _text.casefold_table()  # loaded here, not lazily on the sender thread (fork: see encodings.idna)
         self._started_at = _utc_now(clock)
         self._producer_header: dict[str, object] | None = None  # built on the sender thread
         # Shared with caller threads; guarded by _lock (held for a few hundred ns, never during I/O).
@@ -473,6 +476,9 @@ class Producer:
         if isinstance(sock, socket.socket):
             with suppress(OSError):
                 os.close(socket.socket.detach(sock))  # no shutdown, no TLS alert: the parent's connection
+        # Not covered: a socket the parent's sender was still connecting at the fork (not yet in
+        # `_conn`) stays open in the child. It holds no lock; the parent's connection merely stays
+        # open until the child exits. Holding a lock across connect would stall fork() up to 2 s.
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -563,14 +569,17 @@ class Producer:
                 batch = self._retry.popleft()
             else:
                 events = self._take(deadline)
-                if not events and self._queue_empty():
-                    break
+                if not events:  # empty, or every event taken was dropped
+                    if self._queue_empty():
+                        break
+                    continue
                 batch = _Batch(events)
             now = time.monotonic()
             if self._next_attempt <= now < deadline:
                 self._send(batch, deadline)
             else:
                 self._spill_batch(batch)  # a replayed half stays in its file
+        self._collect_dropped()
         with self._lock:
             final_seq = self._next_seq - 1
         unsent = self._spill is not None and self._spill.pending
@@ -578,6 +587,10 @@ class Producer:
         if final_seq >= 0 and not unsent and len(self._dropped_ranges) <= MAX_DROPPED_RANGES:
             if self._next_attempt <= now < deadline:
                 self._send(_Batch([], close=True), deadline)  # also reports the drops not yet acked
+        if self._dropped_ranges:
+            # Drops no accepted batch carried: a drops-only frame keeps them for the next process,
+            # which reports them under this producer id (else they would be holes with no reason).
+            self._append_frame([])
 
     def _replay(self, now: float) -> bool:
         """Send the next chunk of the own spill file, else of an orphan file. False if none is due."""
@@ -599,10 +612,19 @@ class Producer:
         if chunk is None:  # torn tail or bad frame length: what is left cannot be attributed to seqs
             self._finished(source, source.size)
             return False
-        if not chunk.events:  # only damaged frames, skipped
-            logger.warning("memvoy: damaged spill frame skipped")
-            self._finished(source, chunk.end)
+        if not chunk.events and (chunk.highest < 0 or source is own):
+            if chunk.highest < 0:  # only damaged frames, skipped
+                logger.warning("memvoy: damaged spill frame skipped")
+            self._finished(source, chunk.end)  # (own drops-only frame: those drops are in memory)
             return False
+        if not chunk.events:  # a dead producer's drops-only frame (written at exit): report them
+            source.highest = max(source.highest, chunk.highest)
+            self._next_replay = now + 1.0 / REPLAY_EVENTS_PER_S
+            batch = _Batch(
+                [], "spill", counted=False, source=source, end=chunk.end, orphan_dropped=chunk.dropped
+            )
+            self._send(batch)
+            return True
         orphan_dropped = None
         if source is not own:
             source.highest = max(source.highest, chunk.highest)
@@ -653,8 +675,13 @@ class Producer:
         if batch.source is not None:  # still in its file: read again later
             self._settled(batch, False)
             return
-        if not batch.events:
-            return
+        if batch.events and not self._append_frame(batch.events):
+            with self._lock:
+                self.dropped_total += len(batch.events)
+            self._add_dropped([s for s, _ in batch.events])
+
+    def _append_frame(self, events: list[tuple[int, bytes]]) -> bool:
+        """One spill frame: the events plus every drop not yet acknowledged. False if it failed."""
         try:
             if self._spill is None:
                 header, dest = self._header(), self._destination()
@@ -662,17 +689,16 @@ class Producer:
                     self._spill = SpillFile.create(self._settings.spill_dir, header, dest)
             with self._lock:
                 highest = self._next_seq - 1
-            frame = encode_frame(self._compressor, batch.events, highest, self._dropped_ranges)
+            frame = encode_frame(self._compressor, events, highest, self._dropped_ranges)
             max_bytes = self._settings.spill_max_mb * MB
             self._spill.append(frame, max_bytes, self._settings.spill_dir)
             self._spill_failing = False
+            return True
         except (OSError, SpillFullError) as exc:
             if not self._spill_failing:
                 logger.warning("memvoy: spill failed (%s); dropping events", type(exc).__name__)
                 self._spill_failing = True
-            with self._lock:
-                self.dropped_total += len(batch.events)
-            self._add_dropped([s for s, _ in batch.events])
+            return False
 
     def _settled(self, batch: _Batch, delivered: bool) -> None:
         """A batch is done with: delivered or deliberately discarded (True), or left for a retry
@@ -1009,7 +1035,8 @@ def _after_fork_in_parent() -> None:
 def _after_fork_in_child() -> None:
     """The child starts with no producer: its first event makes one with a new producer id, an empty
     queue and its own sender thread (design 9.8, B1, C8)."""
-    global _producer
+    global _producer, _create_lock
+    _create_lock = threading.Lock()  # a holder the fork hook timed out on does not exist here
     p = _fork.producer
     _fork.producer = None
     if p is not None:
