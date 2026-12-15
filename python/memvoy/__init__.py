@@ -8,8 +8,8 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from . import _config
+from ._version import __version__
 
-__version__ = "0.0.0"
 __all__ = ["__version__", "configure"]
 
 
