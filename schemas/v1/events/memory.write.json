@@ -81,10 +81,10 @@
     "model": {
       "type": "object",
       "properties": {
-        "llm": {"$ref": "../defs.json#/$defs/label"},
-        "prompt_version": {"$ref": "../defs.json#/$defs/label"},
-        "embedder": {"$ref": "../defs.json#/$defs/label"},
-        "store_lib_version": {"$ref": "../defs.json#/$defs/label"}
+        "llm": {"$ref": "../defs.json#/$defs/model_label"},
+        "prompt_version": {"$ref": "../defs.json#/$defs/model_label"},
+        "embedder": {"$ref": "../defs.json#/$defs/model_label"},
+        "store_lib_version": {"$ref": "../defs.json#/$defs/model_label"}
       },
       "additionalProperties": false
     },

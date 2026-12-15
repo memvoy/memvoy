@@ -1,4 +1,5 @@
 {
+  "approval-note/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"},
   "batch/invalid-connector-gap-as-producer.json": {"json_path": "$.events[0].source", "validator": "const"},
   "batch/invalid-connector-sends-sdk-kind.json": {"json_path": "$.events[0].kind", "validator": "enum"},
   "batch/invalid-event-without-seq.json": {"json_path": "$.events[0]", "validator": "required"},
@@ -11,6 +12,7 @@
   "batch/invalid-server-kind.json": {"json_path": "$.events[0].kind", "validator": "enum"},
   "command/invalid-approval-free-reason-only.json": {"json_path": "$.approvals[0]", "validator": "required"},
   "command/invalid-approval-unknown-reason-code.json": {"json_path": "$.approvals[0].reason_code", "validator": "enum"},
+  "command/invalid-approval-with-reason-text.json": {"json_path": "$.approvals[0]", "validator": "additionalProperties"},
   "command/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"},
   "command/invalid-restore-without-expect.json": {"json_path": "$.steps[0]", "validator": "required"},
   "connector-manifest/invalid-reconcile-enum.json": {"json_path": "$.limits", "validator": "additionalProperties"},
@@ -24,6 +26,7 @@
   "events/memory.write/invalid-meta-value-not-key.json": {"json_path": "$.meta_keys[0]", "validator": "pattern"},
   "events/memory.write/invalid-model-label-multiline.json": {"json_path": "$.model.llm", "validator": "pattern"},
   "events/memory.write/invalid-model-label-non-ascii.json": {"json_path": "$.model.llm", "validator": "pattern"},
+  "events/memory.write/invalid-model-label-sentence.json": {"json_path": "$.model.llm", "validator": "pattern"},
   "events/memory.write/invalid-native-version-ref-sentence.json": {"json_path": "$.outputs[0].native_version_ref", "validator": "pattern"},
   "events/memory.write/invalid-plain-input-hash.json": {"json_path": "$.inputs[0].hash", "validator": "pattern"},
   "events/memory.write/invalid-scope-not-native-pair.json": {"json_path": "$.scope.user_id", "validator": "type"},
@@ -37,6 +40,7 @@
   "events/tool.action/invalid-timestamp-month-13.json": {"json_path": "$.started_at", "validator": "pattern"},
   "events/tool.action/invalid-uppercase-span.json": {"json_path": "$.span_id", "validator": "pattern"},
   "events/version.observed/invalid-author-plain-email.json": {"json_path": "$.store_author", "validator": "oneOf"},
+  "events/version.observed/invalid-git-author-native-pair.json": {"json_path": "$.store_author", "validator": "oneOf"},
   "ledger-entry/invalid-entry-millis.json": {"json_path": "$.entry.at", "validator": "pattern"},
   "ledger-entry/invalid-redacted-with-salt.json": {"json_path": "$.salt", "validator": "type"},
   "view-grant/invalid-mixed-target.json": {"json_path": "$.target", "validator": "oneOf"}

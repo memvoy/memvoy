@@ -48,12 +48,7 @@
         "properties": {
           "by": {"$ref": "defs.json#/$defs/ulid"},
           "at": {"$ref": "defs.json#/$defs/timestamp"},
-          "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]},
-          "reason_text": {
-            "description": "Free text from the approver. Stored only with the command row (redactable); never ledgered: command.* ledger payloads carry reason_code only.",
-            "type": "string",
-            "maxLength": 512
-          }
+          "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]}
         },
         "required": ["by", "at", "reason_code"],
         "additionalProperties": false

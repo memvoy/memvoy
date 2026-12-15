@@ -28,7 +28,7 @@
           "type": "object",
           "properties": {
             "source_id": {"$ref": "defs.json#/$defs/ulid"},
-            "external_ref": {"$ref": "defs.json#/$defs/ref_token"},
+            "external_ref": {"description": "Same value as sources[].ref.v (plaintext; grants are never stored or logged)", "type": "string", "minLength": 1, "maxLength": 1024},
             "resolver_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
           },
           "required": ["source_id", "external_ref", "resolver_id"],

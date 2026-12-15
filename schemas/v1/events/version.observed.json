@@ -23,5 +23,8 @@
     "history": {"enum": ["full", "partial", "none"]}
   },
   "required": ["kind", "store", "native_id", "content_hash", "observation", "precision", "history"],
-  "unevaluatedProperties": false
+  "unevaluatedProperties": false,
+  "$comment": "git author emails and Mem0 attributed_to are personal: for these stores store_author is a keyed hash or null, never a {v,h} pair",
+  "if": {"properties": {"store": {"properties": {"kind": {"enum": ["git", "mem0"]}}, "required": ["kind"]}}, "required": ["store"]},
+  "then": {"properties": {"store_author": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]}}}
 }
