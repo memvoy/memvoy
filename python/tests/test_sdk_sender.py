@@ -13,6 +13,7 @@ import ssl
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -548,3 +549,18 @@ def test_full_queue_drops_before_any_text_work(collector):
     p.capture(event(0))
     p.capture(event(1), lambda e: ran.append(1), 10)
     assert ran == [] and p._deferred_chars == 0 and p._caller_dropped == [[1, 1]]
+
+
+def test_collector_flags_dropped_past_highest():
+    """Self-test of the conftest guard: a header with dropped [[0, 5]] and highest 2 is recorded."""
+    collector = Collector()
+    try:
+        for dropped in ([[0, 2]], [[0, 5]]):
+            batch = {"batch": {"highest_seq_assigned": 2, "dropped": dropped}, "events": []}
+            body = zstandard.ZstdCompressor().compress(json.dumps(batch).encode())
+            req = urllib.request.Request(collector.url + "/v1/ingest", body, method="POST")
+            urllib.request.urlopen(req, timeout=5).read()
+        assert DROPPED_PAST_HIGHEST == [{"highest_seq_assigned": 2, "dropped": [[0, 5]]}]
+    finally:
+        DROPPED_PAST_HIGHEST.clear()
+        collector.server.shutdown()
