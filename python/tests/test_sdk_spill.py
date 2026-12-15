@@ -100,7 +100,7 @@ def test_spill_file_is_private_metadata_with_producer_header(tmp_path):
     raw = path.read_bytes()
     assert TOKEN.encode() not in raw and KEY.encode() not in raw
     header, [frame] = frames(path)
-    assert header == {"destination": p._destination(), "producer": p._header()}
+    assert header == {"v": 1, "destination": p._destination(), "producer": p._header()}
     assert [e["seq"] for e in frame["events"]] == [0, 1, 2] and frame["highest_seq_assigned"] == 2
     assert p.status()["in_flight"] == 0
     assert p.status()["spill_bytes"] == len(raw) - raw.index(b"\n") - 1
@@ -224,7 +224,7 @@ def test_torn_last_frame_is_ignored_and_file_deleted(collector, tmp_path):
     zc = zstandard.ZstdCompressor()
     good = _spill.encode_frame(zc, [(0, b'{"seq":0,"kind":"run.start"}')], 3, [[1, 2]])
     torn = _spill.encode_frame(zc, [(3, b'{"seq":3,"kind":"run.start"}')], 3, [])
-    header = {"destination": donor._destination(), "producer": producer}
+    header = {"v": 1, "destination": donor._destination(), "producer": producer}
     path = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", good + torn[:-3])
     p = make(collector.url, spill_dir)
     p.start()
@@ -240,15 +240,18 @@ def test_torn_last_frame_is_ignored_and_file_deleted(collector, tmp_path):
 
 BAD_HEADERS = [
     b"not json\n",
-    b'{"destination":"x","producer":{"kind":"sdk"}}\n',
-    b'{"producer":{"id":"01ORPHAN0000000000000000AA"}}\n',
+    b'{"v":1,"destination":"x","producer":{"kind":"sdk"}}\n',
+    b'{"v":1,"producer":{"id":"01ORPHAN0000000000000000AA"}}\n',
+    b'{"destination":"x","producer":{"id":"01ORPHAN0000000000000000AA"}}\n',
     b'{"id":"01ORPHAN0000000000000000AA","kind":"sdk"}\n',
     b"",
 ]
 
 
-@pytest.mark.parametrize("header", BAD_HEADERS, ids=["junk", "no-id", "no-dest", "bare-producer", "empty"])
-def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, header):
+@pytest.mark.parametrize(
+    "header", BAD_HEADERS, ids=["junk", "no-id", "no-dest", "no-version", "bare-producer", "empty"]
+)
+def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, header, caplog):
     spill_dir = tmp_path / "spill"
     path = write_orphan(spill_dir, header, b"\x00\x00\x00\x05abcde")
     stale = spill_dir / "01STALE00000000000000000AA.spill.tmp"
@@ -262,8 +265,33 @@ def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, he
     try:
         eventually(lambda: not path.exists() and not stale.exists())
         assert collector.batches == [] and young.exists()
+        logged = f"deleted 1 spill file(s), {len(header) + 9} bytes: unreadable header"
+        eventually(lambda: logged in caplog.text)  # written once the scan returns
     finally:
         p.stop()
+
+
+def test_newer_format_version_is_left_alone(tmp_path, caplog):
+    """An older SDK sharing the directory with a newer one must not delete the newer one's files."""
+    spill_dir = tmp_path / "spill"
+    donor = make("http://127.0.0.1:9", tmp_path / "unused")
+    header = {"v": 2, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    path = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", frame_of(range(3)))
+    assert _spill.find_orphan(str(spill_dir), None, donor._destination()) is None
+    assert path.exists() and "deleted" not in caplog.text
+    found = _spill.find_orphan(str(spill_dir), None, donor._destination())  # still unlocked
+    assert found is None and _spill.SpillFile.adopt(str(path)) is not None
+
+
+def test_deletions_are_one_warning_per_scan(tmp_path, caplog):
+    spill_dir = tmp_path / "spill"
+    for i in range(5):
+        write_orphan(spill_dir, b"junk\n", b"\x00" * 10, name=f"01JUNK{i:020d}")
+    assert _spill.find_orphan(str(spill_dir), None, "dest") is None
+    assert list(spill_dir.iterdir()) == []
+    assert [r.getMessage() for r in caplog.records] == [
+        "memvoy: deleted 5 spill file(s), 75 bytes: unreadable header"
+    ]
 
 
 def test_orphan_of_another_token_is_left_for_its_owner(collector, tmp_path):
@@ -276,7 +304,7 @@ def test_orphan_of_another_token_is_left_for_its_owner(collector, tmp_path):
     other = _spill.destination("mv_ingest_other")
 
     def write(name: str, dest: str) -> Path:
-        header = {"destination": dest, "producer": dict(p._header(), id=name)}
+        header = {"v": 1, "destination": dest, "producer": dict(p._header(), id=name)}
         return write_orphan(spill_dir, json.dumps(header).encode() + b"\n", frame, name)
 
     foreign = write("01OTHER00000000000000000AA", other)
@@ -302,6 +330,7 @@ def test_foreign_orphan_unused_for_a_day_is_deleted(tmp_path, caplog):
     spill_dir = tmp_path / "spill"
     donor = make("http://127.0.0.1:9", tmp_path / "unused")
     header = {
+        "v": 1,
         "destination": _spill.destination("mv_ingest_old"),
         "producer": dict(donor._header(), id=ORPHAN_ID),
     }
@@ -321,7 +350,7 @@ def seq_event(seq: int) -> tuple[int, bytes]:
 
 def own_orphan(spill_dir: Path, donor: _producer.Producer, frames: list[bytes]) -> Path:
     """An orphan written with the test token, holding `frames` (encoded, or raw bytes)."""
-    header = {"destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    header = {"v": 1, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
     return write_orphan(spill_dir, json.dumps(header).encode() + b"\n", b"".join(frames))
 
 

@@ -1,12 +1,14 @@
 """Spill files (design 9.8; criterion 5).
 
-`<spill_dir>/<producer_id>.spill`: a JSON header line `{"destination": D, "producer": P}`, then frames
+`<spill_dir>/<producer_id>.spill`: a JSON header line `{"v": 1, "destination": D, "producer": P}`, then frames
 `[u32 big-endian length][zstd payload]`. A payload is the JSON object
 `{"highest_seq_assigned": H, "dropped": [[from, to], ...], "events": [...]}`: the events of one batch
 plus what the producer knew when it wrote them, so a crashed producer's file can still be uploaded with
 exact numbering. Metadata only: the events are the same allowlisted events the sender posts.
 
-`P` is the batch `producer` object. `D` is `destination()`: a one-way fingerprint of the ingest token
+`v` is the file format version. A file with another integer `v` (a newer SDK sharing the directory) is
+left alone; only a header that cannot be read at all is deleted, with a warning. `P` is the batch
+`producer` object. `D` is `destination()`: a one-way fingerprint of the ingest token
 (never the token itself; not the endpoint, so a moved collector URL does not strand files). Several
 services on one host can share the spill directory with different tokens; a process adopts only orphans
 with its own destination, so events are never uploaded under another token, where the collector would
@@ -56,7 +58,8 @@ SUFFIX = ".spill"
 TMP_SUFFIX = ".spill.tmp"
 MAX_HEADER_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 64 * MB
-FOREIGN_TTL_S = 24 * 3600.0  # the collector's pending-hole window (PC-14)
+HEADER_VERSION = 1
+FOREIGN_TTL_S = 24 * 3600.0  # the collector's pending-hole window (PC-14): keep the two in sync
 STALE_TMP_S = 60.0  # a younger `.spill.tmp` may be between create and flock in another process
 _LEN = struct.Struct(">I")
 logger = logging.getLogger(__name__)
@@ -170,7 +173,8 @@ class SpillFile:
         self.fd = fd
         self.path = path
         self.producer = producer
-        self.destination = dest  # None: header unreadable
+        self.destination = dest  # None: header unreadable, or of another format version
+        self.unknown_version = False  # a newer SDK's file: neither uploaded nor deleted
         self.header_len = header_len
         self.size = size
         self.offset = header_len  # first frame not yet acknowledged
@@ -196,7 +200,7 @@ class SpillFile:
         try:
             if not _try_lock(fd):
                 raise OSError("spill file is locked")
-            header = orjson.dumps({"destination": dest, "producer": producer}) + b"\n"
+            header = orjson.dumps({"v": HEADER_VERSION, "destination": dest, "producer": producer}) + b"\n"
             _pwrite_all(fd, header, 0)
             os.fsync(fd)
             os.rename(tmp, path)
@@ -211,7 +215,8 @@ class SpillFile:
     @classmethod
     def adopt(cls, path: str) -> SpillFile | None:
         """Lock and open a file left by a dead process. None when its owner is alive or it is gone. A
-        file with a bad header comes back with nothing pending, so the caller just deletes it."""
+        file with an unreadable header comes back with nothing pending and no destination; one of
+        another format version also has `unknown_version` set."""
         try:
             fd = os.open(path, _FLAGS)
         except (FileNotFoundError, IsADirectoryError):
@@ -232,15 +237,18 @@ class SpillFile:
                 doc = orjson.loads(head[:end])
             except orjson.JSONDecodeError:
                 doc = None
+        version = doc.get("v") if isinstance(doc, dict) else None
         producer = doc.get("producer") if isinstance(doc, dict) else None
         dest = doc.get("destination") if isinstance(doc, dict) else None
         if (
-            not isinstance(producer, dict)
+            version != HEADER_VERSION
+            or not isinstance(producer, dict)
             or not isinstance(producer.get("id"), str)
             or not isinstance(dest, str)
         ):
             spill = cls(fd, path, {}, end + 1, size, None)
             spill.offset = spill.size  # nothing trustworthy to upload
+            spill.unknown_version = type(version) is int and version != HEADER_VERSION
             return spill
         return cls(fd, path, producer, end + 1, size, dest)
 
@@ -311,12 +319,29 @@ class SpillFile:
 def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
     """The first spill file in `directory` whose lock can be taken and whose destination is `dest`.
     Files of another destination are left for a process with that token, unless unmodified for
-    `FOREIGN_TTL_S`: those are deleted. Stale `.spill.tmp` files (a crash between create and rename,
-    header at most) are deleted on the way."""
+    `FOREIGN_TTL_S`: those are deleted. Files of another format version are left alone. Files with an
+    unreadable header, and stale `.spill.tmp` files (a crash between create and rename, header at
+    most), are deleted on the way. Deletions of files that held data give one warning per scan."""
     try:
         names = sorted(os.listdir(directory))
     except (FileNotFoundError, NotADirectoryError):
         return None
+    deleted: dict[str, list[int]] = {}  # reason -> [files, bytes]
+    try:
+        return _scan(directory, names, own, dest, deleted)
+    finally:
+        for reason, (files, size) in deleted.items():
+            logger.warning("memvoy: deleted %d spill file(s), %d bytes: %s", files, size, reason)
+
+
+def _scan(
+    directory: str, names: list[str], own: str | None, dest: str, deleted: dict[str, list[int]]
+) -> SpillFile | None:
+    def count(reason: str, size: int) -> None:
+        entry = deleted.setdefault(reason, [0, 0])
+        entry[0] += 1
+        entry[1] += size
+
     for name in names:
         path = os.path.join(directory, name)
         if path == own:
@@ -334,15 +359,19 @@ def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
             found = SpillFile.adopt(path)
             if found is None:
                 continue
-            if found.destination is None or found.destination == dest:
-                return found  # an unreadable header comes back with nothing pending: the caller deletes it
+            if found.destination == dest:
+                return found
+            if found.unknown_version:
+                found.close(unlink=False)  # a newer SDK's file: it uploads its own
+                continue
+            if found.destination is None:
+                count("unreadable header", found.size)
+                found.close(unlink=True)
+                continue
             expired = False
             with suppress(OSError):
                 expired = time.time() - os.fstat(found.fd).st_mtime > FOREIGN_TTL_S
             if expired:
-                logger.warning(
-                    "memvoy: deleted a spill file of another ingest token unused for 24 h (%d bytes)",
-                    found.spilled_bytes,
-                )
+                count("another ingest token, unused for 24 h", found.spilled_bytes)
             found.close(unlink=expired)
     return None

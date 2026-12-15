@@ -333,21 +333,17 @@ def test_process_producer_is_lazy_and_single(collector, monkeypatch):
 
 def test_long_outage_keeps_drop_bookkeeping_flat(collector, started, spill_dir):
     """Review #38-1: caller-side drops are kept as ranges, merged during retries too (spill unwritable,
-    so every event of the outage is dropped)."""
+    so every event of the outage is dropped). A second range can exist for a moment (the sender frees
+    capacity after its merge in the same step), never more: the bookkeeping does not grow with drops."""
     spill_dir.write_bytes(b"")  # a file where the directory should be
     collector.script.extend([(503, {"Retry-After": "0"}, b"")] * 100_000)
     p = started(make(collector, queue_events=5, batch_events=5))
+    peak = 0
     for i in range(50_000):
         p.capture(event(i))
-    collector.wait_for(lambda bs: len(bs) >= 3)
-
-    def caller_ranges() -> int:
         with p._lock:
-            return len(p._caller_dropped)
-
-    # A second range can exist for a moment: the sender frees capacity, the caller queues a few events
-    # and drops again before the sender's next merge. It never grows with the number of drops.
-    eventually(lambda: caller_ranges() <= 1)
+            peak = max(peak, len(p._caller_dropped))
+    assert peak <= 2
     eventually(lambda: p.status()["dropped"] == 50_000)
     assert len(p._dropped_ranges) <= 1
 
