@@ -12,6 +12,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/memvoy/memvoy/go/ledger"
 )
@@ -22,6 +23,13 @@ const (
 	KindRange      = "range"      // checkpoints/<tree_size:20>.range
 	KindSegment    = "segment"    // segments/<first_seq:20>-<last_seq:20>.jsonl.zst
 	KindKey        = "key"        // keys/<key_name>.pub
+	// KindArchive is a cold ledger day (design §7.7):
+	// ledger/<YYYY>/<MM>/<DD>.jsonl.zst. It lives in the archive bucket,
+	// which is rewritable (redaction rewrites a day), not in the anchor
+	// bucket: ParseName refuses it; use ParseArchiveName. Its encoding is a
+	// segment's (SegmentWriter, SegmentReader) over the tenant's entries of
+	// that UTC day; first and last come from its ledger.archive entry.
+	KindArchive = "archive"
 )
 
 // ErrName means an object name or one of its parts is not in the §7.6 layout.
@@ -29,13 +37,14 @@ var ErrName = errors.New("anchor: invalid object name")
 
 // Object is a parsed object name.
 type Object struct {
-	Install  string // install ULID
-	Tenant   string // tenant UUID
-	Kind     string // one of the Kind constants
-	TreeSize uint64 // checkpoint and range
-	First    uint64 // segment: first seq
-	Last     uint64 // segment: last seq (inclusive)
-	KeyName  string // key
+	Install  string    // install ULID
+	Tenant   string    // tenant UUID
+	Kind     string    // one of the Kind constants
+	TreeSize uint64    // checkpoint and range
+	First    uint64    // segment: first seq
+	Last     uint64    // segment: last seq (inclusive)
+	KeyName  string    // key
+	Day      time.Time // archive: the UTC day, at midnight
 }
 
 // prefix validates install and tenant with the same rule as the checkpoint
@@ -94,9 +103,41 @@ func KeyName(install, tenant, keyName string) (string, error) {
 	return p + "keys/" + keyName + ".pub", nil
 }
 
-// ParseName parses an object name. It accepts only names the functions
-// above produce, so a name has exactly one spelling (no short padding, no
-// extra path segments).
+// ArchiveName returns <install>/<tenant>/ledger/<YYYY>/<MM>/<DD>.jsonl.zst
+// for the UTC day of day.
+func ArchiveName(install, tenant string, day time.Time) (string, error) {
+	p, err := prefix(install, tenant)
+	if err != nil {
+		return "", err
+	}
+	d := day.UTC()
+	if d.Year() < 1 || d.Year() > 9999 {
+		return "", ErrName
+	}
+	return p + "ledger/" + d.Format("2006/01/02") + ".jsonl.zst", nil
+}
+
+// ParseArchiveName parses an archive object name. Like ParseName it accepts
+// only names ArchiveName produces.
+func ParseArchiveName(name string) (Object, error) {
+	parts := strings.Split(name, "/")
+	if len(parts) != 6 || parts[2] != "ledger" || !strings.HasSuffix(parts[5], ".jsonl.zst") {
+		return Object{}, ErrName
+	}
+	day, err := time.Parse("2006/01/02", strings.Join(parts[3:5], "/")+"/"+strings.TrimSuffix(parts[5], ".jsonl.zst"))
+	if err != nil {
+		return Object{}, ErrName
+	}
+	o := Object{Install: parts[0], Tenant: parts[1], Kind: KindArchive, Day: day}
+	if again, err := o.Name(); err != nil || again != name {
+		return Object{}, ErrName
+	}
+	return o, nil
+}
+
+// ParseName parses an anchor bucket object name. It accepts only names
+// CheckpointName, RangeName, SegmentName and KeyName produce, so a name has
+// exactly one spelling (no short padding, no extra path segments).
 func ParseName(name string) (Object, error) {
 	parts := strings.Split(name, "/")
 	if len(parts) != 4 {
@@ -149,6 +190,8 @@ func (o Object) Name() (string, error) {
 		return SegmentName(o.Install, o.Tenant, o.First, o.Last)
 	case KindKey:
 		return KeyName(o.Install, o.Tenant, o.KeyName)
+	case KindArchive:
+		return ArchiveName(o.Install, o.Tenant, o.Day)
 	}
 	return "", ErrName
 }
