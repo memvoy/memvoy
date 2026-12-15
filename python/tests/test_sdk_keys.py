@@ -282,3 +282,38 @@ def test_fingerprint_shape():
     h = _hasher(load("fingerprints")["hmac_key"])
     fp = h.fingerprints("CANARY a sentence that is long enough.")[0]
     assert fp.startswith("k1:") and len(base64.urlsafe_b64decode(fp[3:] + "==")) == 16
+
+
+def test_vendored_table_records_pinned_upstream_hash():
+    """Both copies name the upstream URL and the SHA-256 that gen_casefold.py checks."""
+    import gen_casefold
+
+    for path in gen_casefold.OUTPUTS:
+        lines = path.read_text(encoding="utf-8").splitlines()
+        assert lines[1] == "# " + gen_casefold.SOURCE_URL
+        assert lines[2] == "# SHA-256 of that file: " + gen_casefold.PINNED_SHA256
+
+
+def test_vendored_table_is_exactly_what_the_generator_writes():
+    """Header plus C/F rows, re-rendered from the table's own rows, reproduces the file byte for byte."""
+    import gen_casefold
+
+    path = gen_casefold.OUTPUTS[0]
+    rows = [line for line in path.read_text(encoding="utf-8").splitlines() if not line.startswith("#")]
+    expected = gen_casefold.header(gen_casefold.PINNED_SHA256) + "".join(r + "\n" for r in rows)
+    assert path.read_text(encoding="utf-8") == expected
+
+
+def test_generator_keeps_statuses_c_and_f_only():
+    import gen_casefold
+
+    upstream = (
+        "# CaseFolding-15.1.0.txt\n"
+        "0041; C; 0061; # LATIN CAPITAL LETTER A\n"
+        "00DF; F; 0073 0073; # LATIN SMALL LETTER SHARP S\n"
+        "1E9E; S; 00DF; # LATIN CAPITAL LETTER SHARP S\n"
+        "0049; T; 0131; # LATIN CAPITAL LETTER I\n"
+    )
+    assert gen_casefold.full_folding(upstream) == ["0041; 0061", "00DF; 0073 0073"]
+    with pytest.raises(SystemExit):
+        gen_casefold.render(upstream.encode())  # not the pinned upstream file
