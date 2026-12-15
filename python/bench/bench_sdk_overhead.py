@@ -16,8 +16,10 @@ The exit status is 1 when a check fails. The three checks:
 2. Sender-caused lock wait <= 5 ms (one switch interval). The wait of one call is its wall time minus
    its caller CPU time: time spent off CPU, waiting for the GIL or a lock. The check is the p99 wait
    in the "busy" phase minus the p99 wait in the "idle" phase. In the busy phase the sender runs at
-   full rate (flush interval 1 ms) and fingerprints 8 KB per event while the calls run back to back.
-   No other thread runs, so the difference is what the sender causes. The wall-time difference is
+   full rate (flush interval 1 ms) with a backlog of 8 KB events to fingerprint, and each call comes
+   after a 1 ms pause in which the sender takes the GIL, so nearly every call meets a busy sender
+   (back to back, a fast call would meet one too rarely to reach the p99). No other thread runs, so
+   the difference is what the sender causes. The wall-time difference is
    reported too (`sender_wall_ms_p99`, not a check): it adds the caller CPU that GIL handoffs cost.
 3. The sender keeps up with >= 50 events/s of 8 KB text next to a CPU-bound agent thread ("rate"
    phase, default settings). Calls are paced at that rate for a few seconds. Every event must be
@@ -45,6 +47,8 @@ LOCK_WAIT_MS = 5.0
 RATE = 50  # events per second
 INPUT_BYTES = 8 * 1024
 IDLE_BLOCK = 400  # calls measured while the sender sleeps (under the batch size of 500)
+GAP_S = 0.001  # pause before each measured call (untimed): the sender takes the GIL meanwhile
+BUSY_CALLS = 1000  # per mode: 8 MB of text waiting for the sender, under its 16 M character cap
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
 PHASE_ENV = {
     "idle": {"MEMVOY_FLUSH_MS": "60000", "MEMVOY_BATCH_EVENTS": "500"},
@@ -112,9 +116,12 @@ class CpuBoundAgent:
         self._thread.join()
 
 
-def measure(call: Callable[[int], object], calls: int, start: int = 0) -> Samples:
+def measure(call: Callable[[int], object], calls: int, start: int = 0, gap: float = 0.0) -> Samples:
+    """(caller CPU ns, wall ns) per call; `gap` s of sleep before each call, outside the timing."""
     cpu, wall = [], []
     for i in range(start, start + calls):
+        if gap:
+            time.sleep(gap)
         w0, c0 = time.perf_counter_ns(), time.thread_time_ns()
         call(i)
         c1, w1 = time.thread_time_ns(), time.perf_counter_ns()
@@ -123,10 +130,14 @@ def measure(call: Callable[[int], object], calls: int, start: int = 0) -> Sample
     return cpu, wall
 
 
-def measure_async(call: Callable[[int], Awaitable[object]], calls: int, start: int = 0) -> Samples:
+def measure_async(
+    call: Callable[[int], Awaitable[object]], calls: int, start: int = 0, gap: float = 0.0
+) -> Samples:
     async def main() -> Samples:
         cpu, wall = [], []
         for i in range(start, start + calls):
+            if gap:
+                time.sleep(gap)  # blocking on purpose: the loop thread sleeps without the GIL
             w0, c0 = time.perf_counter_ns(), time.thread_time_ns()
             await call(i)
             c1, w1 = time.thread_time_ns(), time.perf_counter_ns()
@@ -219,16 +230,18 @@ def phase(name: str, calls: int, seconds: float) -> dict[str, Any]:
             dropped=producer.dropped_total - dropped,
         )
         return out
+    if name == "busy":
+        calls = min(calls, BUSY_CALLS)
     block = IDLE_BLOCK if name == "idle" else calls
-    sync_run = (lambda f, n, s=0: measure(f, n, s), sdk, raw)
-    async_run = (lambda f, n, s=0: measure_async(f, n, s), asdk, araw)
+    sync_run = (lambda f, n, s=0, g=0.0: measure(f, n, s, g), sdk, raw)
+    async_run = (lambda f, n, s=0, g=0.0: measure_async(f, n, s, g), asdk, araw)
     for mode, (runner, run_sdk, run_raw) in (("sync", sync_run), ("asyncio", async_run)):
         runner(run_sdk, 50, 1)  # warm up
         flush()
         cpu: list[int] = []
         wall: list[int] = []
         for start in range(0, calls, block):
-            c, w = runner(run_sdk, min(block, calls - start), 100 + start)
+            c, w = runner(run_sdk, min(block, calls - start), 100 + start, GAP_S if name == "busy" else 0.0)
             cpu += c
             wall += w
             if name == "idle":
