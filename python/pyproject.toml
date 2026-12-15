@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1"]
+dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1", "rfc8785==0.1.4", "cryptography==51.0.1", "unicodedata2==15.1.0"]
 
 [tool.setuptools]
 packages = ["memvoy", "memvoy_connectors"]
@@ -22,6 +22,9 @@ target-version = "py310"
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "G", "LOG", "T20", "BLE", "S110", "S112"]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/vectorref.py" = ["E501"]  # long literals are vector inputs
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

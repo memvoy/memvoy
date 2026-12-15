@@ -23,11 +23,11 @@
           "native_id": {"$ref": "../defs.json#/$defs/native"},
           "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
           "rank": {"$ref": "../defs.json#/$defs/uint53"},
-          "score": {"type": "number"},
+          "score": {"$ref": "../defs.json#/$defs/bounded_number"},
           "score_details": {
             "type": "object",
             "propertyNames": {"enum": ["vector", "bm25", "rerank", "recency"]},
-            "additionalProperties": {"type": "number"}
+            "additionalProperties": {"$ref": "../defs.json#/$defs/bounded_number"}
           }
         },
         "required": ["native_id", "content_hash", "rank"],

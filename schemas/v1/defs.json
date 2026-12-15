@@ -95,6 +95,12 @@
       "maximum": 9007199254740991
     },
     "seq": {"$ref": "#/$defs/uint53"},
+    "bounded_number": {
+      "description": "Any JSON number with |x| <= 2^53-1 (design 5.13: the JCS range rule is by value)",
+      "type": "number",
+      "minimum": -9007199254740991,
+      "maximum": 9007199254740991
+    },
     "seq_range": {
       "type": "array",
       "prefixItems": [{"$ref": "#/$defs/seq"}, {"$ref": "#/$defs/seq"}],

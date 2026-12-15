@@ -1,0 +1,113 @@
+{
+ "description": "RFC 8785 canonical JSON (design 5.13). 'input' is JSON text; 'canonical' is the UTF-8 output. Every 'must_reject' input (raw bytes, base64) must fail: implementations canonicalize the raw bytes, never a re-marshalled generic map.",
+ "cases": [
+  {
+   "name": "empty-object",
+   "input": "{}",
+   "canonical": "{}",
+   "sha256": "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"
+  },
+  {
+   "name": "key-order-utf16",
+   "input": "{\"\\u20ac\":\"euro\",\"\\r\":\"cr\",\"1\":\"one\",\"\\ud83d\\ude00\":\"smiley\",\"\\u0080\":\"c1\",\"\\u00f6\":\"o\"}",
+   "canonical": "{\"\\r\":\"cr\",\"1\":\"one\",\"\":\"c1\",\"ö\":\"o\",\"€\":\"euro\",\"😀\":\"smiley\"}",
+   "sha256": "62251ac71ed11357f71045e9d066fdd6d6df115d96aa10dd88ba03595e209e89"
+  },
+  {
+   "name": "nested",
+   "input": "{\"b\":[3,{\"z\":1,\"a\":[true,false,null]}],\"a\":{\"y\":\"\",\"x\":{}}}",
+   "canonical": "{\"a\":{\"x\":{},\"y\":\"\"},\"b\":[3,{\"a\":[true,false,null],\"z\":1}]}",
+   "sha256": "580fcad6f4d0acde0acd5219e43d7d28ae8e94d4f8f309fe1adf180173e4e246"
+  },
+  {
+   "name": "numbers",
+   "input": "[0,-0,1,-1,4.5,0.1,1e-7,1E-7,333333333.33333329,9007199254740991,-9007199254740991,9007199254740990.0,1e15,0.000001,0.30000000000000004]",
+   "canonical": "[0,0,1,-1,4.5,0.1,1e-7,1e-7,333333333.3333333,9007199254740991,-9007199254740991,9007199254740990,1000000000000000,0.000001,0.30000000000000004]",
+   "sha256": "9176512163ed9bc7f6c0a1513e163bb2ea6b15db5cb341ae53116089a8ffe559"
+  },
+  {
+   "name": "string-escapes",
+   "input": "[\"\\u0000\\u001f\\u007f\",\"\\\"\\\\/\",\"\\b\\f\\n\\r\\t\",\"\\u2028\\u2029\",\"\\u00e9\\u0301\"]",
+   "canonical": "[\"\\u0000\\u001f\",\"\\\"\\\\/\",\"\\b\\f\\n\\r\\t\",\"  \",\"é́\"]",
+   "sha256": "0a4f1b280b09b7c34925ac668f9ce0b0a00f509519319bd1159cc2fcfa24ca97"
+  },
+  {
+   "name": "whitespace",
+   "input": " { \"b\" : 2 ,\n \"a\" : 1 } ",
+   "canonical": "{\"a\":1,\"b\":2}",
+   "sha256": "43258cff783fe7036d8a43033f830adfc60ec037382473548ac742b888292777"
+  },
+  {
+   "name": "memvoy-entry",
+   "input": "{\n \"v\": 1,\n \"tenant\": \"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\n \"seq\": 1234567,\n \"schema_version\": 1,\n \"refs\": [\n  \"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\n  \"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"\n ],\n \"prev_hash\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n \"payload_hash\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n \"kind\": \"memory.write\",\n \"at\": \"2026-12-12T15:02:14.131250Z\",\n \"alg\": \"sha256\"\n}",
+   "canonical": "{\"alg\":\"sha256\",\"at\":\"2026-12-12T15:02:14.131250Z\",\"kind\":\"memory.write\",\"payload_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"],\"schema_version\":1,\"seq\":1234567,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
+   "sha256": "00e9db3654dda4d02238d57efcb7f48117d9649bfdd252a751e476fcffba66be"
+  }
+ ],
+ "must_reject": [
+  {
+   "name": "duplicate-key",
+   "input_b64": "eyJhIjoxLCJhIjoyfQ=="
+  },
+  {
+   "name": "nested-duplicate-key",
+   "input_b64": "eyJ4IjpbeyJrIjoxLCJrIjoxfV19"
+  },
+  {
+   "name": "lone-surrogate",
+   "input_b64": "WyJcdWQ4MDAiXQ=="
+  },
+  {
+   "name": "integer-above-2^53",
+   "input_b64": "WzkwMDcxOTkyNTQ3NDA5OTJd"
+  },
+  {
+   "name": "integer-below-minus-2^53",
+   "input_b64": "Wy05MDA3MTk5MjU0NzQwOTkyXQ=="
+  },
+  {
+   "name": "float-above-2^53",
+   "input_b64": "WzkwMDcxOTkyNTQ3NDA5OTIuMF0="
+  },
+  {
+   "name": "exponent-above-2^53-1e20",
+   "input_b64": "WzFlMjBd"
+  },
+  {
+   "name": "exponent-above-2^53-1E21",
+   "input_b64": "WzFFMjFd"
+  },
+  {
+   "name": "exponent-above-2^53-1e30",
+   "input_b64": "WzFlMzBd"
+  },
+  {
+   "name": "long-float-literal",
+   "input_b64": "WzEyMzQ1Njc4OTAxMjM0NTY4MDAwMC4wXQ=="
+  },
+  {
+   "name": "canonical-spelling-of-1e20",
+   "input_b64": "WzEwMDAwMDAwMDAwMDAwMDAwMDAwMF0="
+  },
+  {
+   "name": "float-overflow",
+   "input_b64": "WzFlNDAwXQ=="
+  },
+  {
+   "name": "nan",
+   "input_b64": "W05hTl0="
+  },
+  {
+   "name": "infinity",
+   "input_b64": "W0luZmluaXR5XQ=="
+  },
+  {
+   "name": "invalid-utf8",
+   "input_b64": "WyL/Il0="
+  },
+  {
+   "name": "trailing-data",
+   "input_b64": "e30ge30="
+  }
+ ]
+}

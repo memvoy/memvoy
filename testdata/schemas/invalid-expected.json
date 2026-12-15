@@ -20,6 +20,8 @@
   "events/audit/invalid-unknown-action.json": {"json_path": "$.kind", "validator": "enum"},
   "events/gap/invalid-unknown-reason.json": {"json_path": "$.reason", "validator": "enum"},
   "events/memory.read/invalid-query-text.json": {"json_path": "$", "validator": "unevaluatedProperties"},
+  "events/memory.read/invalid-score-above-2-53.json": {"json_path": "$.results[0].score", "validator": "maximum"},
+  "events/memory.read/invalid-score-detail-below-minus-2-53.json": {"json_path": "$.results[0].score_details.vector", "validator": "minimum"},
   "events/memory.read/invalid-unknown-score-key.json": {"json_path": "$.results[0].score_details", "validator": "enum"},
   "events/memory.write/invalid-error-class-with-ok.json": {"json_path": "$", "validator": "not"},
   "events/memory.write/invalid-len-over-2-53.json": {"json_path": "$.inputs[0].len", "validator": "maximum"},
