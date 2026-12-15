@@ -1078,6 +1078,33 @@
    },
    "endpoint": "github.com/o/r",
    "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-windows-drive-backslash",
+   "provider": "git",
+   "config": {
+    "url": "C:\\repo"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-windows-drive-slash",
+   "provider": "git",
+   "config": {
+    "url": "C:/repo"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-scp-one-letter-host",
+   "provider": "git",
+   "config": {
+    "url": "c:o/r.git"
+   },
+   "endpoint": "c/o/r",
+   "ref": "git:k1:2Six8DwECGaPyJRbpDEZtZBL9MqGQqXSNgnLyt0C6p0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
   }
  ],
  "invalid_overrides": [

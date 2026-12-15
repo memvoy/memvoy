@@ -20,6 +20,7 @@ import unicodedata2  # type: ignore[import-not-found]  # no type stubs published
 from .._errors import NotUtf8Error
 from .._keys import Hasher
 from .._storeref import GIT_COLLECTION, store_ref
+from .._text import UNICODE_OK, UnicodeVersionError
 
 __all__ = ["GIT_COLLECTION", "Section", "split_sections", "repo_store_ref"]
 
@@ -67,7 +68,10 @@ def slug(heading: str) -> str:
 
 def split_sections(path: str, data: bytes) -> list[Section]:
     """Sections of one memory file, in file order. `path` is the repo-relative POSIX path.
-    Raises NotUtf8Error when `data` is not UTF-8 (then the file is skipped, not emptied)."""
+    Raises NotUtf8Error when `data` is not UTF-8 (then the file is skipped, not emptied), and
+    UnicodeVersionError when unicodedata2 is not Unicode 15.1.0 (slugs would not match the vectors)."""
+    if not UNICODE_OK:
+        raise UnicodeVersionError("unicodedata2 must be Unicode 15.1.0")
     try:
         text = data.decode("utf-8")
     except UnicodeDecodeError:

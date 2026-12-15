@@ -934,6 +934,9 @@ STORE_REF_CASES = [
     ("git-dotdot", GIT, {"url": "https://github.com/o/../r"}, None),
     ("git-no-origin", GIT, {"url": None}, None),
     ("git-explicit-collection", GIT, {"url": "https://github.com/o/r", "collection_name": "files"}, None),
+    ("git-windows-drive-backslash", GIT, {"url": "C:\\repo"}, None),
+    ("git-windows-drive-slash", GIT, {"url": "C:/repo"}, None),
+    ("git-scp-one-letter-host", GIT, {"url": "c:o/r.git"}, None),
 ]
 STORE_REF_BAD_OVERRIDES = [
     "",
@@ -1174,7 +1177,7 @@ def _ref_git(cfg):
         return (h if p == _GIT_PORTS[scheme] else f"{h}:{p}") + "/" + repo
     if url.startswith("/"):
         return "path:" + posixpath.normpath(url)
-    if ":" not in url:
+    if ":" not in url or re.match(r"[A-Za-z]:[/\\]", url):
         return None
     before, after = url.split(":", 1)
     host = before.split("@")[-1]
