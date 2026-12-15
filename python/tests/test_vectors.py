@@ -36,6 +36,7 @@ def test_jcs_cases():
         out = ref.jcs_bytes(c["input"].encode())
         assert out.decode() == c["canonical"], c["name"]
         assert ref.sha256(out).hex() == c["sha256"], c["name"]
+        assert ref.jcs_bytes(out) == out, f"{c['name']}: canonical output must re-canonicalize to itself"
     for c in v["must_reject"]:
         with pytest.raises((ValueError, UnicodeDecodeError)):
             ref.jcs_bytes(base64.b64decode(c["input_b64"]))

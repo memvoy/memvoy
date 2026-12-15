@@ -19,8 +19,9 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 ## Rules
 
 **Canonical JSON (§5.13).** RFC 8785, applied to the raw input bytes. Reject, never repair: invalid UTF-8,
-duplicate object keys (at any depth), lone surrogates, NaN/Infinity, numbers that overflow a double, integers
-outside ±(2^53−1), trailing data. Never canonicalize by decoding into a generic map and re-encoding (that hides
+duplicate object keys (at any depth), lone surrogates, NaN/Infinity, trailing data, and **any number whose value
+is outside ±(2^53−1)**, integer or not, however it is spelled (`1e20`, `100000000000000000000` and
+`9007199254740992.0` are all rejected). Canonical output therefore re-canonicalizes to itself. Never canonicalize by decoding into a generic map and re-encoding (that hides
 duplicates and lone surrogates).
 
 **Hash root (`MEMVOY_HMAC_KEY`, §9.1).** Exactly `mvk1.<tenant>.<kid>.<secret>`, matched in full by
@@ -43,7 +44,8 @@ engine's `\s` or `\d`.
   whitespace, then one of `- * + • ‣ ◦ ▪ ·` or 1-3 ASCII digits `[0-9]` followed by `.` or `)`, then at least one
   whitespace. Then split after any of `. ! ? 。 ！ ？` when whitespace follows (the whitespace is dropped).
 - *Normalize* each piece: NFKC (Unicode 15.1.0), then full case folding (statuses C and F of Unicode 15.1.0
-  `CaseFolding.txt`, vendored in `testdata/unicode/casefold-15.1.0.txt`); the result is not re-normalized. Then
+  `CaseFolding.txt`, vendored in `testdata/unicode/casefold-15.1.0.txt` under the Unicode License v3 in
+  `testdata/unicode/LICENSE`; any package that ships the table ships that licence with it); the result is not re-normalized. Then
   replace each run of whitespace with one space, then strip from both ends every character in
   ``space " ' “ ” ‘ ’ „ « » ‹ › ( ) [ ] { } < > . , ; : ! ? 。``.
 - *Keep* pieces with at least 12 code points; drop a piece whose fingerprint was already seen in this text;

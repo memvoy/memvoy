@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"math/bits"
 	"os"
 	"path/filepath"
@@ -37,8 +38,8 @@ func load(t *testing.T, group string, v any) {
 
 // canon canonicalizes raw JSON bytes (never a re-marshalled map, which would
 // hide duplicate keys and lone surrogates). cyberphone rejects duplicates,
-// lone surrogates, invalid UTF-8, NaN and overflow; integers beyond 2^53-1 are
-// checked here because cyberphone rounds them silently.
+// lone surrogates, invalid UTF-8, NaN and overflow; numbers whose value is
+// beyond ±(2^53-1) are rejected here, however they are spelled.
 func canon(raw []byte) ([]byte, error) {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
@@ -47,10 +48,10 @@ func canon(raw []byte) ([]byte, error) {
 		if err != nil {
 			break
 		}
-		if n, ok := tok.(json.Number); ok && !strings.ContainsAny(string(n), ".eE") {
-			i, err := strconv.ParseInt(string(n), 10, 64)
-			if err != nil || i > 1<<53-1 || i < -(1<<53-1) {
-				return nil, errors.New("integer outside ±(2^53-1)")
+		if n, ok := tok.(json.Number); ok {
+			f, err := strconv.ParseFloat(string(n), 64)
+			if err != nil || math.Abs(f) > 1<<53-1 {
+				return nil, errors.New("number outside ±(2^53-1)")
 			}
 		}
 	}
@@ -102,6 +103,9 @@ func TestJCS(t *testing.T) {
 		}
 		if hex.EncodeToString(sum(out)) != c.Sha256 {
 			t.Errorf("%s: sha256 mismatch", c.Name)
+		}
+		if again, err := canon(out); err != nil || !bytes.Equal(again, out) {
+			t.Errorf("%s: canonical output does not re-canonicalize to itself", c.Name)
 		}
 	}
 	for _, c := range v.MustReject {

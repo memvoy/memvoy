@@ -21,9 +21,9 @@
   },
   {
    "name": "numbers",
-   "input": "[0,-0,1,-1,4.5,0.1,1e30,1e-7,333333333.33333329,1E21,1e20,9007199254740991,-9007199254740991,0.000001,123456789012345680000.0,0.30000000000000004]",
-   "canonical": "[0,0,1,-1,4.5,0.1,1e+30,1e-7,333333333.3333333,1e+21,100000000000000000000,9007199254740991,-9007199254740991,0.000001,123456789012345680000,0.30000000000000004]",
-   "sha256": "4d70ebb36113479757430d3a2deb8253366877822cf63a128f06e0667f5d70fc"
+   "input": "[0,-0,1,-1,4.5,0.1,1e-7,1E-7,333333333.33333329,9007199254740991,-9007199254740991,9007199254740990.0,1e15,0.000001,0.30000000000000004]",
+   "canonical": "[0,0,1,-1,4.5,0.1,1e-7,1e-7,333333333.3333333,9007199254740991,-9007199254740991,9007199254740990,1000000000000000,0.000001,0.30000000000000004]",
+   "sha256": "9176512163ed9bc7f6c0a1513e163bb2ea6b15db5cb341ae53116089a8ffe559"
   },
   {
    "name": "string-escapes",
@@ -64,6 +64,30 @@
   {
    "name": "integer-below-minus-2^53",
    "input_b64": "Wy05MDA3MTk5MjU0NzQwOTkyXQ=="
+  },
+  {
+   "name": "float-above-2^53",
+   "input_b64": "WzkwMDcxOTkyNTQ3NDA5OTIuMF0="
+  },
+  {
+   "name": "exponent-above-2^53-1e20",
+   "input_b64": "WzFlMjBd"
+  },
+  {
+   "name": "exponent-above-2^53-1E21",
+   "input_b64": "WzFFMjFd"
+  },
+  {
+   "name": "exponent-above-2^53-1e30",
+   "input_b64": "WzFlMzBd"
+  },
+  {
+   "name": "long-float-literal",
+   "input_b64": "WzEyMzQ1Njc4OTAxMjM0NTY4MDAwMC4wXQ=="
+  },
+  {
+   "name": "canonical-spelling-of-1e20",
+   "input_b64": "WzEwMDAwMDAwMDAwMDAwMDAwMDAwMF0="
   },
   {
    "name": "float-overflow",

@@ -131,7 +131,7 @@
     "alg": "sha256",
     "at": "2026-12-31T23:59:59.999999Z",
     "kind": "tool.action",
-    "payload_hash": "e1a3dcd2c8278f7053e1eacae1712ce1eaad5eee9871449700a6e585b27ae5cf",
+    "payload_hash": "373b7cdbc0919fd04d37727d022ccdd031730ce1b5b8f44e76a75ec2b2a9c399",
     "prev_hash": "8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80",
     "refs": [
      "01JF2ZK0A1B2C3D4E5F6G7H8J9"
@@ -141,10 +141,10 @@
     "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
     "v": 1
    },
-   "entry_jcs": "{\"alg\":\"sha256\",\"at\":\"2026-12-31T23:59:59.999999Z\",\"kind\":\"tool.action\",\"payload_hash\":\"e1a3dcd2c8278f7053e1eacae1712ce1eaad5eee9871449700a6e585b27ae5cf\",\"prev_hash\":\"8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\"],\"schema_version\":1,\"seq\":9007199254740990,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
-   "entry_hash": "9f00d02cda08fe6c27e7773ee9cf9251123763cb9115d58a7434dab78069ce23",
+   "entry_jcs": "{\"alg\":\"sha256\",\"at\":\"2026-12-31T23:59:59.999999Z\",\"kind\":\"tool.action\",\"payload_hash\":\"373b7cdbc0919fd04d37727d022ccdd031730ce1b5b8f44e76a75ec2b2a9c399\",\"prev_hash\":\"8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\"],\"schema_version\":1,\"seq\":9007199254740990,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
+   "entry_hash": "e5e8da95b44ab1437ce6708e8aef7379a66ea874661eabf099f8e9a729aa174a",
    "salt_b64": "43xfb41j98vRxQMFuSTJf24nUWwNA/dJM5go+PTkaJw=",
-   "payload_jcs": "{\"big\":9007199254740991,\"f\":1e+21,\"g\":0.30000000000000004}"
+   "payload_jcs": "{\"big\":9007199254740991,\"f\":1000000000000000,\"g\":0.30000000000000004}"
   }
  ]
 }

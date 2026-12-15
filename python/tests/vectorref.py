@@ -61,11 +61,25 @@ def _no_constants(name):
     raise ValueError("NaN/Infinity are not JSON")
 
 
+MAX_SAFE = 2**53 - 1
+
+
+def _bounded_float(s: str) -> float:
+    x = float(s)
+    if not abs(x) <= MAX_SAFE:  # also catches inf (1e400) and nan
+        raise ValueError("number outside ±(2^53-1)")
+    return x
+
+
 def jcs_bytes(raw: bytes) -> bytes:
-    """Canonicalize raw JSON bytes, rejecting what JCS would silently change (5.13)."""
+    """Canonicalize raw JSON bytes, rejecting what JCS would silently change (5.13).
+
+    Every number, integer or not, must have |x| <= 2^53-1: the rule is by value, not spelling."""
     text = raw.decode("utf-8")  # invalid UTF-8 -> UnicodeDecodeError
-    obj = json.loads(text, object_pairs_hook=_no_duplicates, parse_constant=_no_constants)
-    return rfc8785.dumps(obj)  # lone surrogates, |int| > 2^53-1 and 1e400 raise here
+    obj = json.loads(
+        text, object_pairs_hook=_no_duplicates, parse_constant=_no_constants, parse_float=_bounded_float
+    )
+    return rfc8785.dumps(obj)  # lone surrogates and |int| > 2^53-1 raise here
 
 
 # --- §9.4 keys, keyed hashes, fingerprints ---------------------------------------------
@@ -280,7 +294,7 @@ JCS_CASES = [
     ("nested", '{"b":[3,{"z":1,"a":[true,false,null]}],"a":{"y":"","x":{}}}'),
     (
         "numbers",
-        "[0,-0,1,-1,4.5,0.1,1e30,1e-7,333333333.33333329,1E21,1e20,9007199254740991,-9007199254740991,0.000001,123456789012345680000.0,0.30000000000000004]",
+        "[0,-0,1,-1,4.5,0.1,1e-7,1E-7,333333333.33333329,9007199254740991,-9007199254740991,9007199254740990.0,1e15,0.000001,0.30000000000000004]",
     ),
     (
         "string-escapes",
@@ -313,6 +327,12 @@ JCS_REJECT = [
     ("lone-surrogate", b'["\\ud800"]'),
     ("integer-above-2^53", b"[9007199254740992]"),
     ("integer-below-minus-2^53", b"[-9007199254740992]"),
+    ("float-above-2^53", b"[9007199254740992.0]"),
+    ("exponent-above-2^53-1e20", b"[1e20]"),
+    ("exponent-above-2^53-1E21", b"[1E21]"),
+    ("exponent-above-2^53-1e30", b"[1e30]"),
+    ("long-float-literal", b"[123456789012345680000.0]"),
+    ("canonical-spelling-of-1e20", b"[100000000000000000000]"),
     ("float-overflow", b"[1e400]"),
     ("nan", b"[NaN]"),
     ("infinity", b"[Infinity]"),
@@ -320,7 +340,7 @@ JCS_REJECT = [
     ("trailing-data", b"{} {}"),
 ]
 
-LS, NEL, RS = " ", "\u0085", "\u001e"
+LS, NEL, RS = "\u2028", "\u0085", "\u001e"
 FP_CASES = [
     ("simple", "CANARY first sentence here. CANARY second sentence here!"),
     ("short-dropped", "Too short. CANARY this sentence is long enough."),
@@ -349,6 +369,11 @@ FP_CASES = [
     ("duplicates", "CANARY repeated sentence. canary   REPEATED sentence! CANARY another sentence."),
     ("brackets", "(CANARY [bracketed] sentence)... <CANARY angle sentence>"),
     ("no-sentence-break-without-space", "CANARY v1.2.3 is the version.Next part is glued"),
+    ("whitespace-only", " \t\u3000\n\u2028 "),
+    (
+        "more-bullets",
+        "‣ CANARY triangular bullet item\n◦ CANARY white bullet item here\n▪ CANARY small square bullet\n· CANARY middle dot bullet item",
+    ),
     ("empty", ""),
 ]
 
@@ -487,6 +512,20 @@ def gen_fingerprints() -> dict:
     cases.append(
         {"name": "cap-256", "text": long, "sentences_count": len(kept), "first": fps[0], "last": fps[-1]}
     )
+    # Duplicates do not count toward the cap: 300 distinct sentences, each written twice.
+    doubled = " ".join(
+        f"CANARY sentence number {i:04d}. CANARY SENTENCE  number {i:04d}!" for i in range(300)
+    )
+    kept, fps = fingerprints(key, kid, doubled)
+    cases.append(
+        {
+            "name": "cap-256-after-dedupe",
+            "text": doubled,
+            "sentences_count": len(kept),
+            "first": fps[0],
+            "last": fps[-1],
+        }
+    )
     return {
         "description": "Design 9.4 / PC-15 sentence fingerprints; exact rules in testdata/vectors/README.md. Python and future SDKs only (the Go control plane never holds the hash key, PC-21).",
         "unicode_version": UNICODE_VERSION,
@@ -580,7 +619,7 @@ def gen_entry() -> dict:
             9007199254740990,
             "tool.action",
             prev,
-            {"big": 9007199254740991, "f": 1e21, "g": 0.30000000000000004},
+            {"big": 9007199254740991, "f": 1e15, "g": 0.30000000000000004},
             ["01JF2ZK0A1B2C3D4E5F6G7H8J9"],
             "2026-12-31T23:59:59.999999Z",
         ),
