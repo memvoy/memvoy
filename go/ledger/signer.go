@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/ed25519"
+	"encoding/base64"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"regexp"
+	"strings"
 
 	"golang.org/x/mod/sumdb/note"
 )
@@ -95,30 +97,30 @@ func (n *noteSigner) Sign(msg []byte) ([]byte, error) {
 }
 
 // SignCheckpointWith renders a checkpoint and signs it with s as a C2SP
-// signed note. trusted is the checkpoint key from config/trust.json, never
-// a key read from s: s must hold exactly that key (ErrSignerKeyMismatch
-// otherwise), its signature is checked against trusted, and the finished
-// note is opened with trusted and c.Origin before it is returned. The result
-// is byte-identical to SignCheckpoint with the same key.
-func SignCheckpointWith(ctx context.Context, c Checkpoint, s Signer, trusted ed25519.PublicKey) ([]byte, error) {
+// signed note. trustedVKey is the checkpoint verifier key from
+// config/trust.json (name+keyid+base64(0x01‖pub)), never one built from s:
+// s must hold exactly that key name and public key (ErrSignerKeyMismatch
+// otherwise), because a C2SP verifier pins both. The signature is checked
+// against the trusted key, and the finished note is opened with the trusted
+// verifier and c.Origin before it is returned. The result is byte-identical
+// to SignCheckpoint with the same key.
+func SignCheckpointWith(ctx context.Context, c Checkpoint, s Signer, trustedVKey string) ([]byte, error) {
 	body, err := c.Body()
 	if err != nil {
 		return nil, err
 	}
-	name := s.KeyName()
+	v, trustedPub, err := parseVerifierKey(trustedVKey)
+	if err != nil {
+		return nil, err
+	}
 	pub := s.PublicKey()
 	if len(pub) != ed25519.PublicKeySize {
 		return nil, fmt.Errorf("%w: public key is %d bytes, want %d", ErrSignerFailed, len(pub), ed25519.PublicKeySize)
 	}
-	if !bytes.Equal(pub, trusted) {
+	if s.KeyName() != v.Name() || !bytes.Equal(pub, trustedPub) {
 		return nil, ErrSignerKeyMismatch
 	}
-	pub = bytes.Clone(trusted)
-	v, err := NewVerifier(name, pub)
-	if err != nil {
-		return nil, fmt.Errorf("%w: key name: %w", ErrSignerFailed, err)
-	}
-	ns := &noteSigner{ctx: ctx, s: s, name: name, pub: pub}
+	ns := &noteSigner{ctx: ctx, s: s, name: v.Name(), pub: trustedPub}
 	msg, err := note.Sign(&note.Note{Text: body}, ns)
 	switch {
 	case errors.Is(ns.err, ErrSignatureInvalid):
@@ -134,6 +136,27 @@ func SignCheckpointWith(ctx context.Context, c Checkpoint, s Signer, trusted ed2
 		return nil, ErrSignatureInvalid
 	}
 	return msg, nil
+}
+
+// ErrTrustedKey: the trusted verifier key is not a valid C2SP Ed25519 key.
+var ErrTrustedKey = errors.New("ledger: invalid trusted verifier key")
+
+// parseVerifierKey parses a C2SP Ed25519 verifier key and returns its
+// verifier and raw public key. note.NewVerifier checks the name and key id.
+func parseVerifierKey(vkey string) (note.Verifier, ed25519.PublicKey, error) {
+	v, err := note.NewVerifier(vkey)
+	if err != nil {
+		return nil, nil, ErrTrustedKey
+	}
+	parts := strings.Split(vkey, "+")
+	if len(parts) != 3 {
+		return nil, nil, ErrTrustedKey
+	}
+	raw, err := base64.StdEncoding.DecodeString(parts[2])
+	if err != nil || len(raw) != 1+ed25519.PublicKeySize || raw[0] != 0x01 {
+		return nil, nil, ErrTrustedKey
+	}
+	return v, ed25519.PublicKey(raw[1:]), nil
 }
 
 var (

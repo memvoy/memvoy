@@ -5,6 +5,7 @@ import (
 	"crypto/ed25519"
 	"encoding/hex"
 	"errors"
+	"strings"
 	"testing"
 
 	"golang.org/x/mod/sumdb/note"
@@ -13,8 +14,9 @@ import (
 func TestFileSignerMatchesVectors(t *testing.T) {
 	var v struct {
 		Key struct {
-			Name    string
-			SeedHex string `json:"seed_hex"`
+			Name        string
+			SeedHex     string `json:"seed_hex"`
+			VerifierKey string `json:"verifier_key"`
 		}
 		Checkpoints []struct{ Body, Note string }
 	}
@@ -32,8 +34,7 @@ func TestFileSignerMatchesVectors(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		trusted := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
-		got, err := SignCheckpointWith(context.Background(), cp, s, trusted)
+		got, err := SignCheckpointWith(context.Background(), cp, s, v.Key.VerifierKey)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -59,12 +60,23 @@ func TestSignCheckpointWithFailures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	trusted := good.PublicKey()
-	other := ed25519.NewKeyFromSeed(append(make([]byte, 31), 1))
-	wrongSeed, err := NewFileSigner("memvoy-ledger-test", append(make([]byte, 31), 1)) // test-only key
+	const name = "memvoy-ledger-test"
+	pub := good.PublicKey()
+	trusted, err := note.NewEd25519VerifierKey(name, pub)
 	if err != nil {
 		t.Fatal(err)
 	}
+	other := ed25519.NewKeyFromSeed(append(make([]byte, 31), 1))
+	wrongSeed, err := NewFileSigner(name, append(make([]byte, 31), 1)) // test-only key
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Right key, wrong name: a C2SP verifier pins both, so this must not sign.
+	wrongName, err := NewFileSigner("memvoy-ledger-202701", make([]byte, 32)) // test-only key
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := strings.Split(trusted, "+")
 	errKMS := errors.New("kms unavailable")
 	signWith := func(k ed25519.PrivateKey) func(context.Context, []byte) ([]byte, error) {
 		return func(_ context.Context, m []byte) ([]byte, error) { return ed25519.Sign(k, m), nil }
@@ -76,22 +88,25 @@ func TestSignCheckpointWithFailures(t *testing.T) {
 	tests := []struct {
 		name    string
 		s       Signer
-		trusted ed25519.PublicKey
+		trusted string
 		ctx     context.Context
 		want    error
 	}{
-		{"signer error", fakeSigner{"k", trusted, func(context.Context, []byte) ([]byte, error) { return nil, errKMS }}, trusted, context.Background(), ErrSignerFailed},
-		{"wrong key", fakeSigner{"k", trusted, signWith(other)}, trusted, context.Background(), ErrSignatureInvalid},
-		{"garbage signature", fakeSigner{"k", trusted, func(context.Context, []byte) ([]byte, error) { return make([]byte, 64), nil }}, trusted, context.Background(), ErrSignatureInvalid},
+		{"signer error", fakeSigner{name, pub, func(context.Context, []byte) ([]byte, error) { return nil, errKMS }}, trusted, context.Background(), ErrSignerFailed},
+		{"wrong key", fakeSigner{name, pub, signWith(other)}, trusted, context.Background(), ErrSignatureInvalid},
+		{"garbage signature", fakeSigner{name, pub, func(context.Context, []byte) ([]byte, error) { return make([]byte, 64), nil }}, trusted, context.Background(), ErrSignatureInvalid},
 		{"cancelled context", good, trusted, cancelled(), context.Canceled},
 		// The signer is consistent with itself but holds a key the
 		// installation does not trust: refused before Sign is called.
-		{"wrong seed signer", fakeSigner{"memvoy-ledger-test", wrongSeed.PublicKey(), noCall}, trusted, context.Background(), ErrSignerKeyMismatch},
+		{"wrong seed signer", fakeSigner{name, wrongSeed.PublicKey(), noCall}, trusted, context.Background(), ErrSignerKeyMismatch},
 		{"wrong seed file signer", wrongSeed, trusted, context.Background(), ErrSignerKeyMismatch},
-		{"no trusted key", good, nil, context.Background(), ErrSignerKeyMismatch},
-		{"short public key", fakeSigner{"k", trusted[:31], noCall}, trusted, context.Background(), ErrSignerFailed},
-		{"nil public key", fakeSigner{"k", nil, noCall}, trusted, context.Background(), ErrSignerFailed},
-		{"bad key name", fakeSigner{"k+1", trusted, noCall}, trusted, context.Background(), ErrSignerFailed},
+		{"right key wrong name", wrongName, trusted, context.Background(), ErrSignerKeyMismatch},
+		{"right key wrong name fake", fakeSigner{"memvoy-ledger-202701", pub, noCall}, trusted, context.Background(), ErrSignerKeyMismatch},
+		{"no trusted key", good, "", context.Background(), ErrTrustedKey},
+		{"trusted key with wrong key id", good, parts[0] + "+00000000+" + parts[2], context.Background(), ErrTrustedKey},
+		{"trusted raw public key", good, parts[2], context.Background(), ErrTrustedKey},
+		{"short public key", fakeSigner{name, pub[:31], noCall}, trusted, context.Background(), ErrSignerFailed},
+		{"nil public key", fakeSigner{name, nil, noCall}, trusted, context.Background(), ErrSignerFailed},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -139,7 +154,11 @@ func TestOrigin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	msg, err := SignCheckpointWith(context.Background(), Checkpoint{Origin: got, Size: 3, Time: t0}, s, s.PublicKey())
+	vkey, err := note.NewEd25519VerifierKey(s.KeyName(), s.PublicKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	msg, err := SignCheckpointWith(context.Background(), Checkpoint{Origin: got, Size: 3, Time: t0}, s, vkey)
 	if err != nil {
 		t.Fatal(err)
 	}
