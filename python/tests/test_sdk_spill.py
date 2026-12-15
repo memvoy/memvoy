@@ -512,7 +512,7 @@ def test_deferred_text_never_reaches_a_spill_file(collector, tmp_path):
     """#45 x #46: text hashed on the sender is finished before any spill decision, so an outage
     writes only hashes and fingerprints to disk, never the text."""
     canary = "Canary sentence 7f3a9c that must never be written to disk."
-    collector.script.extend([(503, {"Retry-After": "0.3"}, b"")] * 3)
+    collector.script.append((503, {"Retry-After": "2"}, b""))  # no replay (reset) before the read below
     spill_dir = tmp_path / "spill"
     p = make(collector.url, spill_dir)
     for i in range(5):
@@ -529,7 +529,7 @@ def test_deferred_text_never_reaches_a_spill_file(collector, tmp_path):
         assert canary.encode() not in raw and "7f3a9c" not in json.dumps(spilled)
         inputs = [e["inputs"][0] for f in spilled for e in f["events"]]
         assert inputs and all(i["content_hash"].startswith("k") and i["fps"] for i in inputs)
-        collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs if b["_status"] == 202) == 5)
+        collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs if b["_status"] == 202) == 5, 10.0)
         assert "7f3a9c" not in json.dumps(collector.batches)
     finally:
         p.stop()
