@@ -21,9 +21,22 @@ call last sent for the section, else with every parent (a section the parents di
 with the merge SHA), so the last event of a section matches the head whatever the walk order. A walk of
 more than `MAX_COMMITS` commits is paged with the cursor `<base>..<target>@<last processed SHA>`: the
 last SHA alone would not do, as `last..head` brings back side-branch commits already walked. A memory
-file over 4 MiB or not UTF-8 is skipped, as the hook does. Force pushes and heading renames are F
-(#37b): until then a cursor that is no longer an ancestor is walked like any other, and one missing
-from the mirror raises `GitError`.
+file over 4 MiB or not UTF-8, a path that is not UTF-8, and a section whose native id is over 1,024
+characters are skipped, as the hook skips them.
+
+Commit structure comes only from `git rev-list --parents` (object names, each checked); a commit's time,
+author email and trailers are read one commit at a time, as values, so no message or email content can
+become structure or a git argument. Revisions follow `--end-of-options`.
+
+A cursor that is not an ancestor of the new head (a force push, another default branch) is diffed tree
+to tree: changed sections are sent with the new head's SHA and sections only the dropped history had are
+sent absent. The mirror never prunes (gc.auto 0), so the old commit stays readable; a cursor whose commit
+is missing anyway raises `CursorLost` (the host re-snapshots). The `history_rewritten` gap and heading
+renames are F (#37b).
+
+Limits: every page lists the whole remaining range with rev-list (object names only), and a commit's
+memory files are read into memory together (up to 4 MiB each). A backlog of hundreds of thousands of
+commits should be started from a fresh snapshot rather than walked.
 
 The initial fetch must finish within `fetch_timeout_s`; a larger repository needs its mirror seeded
 beforehand (`git clone --bare`, then the first fetch adds `refs/memvoy/head`). Git's own error output is
@@ -35,13 +48,16 @@ from __future__ import annotations
 import os
 import re
 import shlex
+import signal
 import subprocess
+import time
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 
 from memvoy import _storeref
 from memvoy._context import OPAQUE_ID
-from memvoy._errors import NotUtf8Error
+from memvoy._errors import HashInputError, NotUtf8Error
 from memvoy.git import Section, split_sections
 from memvoy.git._hook import MAX_FILE, is_memory_path
 
@@ -58,8 +74,12 @@ _SHA = r"[0-9a-f]{40}|[0-9a-f]{64}"
 SHA = re.compile(_SHA)
 PAGED = re.compile(rf"({_SHA})?\.\.({_SHA})@({_SHA})")  # a walk in progress: base..target@last
 KEYED_HASH = re.compile(r"k[1-9][0-9]{0,3}:[A-Za-z0-9_-]{43}")  # defs.json keyed_hash
-_FIELD, _RECORD = "\x1f", "\x1e"
-_LOG_FORMAT = _FIELD.join(["%H", "%P", "%cI", "%ae", f"%(trailers:key={TRAILER},valueonly,unfold)"]) + _RECORD
+# One commit's metadata, NUL-separated. Only the commit time is structure-checked; email and trailers
+# are values (hashed, or kept only when run_ref accepts them), never parsed for structure or argv.
+_META_FORMAT = f"%ct%x00%ae%x00%(trailers:key={TRAILER},valueonly,unfold)"
+_DIGITS = re.compile(r"[0-9]{1,12}")
+EOO = "--end-of-options"  # git >= 2.24: nothing after it is read as an option
+ALLOWED_PROTOCOLS = "file:git:ssh:http:https"
 
 
 class GitError(Exception):
@@ -68,6 +88,11 @@ class GitError(Exception):
 
 class GitTimeout(GitError):
     """A git command ran out of time and was stopped."""
+
+
+class CursorLost(GitError):
+    """The cursor's commit is not in the mirror (pruned, or state restored from elsewhere): the host
+    should take a fresh snapshot."""
 
 
 @dataclass(frozen=True)
@@ -145,6 +170,8 @@ class GitConnector(Connector):
             "GIT_TERMINAL_PROMPT": "0",
             "GIT_CONFIG_NOSYSTEM": "1",
             "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_DIR": self._mirror(),  # never an enclosing repository, even with a damaged mirror
+            "GIT_ALLOW_PROTOCOL": ALLOWED_PROTOCOLS,  # no remote helpers such as fd:: or ext::
         }
         key = self._credentials.get("ssh_key_file")
         if key:
@@ -153,7 +180,8 @@ class GitConnector(Connector):
             known = known or os.path.join(self._mirror(), "known_hosts")
             env["GIT_SSH_COMMAND"] = (
                 f"ssh -i {shlex.quote(key)} -o IdentitiesOnly=yes -o BatchMode=yes "
-                f"-o UserKnownHostsFile={shlex.quote(known)} -o StrictHostKeyChecking={checking}"
+                f"-o UserKnownHostsFile={shlex.quote(known)} -o StrictHostKeyChecking={checking} "
+                "-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
             )
         return env
 
@@ -164,35 +192,44 @@ class GitConnector(Connector):
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             env=self._env(),
+            start_new_session=True,  # git, and the ssh it starts, are stopped as one group
         )
         try:
             out, _ = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired:
-            proc.terminate()  # SIGTERM: git removes its lock files, so the next fetch is not blocked
+            _signal_group(proc, signal.SIGTERM)  # git removes its lock files, so the next fetch works
             try:
                 proc.communicate(timeout=2)
             except subprocess.TimeoutExpired:
-                proc.kill()
+                _signal_group(proc, signal.SIGKILL)
                 proc.communicate()
             raise GitTimeout("git timed out") from None
         if proc.returncode != 0:
             raise GitError("git failed")
         return out
 
+    _ready = False
+
     def _init(self) -> None:
+        if self._ready:
+            return
         mirror = self._mirror()
         if not os.path.isfile(os.path.join(mirror, "HEAD")):
             os.makedirs(mirror, mode=0o700, exist_ok=True)
             self._git("init", "--quiet", "--bare")
+        # Never prune: a cursor's commit stays readable after a force push (also in a seeded mirror).
+        self._git("config", "gc.auto", "0")
+        self._git("config", "gc.pruneExpire", "never")
+        self._ready = True
 
     def _head(self) -> str | None:
         """The mirror's copy of the default branch, None before the first fetch or for an empty repo."""
         self._init()
         try:
-            out = self._git("rev-parse", "--verify", "--quiet", f"{HEAD_REF}^{{commit}}")
+            out = self._git("rev-parse", "--verify", "--quiet", EOO, f"{HEAD_REF}^{{commit}}")
         except GitError:
             return None
-        return out.decode("ascii").strip()
+        return _sha(out.decode("ascii").strip())
 
     def _fetch(self) -> str | None:
         """Fetch the remote's HEAD into the mirror; its SHA, or None when the repository is empty."""
@@ -201,12 +238,16 @@ class GitConnector(Connector):
             raise ValueError("fetch_timeout_s must be a number of seconds up to 3600")
         self._init()
         args = ("--quiet", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules")
+        deadline = time.monotonic() + timeout
         try:
             self._git("fetch", *args, "--", url, f"+HEAD:{HEAD_REF}", timeout=timeout)
         except GitTimeout:
             raise
         except GitError:
-            if self._git("ls-remote", "--", url, timeout=timeout).strip():
+            left = deadline - time.monotonic()
+            if self._head() is not None or left < 1:
+                raise  # a repository seen before does not turn empty; and no time for a second call
+            if self._git("ls-remote", "--", url, timeout=left).strip():
                 raise  # the remote has refs, so the fetch itself failed
             return None
         return self._head()
@@ -261,34 +302,63 @@ class GitConnector(Connector):
                 sections = None
             if sections is not None:
                 self.throttle(len(sections))
+                sections = [s for s in sections if self._buildable(s.native_id)]
             out[path] = {s.native_id: s for s in sections} if sections is not None else None
         return out
 
+    def _buildable(self, native_id: str) -> bool:
+        """False for an id the wire cannot carry (over 1,024 characters): that section is skipped, as
+        the hook skips it, instead of failing every retry."""
+        try:
+            self.builder.native(native_id)
+        except (ValueError, HashInputError):
+            return False
+        return True
+
     def _memory_paths(self, commit: str) -> list[str]:
-        out = self._git("ls-tree", "-r", "-z", "--name-only", commit)
+        out = self._git("ls-tree", "-r", "-z", "--name-only", EOO, commit)
         return [p for p in _names(out) if is_memory_path(p)]
 
-    def _changed_paths(self, commit: Commit) -> list[str]:
-        if not commit.parents:
-            return self._memory_paths(commit.sha)
+    def _changed_paths(self, sha: str, parents: tuple[str, ...]) -> list[str]:
+        if not parents:
+            return self._memory_paths(sha)
         paths: set[str] = set()
-        for parent in commit.parents:
-            out = self._git("diff-tree", "-r", "-z", "--no-renames", "--name-only", parent, commit.sha)
-            paths.update(p for p in _names(out) if is_memory_path(p))
+        for parent in parents:
+            paths.update(self._diff_paths(parent, sha))
         return sorted(paths)
 
-    def _commits(self, head: str, cursor: str) -> list[Commit]:
-        """Commits after `cursor` up to `head`, parents before children."""
+    def _diff_paths(self, old: str, new: str) -> list[str]:
+        out = self._git("diff-tree", "-r", "-z", "--no-renames", "--name-only", EOO, old, new)
+        return [p for p in _names(out) if is_memory_path(p)]
+
+    def _graph(self, head: str, cursor: str) -> list[tuple[str, tuple[str, ...]]]:
+        """(sha, parents) of the commits after `cursor` up to `head`, parents before children. The
+        structure comes from rev-list, which prints only object names; each one is checked."""
         revs = [head, f"^{cursor}"] if cursor else [head]
-        out = self._git("log", "--topo-order", "--reverse", f"--format={_LOG_FORMAT}", *revs, "--")
-        commits = []
-        for entry in out.decode("utf-8", "replace").split(_RECORD):
-            entry = entry.strip("\n")
-            if not entry:
-                continue
-            sha, parents, time, author, trailers = entry.split(_FIELD, 4)
-            commits.append(Commit(sha, tuple(parents.split()), time, author, run_ref(trailers.split("\n"))))
-        return commits
+        out = self._git("rev-list", "--topo-order", "--reverse", "--parents", EOO, *revs)
+        graph = []
+        for line in out.decode("ascii", "replace").splitlines():
+            shas = line.split(" ")
+            graph.append((_sha(shas[0]), tuple(_sha(p) for p in shas[1:])))
+        return graph
+
+    def _commit(self, sha: str, parents: tuple[str, ...]) -> Commit:
+        out = self._git("log", "-1", "--no-walk", f"--format={_META_FORMAT}", EOO, sha)
+        stamp, author, trailers = (out.decode("utf-8", "replace").split("\0", 2) + ["", ""])[:3]
+        stamp = stamp.strip()
+        when = (
+            datetime.fromtimestamp(int(stamp), timezone.utc).isoformat() if _DIGITS.fullmatch(stamp) else ""
+        )
+        return Commit(sha, parents, when, author, run_ref(trailers.split("\n")))
+
+    def _is_ancestor(self, old: str, new: str) -> bool:
+        try:
+            self._git("merge-base", "--is-ancestor", EOO, old, new)
+        except GitTimeout:
+            raise
+        except GitError:
+            return False
+        return True
 
     # ---- observations --------------------------------------------------------------------------
 
@@ -309,13 +379,14 @@ class GitConnector(Connector):
             run=run,
         )
 
-    def _walk(self, commits: Sequence[Commit]) -> list[Observation]:
+    def _walk(self, graph: Sequence[tuple[str, tuple[str, ...]]]) -> list[Observation]:
         out: list[Observation] = []
         emitted: dict[str, dict[str, str | None]] = {}  # path -> native id -> last hash sent (None: absent)
-        for commit in commits:
-            paths = self._changed_paths(commit)
+        for sha, parent_shas in graph:
+            paths = self._changed_paths(sha, parent_shas)
             if not paths:
                 continue
+            commit = self._commit(sha, parent_shas)  # metadata only for commits that touch memory
             now = self._read(commit.sha, paths)
             parents = [self._read(parent, paths) for parent in commit.parents]
             merge = len(commit.parents) > 1
@@ -337,6 +408,27 @@ class GitConnector(Connector):
                     elif new is None and any(old is not None for old in olds):
                         out.append(self.builder.record_absent(nid, observation="poll", store_ts=commit.time))
                         last[nid] = None
+        return out
+
+    def _rewritten(self, base: str, target: str) -> list[Observation]:
+        """The cursor is not an ancestor of the new head (a force push, or another default branch): the
+        sections are diffed tree to tree, so a section only the dropped history had is sent absent.
+        The changes are attributed to the new head. The `history_rewritten` gap is F (#37b)."""
+        commit = self._commit(target, ())
+        paths = self._diff_paths(base, target)
+        old, new = self._read(base, paths), self._read(target, paths)
+        out: list[Observation] = []
+        for path in paths:
+            current = new[path]
+            if current is None:
+                continue
+            before = self._hashes(old.get(path))
+            for nid, section in current.items():
+                if before.get(nid) != self.hasher.content(section.text):
+                    out.append(self._version(section, commit, target, "poll"))
+            for nid in before:
+                if nid not in current:
+                    out.append(self.builder.record_absent(nid, observation="poll", store_ts=commit.time))
         return out
 
     def _hashes(self, sections: Sections | None) -> dict[str, str]:
@@ -371,12 +463,21 @@ class GitConnector(Connector):
             if head is None or head == base:
                 return ChangeBatch([], head or base)
             target = head
-        commits = self._commits(target, base)
-        start = next((i + 1 for i, c in enumerate(commits) if c.sha == last), 0)
-        page = commits[start : start + MAX_COMMITS]
+            if base:
+                try:
+                    self._git("cat-file", "-e", f"{base}^{{commit}}")
+                except GitTimeout:
+                    raise
+                except GitError:
+                    raise CursorLost("the cursor commit is not in the mirror") from None
+                if not self._is_ancestor(base, target):
+                    return ChangeBatch(self._rewritten(base, target), target)
+        graph = self._graph(target, base)
+        start = next((i + 1 for i, (sha, _) in enumerate(graph) if sha == last), 0)
+        page = graph[start : start + MAX_COMMITS]
         observations = self._walk(page)
-        if start + MAX_COMMITS < len(commits):
-            return ChangeBatch(observations, f"{base}..{target}@{page[-1].sha}", [], True)
+        if start + MAX_COMMITS < len(graph):
+            return ChangeBatch(observations, f"{base}..{target}@{page[-1][0]}", [], True)
         return ChangeBatch(observations, target, [], last is not None)  # a finished page: fetch at once
 
     def get(self, native_id: str) -> Record | None:
@@ -413,4 +514,25 @@ def _lines(items: Sequence[str]) -> bytes:
 
 
 def _names(out: bytes) -> list[str]:
-    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+    """Paths from -z output; a path that is not UTF-8 is left out (the hook never reports one)."""
+    names = []
+    for raw in out.split(b"\0"):
+        try:
+            names.append(raw.decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+    return [n for n in names if n]
+
+
+def _sha(value: str) -> str:
+    """An object name from git output, checked: anything else (never expected) stops the call."""
+    if not SHA.fullmatch(value):
+        raise GitError("unexpected git output")
+    return value
+
+
+def _signal_group(proc: subprocess.Popen[bytes], sig: int) -> None:
+    try:
+        os.killpg(proc.pid, sig)
+    except ProcessLookupError:
+        pass

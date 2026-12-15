@@ -11,6 +11,7 @@ import base64
 import contextlib
 import itertools
 import os
+import shutil
 import socket
 import subprocess
 import time
@@ -475,8 +476,8 @@ def test_bad_cursor_and_unknown_commit(tmp_path):
     for bad in ("HEAD~1", "..", f"..{'a' * 40}", f"{'a' * 40}..{'b' * 40}@HEAD"):
         with pytest.raises(ValueError, match="not a git cursor"):
             c.changes(bad)
-    with pytest.raises(gitc.GitError, match="^git failed$"):
-        c.changes("1" * 40)
+    with pytest.raises(gitc.CursorLost, match="^the cursor commit is not in the mirror$"):
+        c.changes("1" * 40)  # e.g. state restored from elsewhere: the host re-snapshots
 
 
 def test_git_errors_never_carry_the_url(tmp_path):
@@ -497,14 +498,17 @@ def test_deploy_key_and_clean_environment(tmp_path, monkeypatch):
         HASHER,
     )
     env = c._env()  # type: ignore[attr-defined]
-    assert "GIT_DIR" not in env and env["GIT_CONFIG_GLOBAL"] == os.devnull and env["HOME"] == str(mirror)
+    assert env["GIT_DIR"] == str(mirror)  # the host's GIT_DIR is replaced, never inherited
+    assert env["GIT_CONFIG_GLOBAL"] == os.devnull and env["HOME"] == str(mirror)
+    assert env["GIT_ALLOW_PROTOCOL"] == "file:git:ssh:http:https"
+    timeouts = "-o ConnectTimeout=10 -o ServerAliveInterval=5 -o ServerAliveCountMax=2"
     assert env["GIT_SSH_COMMAND"] == (
         "ssh -i '/keys/deploy key' -o IdentitiesOnly=yes -o BatchMode=yes "
-        "-o UserKnownHostsFile=/keys/known_hosts -o StrictHostKeyChecking=yes"
+        f"-o UserKnownHostsFile=/keys/known_hosts -o StrictHostKeyChecking=yes {timeouts}"
     )
     tofu = memvoy_connectors.load("git")({"url": "x", "mirror_dir": "/m"}, {"ssh_key_file": "/k"}, HASHER)
     assert tofu._env()["GIT_SSH_COMMAND"].endswith(  # type: ignore[attr-defined]
-        "-o UserKnownHostsFile=/m/known_hosts -o StrictHostKeyChecking=accept-new"
+        f"-o UserKnownHostsFile=/m/known_hosts -o StrictHostKeyChecking=accept-new {timeouts}"
     )
     assert "GIT_SSH_COMMAND" not in connector("/r", tmp_path / "m")._env()
 
@@ -529,3 +533,147 @@ def test_store_ref_override(tmp_path):
     assert connector("/r", tmp_path / "m", store_ref=f"files={ref}").builder.store["ref"] == ref
     with pytest.raises(ValueError, match="store_ref"):
         connector("/r", tmp_path / "m", store_ref="not a ref")
+
+
+# --- review #64: hostile repository content ----------------------------------------------------
+
+
+def commit_message_file(tmp_path: Path, message: bytes) -> str:
+    path = tmp_path / "msg"
+    path.write_bytes(message)
+    return str(path)
+
+
+@pytest.mark.parametrize("where", ["trailer", "email"])
+def test_commit_content_never_becomes_structure_or_an_argument(tmp_path, where):
+    """Record and field separators and option-like text in a message or email stay values."""
+    victim = tmp_path / "PWNED"
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"README.md": "x"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    evil = f"x\x1e{'a' * 40}\x1f--output={victim}\x1f2026-01-01T00:00:00Z\x1fe@x\x1fz"
+    (repo / "CLAUDE.md").write_text("# Note\nbody\n")
+    git(repo, "add", "-A")
+    if where == "trailer":
+        msg = commit_message_file(tmp_path, f"m\n\n{gitc.TRAILER}: {evil}\n".encode())
+        git(repo, "commit", "-q", "-F", msg)
+    else:
+        git(repo, "commit", "-q", "-m", "m", GIT_AUTHOR_EMAIL=evil.replace("\x1e", "\x1f"))
+    sha = git(repo, "rev-parse", "HEAD").strip()
+    (seen,) = checked(drain(c, cursor)[0])
+    assert not victim.exists()
+    assert seen.native_value == "CLAUDE.md#note" and seen.event["native_version_ref"] == sha
+    assert "run" not in seen.event
+
+
+def test_a_non_utf8_path_is_skipped_not_fatal(tmp_path):
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"README.md": "x"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    bad = os.path.join(os.fsencode(repo), b"\xff")
+    os.mkdir(bad)
+    with open(os.path.join(bad, b"CLAUDE.md"), "wb") as f:
+        f.write(b"# Bad\nskipped\n")
+    commit(repo, {"AGENTS.md": "# Good\nkept\n"})
+    assert [o.native_value for o in checked(drain(c, cursor)[0])] == ["AGENTS.md#good"]
+    assert [o.native_value for o in checked(list(c.snapshot_all()))] == ["AGENTS.md#good"]
+    assert c.discover() == [memvoy_connectors.ScopeInfo({"path": "AGENTS.md"})]  # no scope for it either
+
+
+def test_a_section_whose_id_is_too_long_is_skipped_not_fatal(tmp_path):
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"README.md": "x"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    commit(repo, {"CLAUDE.md": f"# {'h' * 2000}\nlong\n\n# Short\nkept\n"})
+    assert [o.native_value for o in checked(drain(c, cursor)[0])] == ["CLAUDE.md#short"]
+    assert [o.native_value for o in checked(list(c.snapshot_all()))] == ["CLAUDE.md#short"]
+
+
+def test_a_force_push_sends_sections_of_the_dropped_history_absent(tmp_path):
+    origin = tmp_path / "origin"
+    git(tmp_path, "init", "-q", "--bare", "-b", "main", str(origin))
+    work = new_repo(tmp_path / "work", str(origin))
+    base = commit(work, {"CLAUDE.md": "# Keep\nkept\n"})
+    git(work, "push", "-q", "origin", "main")
+    c = connector(str(origin), tmp_path / "mirror")
+    commit(work, {"CLAUDE.md": "# Keep\nkept\n\n# Secret\nleaked\n"})
+    git(work, "push", "-q", "origin", "main")
+    cursor = c.start_cursor()  # the connector has seen #secret
+    git(work, "reset", "-q", "--soft", base)
+    new = commit(work, {"CLAUDE.md": "# Keep\nkept, rewritten\n"}, "rewrite")
+    git(work, "push", "-q", "--force", "origin", "main")
+    git(origin, "gc", "-q", "--prune=now")
+    seen, last = drain(c, cursor)
+    assert sorted((o.kind, o.native_value) for o in checked(seen)) == [
+        ("record.absent", "CLAUDE.md#secret"),
+        ("version.observed", "CLAUDE.md#keep"),
+    ]
+    assert last == new and all(o.event.get("native_version_ref", new) == new for o in seen)
+    assert git(tmp_path / "mirror", "config", "gc.auto").strip() == "0"
+
+
+@pytest.mark.xfail(reason="the history_rewritten gap is F (#37b), waiting on Q4", strict=True)
+def test_a_force_push_reports_a_history_rewritten_gap(tmp_path):
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"CLAUDE.md": "# A\na\n"})
+    old = commit(repo, {"CLAUDE.md": "# A\nb\n"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    git(repo, "reset", "-q", "--hard", "HEAD~1")
+    commit(repo, {"CLAUDE.md": "# A\nc\n"})
+    batch = c.changes(cursor)
+    assert old and [g.event["reason"] for g in batch.gaps] == ["history_rewritten"]
+
+
+def test_a_failed_fetch_of_a_known_repository_does_not_ask_again(tmp_path, monkeypatch):
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"CLAUDE.md": "# A\na\n"})
+    c = connector(str(repo), tmp_path / "mirror")
+    c.start_cursor()
+    shutil.rmtree(repo)
+    calls: list[str] = []
+    real = c._git
+
+    def spy(*args: str, **kw: object) -> bytes:
+        calls.append(args[0])
+        return real(*args, **kw)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(c, "_git", spy)
+    with pytest.raises(gitc.GitError):
+        c.start_cursor()
+    assert "fetch" in calls and "ls-remote" not in calls
+
+
+def running_with(needle: str) -> list[int]:
+    """Pids of live processes whose command line contains `needle`."""
+    pids = []
+    for entry in os.listdir("/proc"):
+        try:
+            with open(f"/proc/{entry}/cmdline", "rb") as f:
+                if needle.encode() in f.read():
+                    pids.append(int(entry))
+        except (OSError, ValueError):
+            continue
+    return pids
+
+
+def test_a_timed_out_fetch_stops_ssh_too(tmp_path):
+    """The whole process group goes: git and the ssh it started."""
+    with socket.socket() as server:  # accepts the TCP connection, never sends an SSH banner
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        url = f"ssh://git@127.0.0.1:{server.getsockname()[1]}/r.git"
+        key = tmp_path / "key"
+        key.write_text("not a key")
+        c = memvoy_connectors.load("git")(
+            {"url": url, "mirror_dir": str(tmp_path / "mirror"), "fetch_timeout_s": 1},
+            {"ssh_key_file": str(key), "known_hosts_file": str(tmp_path / "kh")},
+            HASHER,
+        )
+        with pytest.raises(gitc.GitTimeout):
+            c.start_cursor()
+        time.sleep(0.3)
+        assert running_with(str(key)) == []  # no ssh left behind (it would hang until the server goes)
