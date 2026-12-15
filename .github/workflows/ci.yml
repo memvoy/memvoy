@@ -30,6 +30,23 @@ jobs:
       - run: mypy
       - run: python -m pytest -q
 
+  bench:
+    # P1 (design 9.9). Report only until the reference runner (B13) exists: shared runners are noisy.
+    name: bench_sdk_overhead (P1, report only)
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    defaults:
+      run:
+        working-directory: python
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: python -m pip install --upgrade pip
+      - run: python -m pip install -e ".[dev]"
+      - run: python bench/bench_sdk_overhead.py | tee -a "$GITHUB_STEP_SUMMARY"
+
   go:
     name: go (vet, gofmt, tests)
     runs-on: ubuntu-latest
