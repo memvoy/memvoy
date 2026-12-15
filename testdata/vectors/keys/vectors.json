@@ -1,0 +1,97 @@
+{
+ "description": "Design 9.1/9.4: mvk1 key string, HKDF-SHA256 purpose keys, keyed hashes k<kid>:base64url(HMAC-SHA256). Test key only.",
+ "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+ "parsed": {
+  "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+  "kid": 1,
+  "root_hex": "beeaca82ea9b94c4fd08f299f4d04727b9f2061b80da9cdb20e6822dff26541b"
+ },
+ "hkdf": {
+  "salt": "memvoy/hkdf/v1",
+  "info_format": "memvoy/v1/<purpose>/<tenant>",
+  "length": 32
+ },
+ "purpose_keys": [
+  {
+   "purpose": "content",
+   "key_hex": "c2587c44262f6792c3ff3a1f1df1a48cdca5e107447a528870b5b9a2dc42ac8b"
+  },
+  {
+   "purpose": "sentence",
+   "key_hex": "154b77cdc869537f296ec0b648afdfa8a0d83bc3d18d77f72558ab53b5b3bbbd"
+  },
+  {
+   "purpose": "query",
+   "key_hex": "f6e37d1f30397df2f6b596cefcaaf01df91790ce886a13a54916fd260fe51c4e"
+  },
+  {
+   "purpose": "filters",
+   "key_hex": "78b799c55a8968a218de328aa3cfce8661d7a96ffce12054ca7e6dc75edb3a90"
+  },
+  {
+   "purpose": "native",
+   "key_hex": "bf8871e16e62f322e4613fb4dec249f8c8eb82f0bb4e28c794e6c91b518f7944"
+  },
+  {
+   "purpose": "args",
+   "key_hex": "0229b9f26037547f6193abaa6abb7aa3fe6f5659fdfebd0866ca4dc7618e0e7a"
+  },
+  {
+   "purpose": "host",
+   "key_hex": "464134bf5b5dc3c096693faaa0a7269cfe5325e5ab140f4f5c196ff5f728a5fb"
+  },
+  {
+   "purpose": "subject",
+   "key_hex": "7d5e2b1209769c7db994132a06937b5b3c97df29d06e9ff763a01c69423439ea"
+  },
+  {
+   "purpose": "attr",
+   "key_hex": "98294732504b40d930913697c775c150c9c14602a81cbbe4a674699fb30950d1"
+  }
+ ],
+ "keyed_hashes": [
+  {
+   "purpose": "content",
+   "input": "CANARY memory text é中",
+   "hash": "k1:JiZbjD0G_bnxlViOCU4Y-McYAsTMyuLvhJbujtDhoiY"
+  },
+  {
+   "purpose": "query",
+   "input": "CANARY query",
+   "hash": "k1:ozLilAcxYIrdUfNFF6CRwT38VUNCJPnqdnyHJ6MFOMI"
+  },
+  {
+   "purpose": "native",
+   "input": "jane@example.com",
+   "hash": "k1:dbrf72OEOBaOSWiGPc2Syct_xTiCSCpaB6ix4b8axtk"
+  },
+  {
+   "purpose": "host",
+   "input": "build-01",
+   "hash": "k1:8-DpmH9y-SXcI2eafHrq71_PIelOswPiFxT5QI0A-No"
+  },
+  {
+   "purpose": "content",
+   "input": "",
+   "hash": "k1:eA3Ov6kunCGMel5yKr_x_UzkZN_PwKdiHAe_BeE_VV4"
+  },
+  {
+   "purpose": "filters",
+   "input_json": {
+    "b": [
+     1,
+     2
+    ],
+    "a": "CANARY filter"
+   },
+   "jcs": "{\"a\":\"CANARY filter\",\"b\":[1,2]}",
+   "hash": "k1:krezaMdRni2A5GXajgj2jitThrZKwLUqiinLCdLhIK4"
+  }
+ ],
+ "invalid_hmac_keys": [
+  "mvk2.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.0.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJw==",
+  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1"
+ ]
+}

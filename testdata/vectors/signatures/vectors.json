@@ -1,0 +1,71 @@
+{
+ "description": "Command: Ed25519 over 'memvoy-command-v1\\n'||JCS(command), base64url no padding (14.2). View grant token: base64url(JCS(body)) '.' base64url(Ed25519 over 'memvoy-view-grant-v1\\n'||JCS(body)) (12.2). Test keys only.",
+ "command": {
+  "seed_hex": "8fa3758d5839bc3d58d8db95739ace1aadb2e957e67692b9fef0b5f7a8d7d179",
+  "public_hex": "b1e674beb595dd5573793532d402dbea15e69ec7cae9155261d6a6e95fa8aa88",
+  "key_name": "memvoy-command-202612",
+  "command": {
+   "v": 1,
+   "id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+   "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+   "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+   "kind": "restore",
+   "plan_hash": "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
+   "steps": [
+    {
+     "step": 1,
+     "op": "restore",
+     "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+     "connector_id": "mem0-pg",
+     "native_id": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
+     "to_version_ref": "hist:4411",
+     "expect": {
+      "current_content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+      "after_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q"
+     }
+    }
+   ],
+   "requested_by": "01JF2Y7A1B2C3D4E5F6G7H8J9K",
+   "approvals": [
+    {
+     "by": "01JF2Y9A1B2C3D4E5F6G7H8J9K",
+     "at": "2026-12-15T10:01:00Z",
+     "reason": "bad import"
+    }
+   ],
+   "issued_at": "2026-12-15T10:01:02Z",
+   "not_after": "2026-12-15T11:01:02Z",
+   "nonce": "AQEBAQEBAQEBAQEBAQEBAQ"
+  },
+  "jcs": "{\"approvals\":[{\"at\":\"2026-12-15T10:01:00Z\",\"by\":\"01JF2Y9A1B2C3D4E5F6G7H8J9K\",\"reason\":\"bad import\"}],\"aud\":\"dp-01JF2Q0J1B2C3D4E5F6G7H8J9K\",\"id\":\"01JF4B7Q2W8C1N3P5R7T9V0X2Z\",\"issued_at\":\"2026-12-15T10:01:02Z\",\"kind\":\"restore\",\"nonce\":\"AQEBAQEBAQEBAQEBAQEBAQ\",\"not_after\":\"2026-12-15T11:01:02Z\",\"plan_hash\":\"64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525\",\"requested_by\":\"01JF2Y7A1B2C3D4E5F6G7H8J9K\",\"steps\":[{\"connector_id\":\"mem0-pg\",\"expect\":{\"after_content_hash\":\"k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q\",\"current_content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\"},\"native_id\":\"7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90\",\"op\":\"restore\",\"step\":1,\"store_id\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\",\"to_version_ref\":\"hist:4411\"}],\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
+  "signature": "fIY0UvCoIZs2Q_0hh7c6ke7EXOHSIPjLbeBKqOWQdTZtLQYdmoBSv7hYzZUv3SzIaR5edw76TlO-ZzmumsMcAA"
+ },
+ "view_grant": {
+  "seed_hex": "f64c51fae9cd0b4b2dbbd9fe61cafb5f11ef6592880b14c932eec8bfba42c4f0",
+  "public_hex": "20f7a52a8740e50408699ecd7046b4f8c41c906972fc9e191455afc0865b2d6c",
+  "body": {
+   "v": 1,
+   "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+   "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+   "sub": "01JF2Y7A1B2C3D4E5F6G7H8J9K",
+   "role": "admin",
+   "purpose": "memory_content",
+   "target": {
+    "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+    "native_id": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
+    "version_id": "01JF3QA1B2C3D4E5F6G7H8J9KM",
+    "native_version_ref": null,
+    "connector_id": "mem0-pg"
+   },
+   "expect": {
+    "version_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+    "read_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"
+   },
+   "iat": "2026-12-15T10:02:00Z",
+   "exp": "2026-12-15T10:03:00Z",
+   "nonce": "AgICAgICAgICAgICAgICAg",
+   "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+  },
+  "token": "eyJhdWQiOiJkcC0wMUpGMlEwSjFCMkMzRDRFNUY2RzdIOEo5SyIsImV4cCI6IjIwMjYtMTItMTVUMTA6MDM6MDBaIiwiZXhwZWN0Ijp7InJlYWRfaGFzaCI6ImsxOnlnM3l5VnFoUk1IUV95X3p5UGxuX2NIZW52REVFZ3MzSmtGbkFiVVoxaGsiLCJ2ZXJzaW9uX2hhc2giOiJrMTp5ZzN5eVZxaFJNSFFfeV96eVBsbl9jSGVudkRFRWdzM0prRm5BYlVaMWhrIn0sImlhdCI6IjIwMjYtMTItMTVUMTA6MDI6MDBaIiwibm9uY2UiOiJBZ0lDQWdJQ0FnSUNBZ0lDQWdJQ0FnIiwicHVycG9zZSI6Im1lbW9yeV9jb250ZW50IiwicmVxdWVzdF9pZCI6IjAxSkYzWloxQjJDM0Q0RTVGNkc3SDhKOUtNIiwicm9sZSI6ImFkbWluIiwic3ViIjoiMDFKRjJZN0ExQjJDM0Q0RTVGNkc3SDhKOUsiLCJ0YXJnZXQiOnsiY29ubmVjdG9yX2lkIjoibWVtMC1wZyIsIm5hdGl2ZV9pZCI6IjdiMWMwZTRlLTNjNTUtNGI4ZS05ZDNjLTJmOGE2ZDRjMWU5MCIsIm5hdGl2ZV92ZXJzaW9uX3JlZiI6bnVsbCwic3RvcmVfaWQiOiIwMUpGM1EwQTFCMkMzRDRFNUY2RzdIOEo5SyIsInZlcnNpb25faWQiOiIwMUpGM1FBMUIyQzNENEU1RjZHN0g4SjlLTSJ9LCJ0ZW5hbnQiOiI2ZjFjMmE5ZS0xZDdiLTRjNTUtOWEzOS0wZDljMWUyZjNhNGIiLCJ2IjoxfQ.wVp72zktf--TD9VJRuImLdITrULnorR7LKHbOz4KSjLwqm8hiO1wulVN6rKITA8jscefVGepTOUBWPnvZZXUAA"
+ }
+}

@@ -1,0 +1,41 @@
+{
+ "description": "C2SP tlog-checkpoint body signed as a C2SP signed note with Ed25519 (design 7.5). Test key only.",
+ "key": {
+  "name": "memvoy-ledger-202612",
+  "seed_hex": "59f3fee84e7d4516e51c0427ba8678610a7f9ceadb5655d1709e0bb790beb187",
+  "public_hex": "1eaf397aa63940fc0faedc7f009aa2c5b68ecb91c9c1bdd29966df49db927e83",
+  "key_id_hex": "ef2c964d",
+  "verifier_key": "memvoy-ledger-202612+ef2c964d+AR6vOXqmOUD8D67cfwCaosW2jsuRycG90plm30nbkn6D"
+ },
+ "checkpoints": [
+  {
+   "tree_size": 1,
+   "body": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n1\nJaYCnRFMMHJBii9NC7KCAYvCyUxGgP8PQ02VZi1vTwk=\nchain 25a6029d114c3072418a2f4d0bb282018bc2c94c4680ff0f434d95662d6f4f09\ntime 2026-12-12T15:02:15Z\n",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n1\nJaYCnRFMMHJBii9NC7KCAYvCyUxGgP8PQ02VZi1vTwk=\nchain 25a6029d114c3072418a2f4d0bb282018bc2c94c4680ff0f434d95662d6f4f09\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 7yyWTXIXfwNFczCqTVyJiVw83tjkyHl7n091tMPGnxpOSHWQcvursU6LfaqqMgQWiPJznS6rubjWWTRIjaoOE+YeEAw=\n"
+  },
+  {
+   "tree_size": 5,
+   "body": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n5\nourquwfcA3zmssI8TsSqSuNquvXyUtl0opgsdHJdFk8=\nchain 597bf06548dbe400d12a005f7f5e5e75fcd42e04d752daeceaa88b2a0dcd5cf6\ntime 2026-12-12T15:02:15Z\n",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n5\nourquwfcA3zmssI8TsSqSuNquvXyUtl0opgsdHJdFk8=\nchain 597bf06548dbe400d12a005f7f5e5e75fcd42e04d752daeceaa88b2a0dcd5cf6\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 7yyWTQJHTTWufAV1B09AwUGHko8UpjN3knUcPXjed0qnPHTNosQhRW4a1cWns5ZL/svpCRYDEhu15qpB7zvzrpRnmwQ=\n"
+  },
+  {
+   "tree_size": 33,
+   "body": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n33\nn/oNReDI6BLIhbwn0iGIK0f0FPWHFP/yAqbvrjvUnmo=\nchain 61f33756c306896ac875266bba83ba8905446c7c41cd473c93f4bd6807c2af5f\ntime 2026-12-12T15:02:15Z\n",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n33\nn/oNReDI6BLIhbwn0iGIK0f0FPWHFP/yAqbvrjvUnmo=\nchain 61f33756c306896ac875266bba83ba8905446c7c41cd473c93f4bd6807c2af5f\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 7yyWTSvLTIs2J7WUhvIT12d4xyi3coo6gwu1LaDW8VOUcM/6NM09fTX4N6/C1uRiwwi0MIhReyy7BdW9qE9WD2HtOwI=\n"
+  }
+ ],
+ "invalid_notes": [
+  {
+   "why": "tree size changed",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n34\nn/oNReDI6BLIhbwn0iGIK0f0FPWHFP/yAqbvrjvUnmo=\nchain 61f33756c306896ac875266bba83ba8905446c7c41cd473c93f4bd6807c2af5f\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 7yyWTSvLTIs2J7WUhvIT12d4xyi3coo6gwu1LaDW8VOUcM/6NM09fTX4N6/C1uRiwwi0MIhReyy7BdW9qE9WD2HtOwI=\n"
+  },
+  {
+   "why": "chain extension changed",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n33\nn/oNReDI6BLIhbwn0iGIK0f0FPWHFP/yAqbvrjvUnmo=\nchain 91e9a90df0064dc63fc399a3144146f1e35c92130a8acd9c12ee4324a417ba21\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 7yyWTSvLTIs2J7WUhvIT12d4xyi3coo6gwu1LaDW8VOUcM/6NM09fTX4N6/C1uRiwwi0MIhReyy7BdW9qE9WD2HtOwI=\n"
+  },
+  {
+   "why": "signed by another key with the same name",
+   "note": "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\n33\nn/oNReDI6BLIhbwn0iGIK0f0FPWHFP/yAqbvrjvUnmo=\nchain 61f33756c306896ac875266bba83ba8905446c7c41cd473c93f4bd6807c2af5f\ntime 2026-12-12T15:02:15Z\n\n— memvoy-ledger-202612 Hq+xfTGYqgeeZw3yvYhUFbxYVzJ5UUqaamybxVZmLfdOWR/B2CRs8uAg2aizJtdasyT3TbgmwIIAkUzf/DbDLksx5A4=\n"
+  }
+ ]
+}

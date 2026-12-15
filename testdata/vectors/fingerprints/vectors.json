@@ -1,0 +1,129 @@
+{
+ "description": "Design 9.4 / PC-15: split, normalize, keep >= 12 chars, dedupe, first 256; fp = HMAC(K_sentence)[0:16]. Python and future SDKs only (the Go control plane never holds the hash key, PC-21).",
+ "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+ "cases": [
+  {
+   "name": "simple",
+   "text": "CANARY first sentence here. CANARY second sentence here!",
+   "sentences": [
+    "canary first sentence here",
+    "canary second sentence here"
+   ],
+   "fps": [
+    "k1:DOMoDS46KPU06lu6XMxMEA",
+    "k1:6zWT9pep-hKXhVfRUahXcw"
+   ]
+  },
+  {
+   "name": "short-dropped",
+   "text": "Too short. CANARY this sentence is long enough.",
+   "sentences": [
+    "canary this sentence is long enough"
+   ],
+   "fps": [
+    "k1:p6PXTg7aP_Q-39FrTnv9rA"
+   ]
+  },
+  {
+   "name": "bullets",
+   "text": "- CANARY bullet one is long\n* CANARY bullet two is long\n1. CANARY numbered item long\n2) CANARY numbered two long",
+   "sentences": [
+    "canary bullet one is long",
+    "canary bullet two is long",
+    "canary numbered item long",
+    "canary numbered two long"
+   ],
+   "fps": [
+    "k1:FmcOopFmcKqI8DU80VHKwA",
+    "k1:6nOsMwThNlRBVAYrilPrkQ",
+    "k1:x6DJPMLzgEBsaGdTbnV0lg",
+    "k1:XnBNnPQ84NCENux8KKOv4A"
+   ]
+  },
+  {
+   "name": "normalize",
+   "text": "  “CANARY  Mixed\tCASE   Sentence”!!  ",
+   "sentences": [
+    "canary mixed case sentence"
+   ],
+   "fps": [
+    "k1:6ViFYwR-mT1bkRkUtWwSZQ"
+   ]
+  },
+  {
+   "name": "nfkc-casefold",
+   "text": "CANARY ＦＵＬＬＷＩＤＴＨ and Straße text",
+   "sentences": [
+    "canary fullwidth and strasse text"
+   ],
+   "fps": [
+    "k1:TtHtmSF3tI8oQXQdrOxgog"
+   ]
+  },
+  {
+   "name": "cjk-and-breaks",
+   "text": "CANARY 文章のひとつめです。 CANARY second line follows\r\nCANARY third line CANARY fourth after LS\rCANARY fifth after CR",
+   "sentences": [
+    "canary 文章のひとつめです",
+    "canary second line follows",
+    "canary third line",
+    "canary fourth after ls",
+    "canary fifth after cr"
+   ],
+   "fps": [
+    "k1:pQhIw4mRsFD859pEMD1zCQ",
+    "k1:6ljXkmCLLJqiYF3Nqhs0hA",
+    "k1:K2Ksvfa8eNsnkxJl4QKH_g",
+    "k1:7KR9jP9axH5whytHtR8dmQ",
+    "k1:NkPfiev6AqYuchxZV11fzw"
+   ]
+  },
+  {
+   "name": "duplicates",
+   "text": "CANARY repeated sentence. canary   REPEATED sentence! CANARY another sentence.",
+   "sentences": [
+    "canary repeated sentence",
+    "canary another sentence"
+   ],
+   "fps": [
+    "k1:oznad56urs5uaupFaM9HiQ",
+    "k1:NDiYiVMCC5A2LUAf6AB5nw"
+   ]
+  },
+  {
+   "name": "brackets",
+   "text": "(CANARY [bracketed] sentence)... <CANARY angle sentence>",
+   "sentences": [
+    "canary [bracketed] sentence",
+    "canary angle sentence"
+   ],
+   "fps": [
+    "k1:MH1ZgwyY4Zz9xSb2QAvuyg",
+    "k1:K8_EeWYF8HXXVieRqNmoqw"
+   ]
+  },
+  {
+   "name": "no-sentence-break-without-space",
+   "text": "CANARY v1.2.3 is the version.Next part is glued",
+   "sentences": [
+    "canary v1.2.3 is the version.next part is glued"
+   ],
+   "fps": [
+    "k1:r6AltEQ__m8hOC_8Ub1Z7Q"
+   ]
+  },
+  {
+   "name": "empty",
+   "text": "",
+   "sentences": [],
+   "fps": []
+  },
+  {
+   "name": "cap-256",
+   "text": "CANARY sentence number 0000. CANARY sentence number 0001. CANARY sentence number 0002. CANARY sentence number 0003. CANARY sentence number 0004. CANARY sentence number 0005. CANARY sentence number 0006. CANARY sentence number 0007. CANARY sentence number 0008. CANARY sentence number 0009. CANARY sentence number 0010. CANARY sentence number 0011. CANARY sentence number 0012. CANARY sentence number 0013. CANARY sentence number 0014. CANARY sentence number 0015. CANARY sentence number 0016. CANARY sentence number 0017. CANARY sentence number 0018. CANARY sentence number 0019. CANARY sentence number 0020. CANARY sentence number 0021. CANARY sentence number 0022. CANARY sentence number 0023. CANARY sentence number 0024. CANARY sentence number 0025. CANARY sentence number 0026. CANARY sentence number 0027. CANARY sentence number 0028. CANARY sentence number 0029. CANARY sentence number 0030. CANARY sentence number 0031. CANARY sentence number 0032. CANARY sentence number 0033. CANARY sentence number 0034. CANARY sentence number 0035. CANARY sentence number 0036. CANARY sentence number 0037. CANARY sentence number 0038. CANARY sentence number 0039. CANARY sentence number 0040. CANARY sentence number 0041. CANARY sentence number 0042. CANARY sentence number 0043. CANARY sentence number 0044. CANARY sentence number 0045. CANARY sentence number 0046. CANARY sentence number 0047. CANARY sentence number 0048. CANARY sentence number 0049. CANARY sentence number 0050. CANARY sentence number 0051. CANARY sentence number 0052. CANARY sentence number 0053. CANARY sentence number 0054. CANARY sentence number 0055. CANARY sentence number 0056. CANARY sentence number 0057. CANARY sentence number 0058. CANARY sentence number 0059. CANARY sentence number 0060. CANARY sentence number 0061. CANARY sentence number 0062. CANARY sentence number 0063. CANARY sentence number 0064. CANARY sentence number 0065. CANARY sentence number 0066. CANARY sentence number 0067. CANARY sentence number 0068. CANARY sentence number 0069. CANARY sentence number 0070. CANARY sentence number 0071. CANARY sentence number 0072. CANARY sentence number 0073. CANARY sentence number 0074. CANARY sentence number 0075. CANARY sentence number 0076. CANARY sentence number 0077. CANARY sentence number 0078. CANARY sentence number 0079. CANARY sentence number 0080. CANARY sentence number 0081. CANARY sentence number 0082. CANARY sentence number 0083. CANARY sentence number 0084. CANARY sentence number 0085. CANARY sentence number 0086. CANARY sentence number 0087. CANARY sentence number 0088. CANARY sentence number 0089. CANARY sentence number 0090. CANARY sentence number 0091. CANARY sentence number 0092. CANARY sentence number 0093. CANARY sentence number 0094. CANARY sentence number 0095. CANARY sentence number 0096. CANARY sentence number 0097. CANARY sentence number 0098. CANARY sentence number 0099. CANARY sentence number 0100. CANARY sentence number 0101. CANARY sentence number 0102. CANARY sentence number 0103. CANARY sentence number 0104. CANARY sentence number 0105. CANARY sentence number 0106. CANARY sentence number 0107. CANARY sentence number 0108. CANARY sentence number 0109. CANARY sentence number 0110. CANARY sentence number 0111. CANARY sentence number 0112. CANARY sentence number 0113. CANARY sentence number 0114. CANARY sentence number 0115. CANARY sentence number 0116. CANARY sentence number 0117. CANARY sentence number 0118. CANARY sentence number 0119. CANARY sentence number 0120. CANARY sentence number 0121. CANARY sentence number 0122. CANARY sentence number 0123. CANARY sentence number 0124. CANARY sentence number 0125. CANARY sentence number 0126. CANARY sentence number 0127. CANARY sentence number 0128. CANARY sentence number 0129. CANARY sentence number 0130. CANARY sentence number 0131. CANARY sentence number 0132. CANARY sentence number 0133. CANARY sentence number 0134. CANARY sentence number 0135. CANARY sentence number 0136. CANARY sentence number 0137. CANARY sentence number 0138. CANARY sentence number 0139. CANARY sentence number 0140. CANARY sentence number 0141. CANARY sentence number 0142. CANARY sentence number 0143. CANARY sentence number 0144. CANARY sentence number 0145. CANARY sentence number 0146. CANARY sentence number 0147. CANARY sentence number 0148. CANARY sentence number 0149. CANARY sentence number 0150. CANARY sentence number 0151. CANARY sentence number 0152. CANARY sentence number 0153. CANARY sentence number 0154. CANARY sentence number 0155. CANARY sentence number 0156. CANARY sentence number 0157. CANARY sentence number 0158. CANARY sentence number 0159. CANARY sentence number 0160. CANARY sentence number 0161. CANARY sentence number 0162. CANARY sentence number 0163. CANARY sentence number 0164. CANARY sentence number 0165. CANARY sentence number 0166. CANARY sentence number 0167. CANARY sentence number 0168. CANARY sentence number 0169. CANARY sentence number 0170. CANARY sentence number 0171. CANARY sentence number 0172. CANARY sentence number 0173. CANARY sentence number 0174. CANARY sentence number 0175. CANARY sentence number 0176. CANARY sentence number 0177. CANARY sentence number 0178. CANARY sentence number 0179. CANARY sentence number 0180. CANARY sentence number 0181. CANARY sentence number 0182. CANARY sentence number 0183. CANARY sentence number 0184. CANARY sentence number 0185. CANARY sentence number 0186. CANARY sentence number 0187. CANARY sentence number 0188. CANARY sentence number 0189. CANARY sentence number 0190. CANARY sentence number 0191. CANARY sentence number 0192. CANARY sentence number 0193. CANARY sentence number 0194. CANARY sentence number 0195. CANARY sentence number 0196. CANARY sentence number 0197. CANARY sentence number 0198. CANARY sentence number 0199. CANARY sentence number 0200. CANARY sentence number 0201. CANARY sentence number 0202. CANARY sentence number 0203. CANARY sentence number 0204. CANARY sentence number 0205. CANARY sentence number 0206. CANARY sentence number 0207. CANARY sentence number 0208. CANARY sentence number 0209. CANARY sentence number 0210. CANARY sentence number 0211. CANARY sentence number 0212. CANARY sentence number 0213. CANARY sentence number 0214. CANARY sentence number 0215. CANARY sentence number 0216. CANARY sentence number 0217. CANARY sentence number 0218. CANARY sentence number 0219. CANARY sentence number 0220. CANARY sentence number 0221. CANARY sentence number 0222. CANARY sentence number 0223. CANARY sentence number 0224. CANARY sentence number 0225. CANARY sentence number 0226. CANARY sentence number 0227. CANARY sentence number 0228. CANARY sentence number 0229. CANARY sentence number 0230. CANARY sentence number 0231. CANARY sentence number 0232. CANARY sentence number 0233. CANARY sentence number 0234. CANARY sentence number 0235. CANARY sentence number 0236. CANARY sentence number 0237. CANARY sentence number 0238. CANARY sentence number 0239. CANARY sentence number 0240. CANARY sentence number 0241. CANARY sentence number 0242. CANARY sentence number 0243. CANARY sentence number 0244. CANARY sentence number 0245. CANARY sentence number 0246. CANARY sentence number 0247. CANARY sentence number 0248. CANARY sentence number 0249. CANARY sentence number 0250. CANARY sentence number 0251. CANARY sentence number 0252. CANARY sentence number 0253. CANARY sentence number 0254. CANARY sentence number 0255. CANARY sentence number 0256. CANARY sentence number 0257. CANARY sentence number 0258. CANARY sentence number 0259. CANARY sentence number 0260. CANARY sentence number 0261. CANARY sentence number 0262. CANARY sentence number 0263. CANARY sentence number 0264. CANARY sentence number 0265. CANARY sentence number 0266. CANARY sentence number 0267. CANARY sentence number 0268. CANARY sentence number 0269. CANARY sentence number 0270. CANARY sentence number 0271. CANARY sentence number 0272. CANARY sentence number 0273. CANARY sentence number 0274. CANARY sentence number 0275. CANARY sentence number 0276. CANARY sentence number 0277. CANARY sentence number 0278. CANARY sentence number 0279. CANARY sentence number 0280. CANARY sentence number 0281. CANARY sentence number 0282. CANARY sentence number 0283. CANARY sentence number 0284. CANARY sentence number 0285. CANARY sentence number 0286. CANARY sentence number 0287. CANARY sentence number 0288. CANARY sentence number 0289. CANARY sentence number 0290. CANARY sentence number 0291. CANARY sentence number 0292. CANARY sentence number 0293. CANARY sentence number 0294. CANARY sentence number 0295. CANARY sentence number 0296. CANARY sentence number 0297. CANARY sentence number 0298. CANARY sentence number 0299.",
+   "sentences_count": 256,
+   "first": "k1:CiwatPQ-0WWBVoeST7YTNQ",
+   "last": "k1:VM218-SCJD_X5j3KJTYdOA"
+  }
+ ]
+}
