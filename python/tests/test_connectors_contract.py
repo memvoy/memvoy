@@ -264,6 +264,7 @@ def test_flush_is_false_when_the_collector_refused_a_batch(tmp_path):
         em = emitter(collector, tmp_path)
         em.capture(builder().gap("poll_window", count_exact=1))
         assert em.flush(5.0) is False  # the host must not commit its cursor
+        assert em.status()["dropped"] == 1 and em.status()["last_reject"] == "kind_not_allowed"
         em.capture(builder().gap("poll_window", count_exact=2))
         assert em.flush(5.0) is True  # the drop was reported once; later events are fine
         em.shutdown(1.0)

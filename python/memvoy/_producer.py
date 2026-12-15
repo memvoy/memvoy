@@ -82,6 +82,7 @@ REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
 FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
 _SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.json producer.sdk
+_REJECT_CODE = re.compile(r"[a-z][a-z0-9_]{0,63}")  # a constant code, never a message
 SPILL_GRACE_S = 2.0  # at exit, after the send budget: time left to write the rest to the spill file
 
 
@@ -350,6 +351,7 @@ class Producer:
         self.dropped_total = 0
         self.last_status: int | None = None
         self.last_error_class: str | None = None
+        self.last_reject: str | None = None  # collector error code of the last refused (400) batch
 
     # ---- caller thread ---------------------------------------------------------------------------
 
@@ -535,6 +537,7 @@ class Producer:
             "spill_bytes": spill.spilled_bytes if (spill := self._spill) is not None else 0,
             "last_status": self.last_status,
             "last_error_class": self.last_error_class,
+            "last_reject": self.last_reject,
         }
 
     # ---- sender thread ---------------------------------------------------------------------------
@@ -885,6 +888,8 @@ class Producer:
             logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
             self._retry_later(batch, None, delay=self._schema_retry_s)
         elif resp.status == 400:
+            code = error_code(resp.body)
+            self.last_reject = code if code is not None and _REJECT_CODE.fullmatch(code) else "unknown"
             self._discard(batch)
             self._attempt += 1  # dropped ranges then wait for the next batch or heartbeat (no hot loop)
             logger.warning("memvoy: collector rejected a batch of %d events", len(batch.events))
