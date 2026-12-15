@@ -1,0 +1,191 @@
+"""Connector contract (design 10.1, 10.2).
+
+A connector reads one store with read-only credentials and returns built observations; it never emits
+and keeps no state. The data-plane host runs every call with a timeout, emits the observations through
+its `Emitter`, and persists cursors and known ids only after the collector accepted them, so a hung call
+that is abandoned can never reach the ledger or the state file. Writers (`ConnectorWriter`, restore and
+erase) live in memvoy-executor and are not part of this package (Feature 2).
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import asdict, dataclass, field
+from typing import TYPE_CHECKING, ClassVar, Literal
+
+from memvoy._keys import Hasher
+
+if TYPE_CHECKING:
+    from .emitter import Builder
+
+History = Literal["full", "partial", "none"]
+ChangeDetection = Literal["stream", "poll_updated_at", "poll_diff", "git"]
+ObservationMode = Literal["poll", "snapshot", "stream", "reconcile"]
+Precision = Literal["exact", "coarse"]
+
+
+@dataclass(frozen=True)
+class Capabilities:
+    history: History
+    change_detection: ChangeDetection
+    read_events: bool  # the store itself logs reads (rare)
+    history_purge: bool  # erase() can purge history rows
+    native_versions: bool  # the store has version ids (git sha, graph uuid)
+    restore: bool  # restore() supported (F5)
+    erase: bool  # erase() supported (F16)
+    multi_get: bool  # get_many() batching for the Content API
+
+
+@dataclass(frozen=True)
+class ScopeInfo:
+    native: Mapping[str, str]  # e.g. {"user_id": "engineering"}; sent as {v, h} pairs
+    est_count: int | None = None
+
+
+@dataclass(frozen=True)
+class Record:
+    """One memory version as read from the store. Transient: never persisted, and `text` is left out
+    of repr (and so of str, logs and tracebacks that format the record)."""
+
+    native_id: str
+    text: str = field(repr=False)
+    native_version_ref: str | None = None
+    store_ts: str | None = None
+    store_author: str | None = None  # store-native author; personal ones are sent as a keyed hash
+    scope: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Observation:
+    """A built wire event (no `seq`; the host's producer assigns it) plus what the host needs to keep
+    the known-id set: `id_hash` and `native_value` of the native id, None for events without one."""
+
+    kind: str
+    event: dict[str, object] = field(repr=False)
+    id_hash: str | None = None
+    native_value: str | None = field(default=None, repr=False)
+
+
+@dataclass(frozen=True)
+class ChangeBatch:
+    observations: list[Observation]  # version.observed / record.absent / store.observed
+    next_cursor: str  # opaque (design 10.4)
+    gaps: list[Observation] = field(default_factory=list)  # built `gap` events: the connector's own losses
+    more: bool = False  # True: call again at once with next_cursor
+
+
+Throttle = Callable[[int], None]
+
+
+def no_throttle(rows: int) -> None:
+    """Default throttle: the host passes a token bucket that blocks until `rows` rows are allowed."""
+
+
+class Connector(ABC):
+    """Read side of one store. Subclasses set the class variables and implement the abstract methods.
+
+    Rules for implementations: no I/O in `__init__` (connect lazily, so the host's per-call timeout
+    covers it); every call is synchronous and starts no threads; call `self.throttle(n)` as rows are
+    read; text is hashed by `self.builder` and dropped; exceptions may carry store text in their
+    message, so the host reports them by class name only.
+    """
+
+    name: ClassVar[str]  # registry key, e.g. "mem0_pgvector"
+    kind: ClassVar[str]  # store kind on the wire and in the manifest (defs.json store_kind)
+    backend: ClassVar[str | None] = None
+    connector_version: ClassVar[str] = "0.1.0"
+    store_lib: ClassVar[str | None] = None
+    credentials_read: ClassVar[str | None] = None  # human-readable access description, never a secret
+    credentials_write: ClassVar[str | None] = None
+    limits: ClassVar[Mapping[str, int]] = {}
+
+    def __init__(
+        self,
+        config: Mapping[str, object],
+        ro_credentials: Mapping[str, str],
+        hasher: Hasher,
+        throttle: Throttle | None = None,
+    ) -> None:
+        self.config = config
+        self._credentials = ro_credentials
+        self.hasher = hasher
+        self.throttle: Throttle = throttle or no_throttle
+        self.builder: Builder = self.make_builder()
+
+    def __repr__(self) -> str:
+        return f"<{type(self).__name__} {self.name}>"
+
+    @abstractmethod
+    def make_builder(self) -> Builder:
+        """The observation builder for this store (store.ref is computed from config, without I/O)."""
+
+    @abstractmethod
+    def capabilities(self) -> Capabilities: ...
+
+    @abstractmethod
+    def discover(self) -> Iterable[ScopeInfo]: ...
+
+    @abstractmethod
+    def snapshot(self, scope: ScopeInfo) -> Iterator[Observation]:
+        """Every current memory of `scope` as version.observed(observation="snapshot")."""
+
+    @abstractmethod
+    def start_cursor(self) -> str:
+        """The store's current position. A first run takes it before the snapshot, so a write made
+        during the snapshot is caught by the first poll (duplicates are absorbed downstream)."""
+
+    @abstractmethod
+    def changes(self, cursor: str | None) -> ChangeBatch:
+        """Changes after `cursor` (None: from the start of what the store can tell)."""
+
+    @abstractmethod
+    def get(self, native_id: str) -> Record | None:
+        """Current version of one memory, for the Content API."""
+
+    def get_many(self, native_ids: list[str]) -> dict[str, Record]:
+        out: dict[str, Record] = {}
+        for native_id in native_ids:
+            record = self.get(native_id)
+            if record is not None:
+                out[native_id] = record
+        return out
+
+    def get_version(self, native_id: str, ref: str) -> Record | None:
+        """An older version (15a, F5); None when the store keeps no such version."""
+        return None
+
+    def list_ids(self, scope: ScopeInfo) -> Iterator[str]:
+        """Native ids of `scope`, for reconcile."""
+        raise NotImplementedError
+
+    def reconcile(self, known: Mapping[str, str]) -> Iterator[Observation]:
+        """record.absent for known ids (id hash -> native value) missing from the store, missed
+        version.observed, then reconcile.done (design 10.5)."""
+        raise NotImplementedError
+
+    def observe_store(self) -> Iterator[Observation]:
+        """store.observed for the store (with the manifest), then one per discovered scope."""
+        yield self.builder.store_observed(manifest=self.manifest())
+        for scope in self.discover():
+            yield self.builder.store_observed(scope)
+
+    def manifest(self) -> dict[str, object]:
+        """Capability manifest (design 10.2; schemas/v1/connector-manifest.json)."""
+        out: dict[str, object] = {"kind": self.kind, "connector_version": self.connector_version}
+        if self.store_lib is not None:
+            out["store_lib"] = self.store_lib
+        if self.backend is not None:
+            out["backend"] = self.backend
+        out["capabilities"] = asdict(self.capabilities())
+        if self.credentials_read is not None:
+            creds = {"read": self.credentials_read}
+            if self.credentials_write is not None:
+                creds["write"] = self.credentials_write
+            out["credentials"] = creds
+        if self.limits:
+            out["limits"] = dict(self.limits)
+        return out
+
+    def close(self) -> None:  # noqa: B027 - optional hook, empty by default
+        """Release connections; best effort, called by the host on stop and restart."""

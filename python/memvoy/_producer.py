@@ -271,7 +271,8 @@ class _Part:
 
 
 class Producer:
-    """One per process (a forked child gets its own, #26). Thread-safe `capture`; one sender thread."""
+    """One per process for the SDK (a forked child gets its own, #26), one per connector instance in the
+    data plane (`memvoy_connectors.Emitter`). Thread-safe `capture`; one sender thread."""
 
     def __init__(
         self,
@@ -283,9 +284,16 @@ class Producer:
         heartbeat_s: float = HEARTBEAT_S,
         backoff_base_s: float = BACKOFF_BASE_S,
         schema_retry_s: float = SCHEMA_RETRY_S,
+        kind: str = "sdk",
+        sdk: str = SDK_NAME,
     ) -> None:
+        """`kind` and `sdk` go in the batch `producer` header: a connector instance is its own producer
+        (design 10.1) with kind "connector" and no agent."""
         assert settings.enabled and settings.hasher is not None
+        assert kind in ("sdk", "connector")
         self.id = new_ulid()
+        self.kind = kind
+        self._sdk = sdk
         self._settings = settings
         self._capacity = settings.queue_events
         self._batch_events = settings.batch_events
@@ -794,15 +802,18 @@ class Producer:
         if self._producer_header is None:
             hasher = self._settings.hasher
             assert hasher is not None
-            self._producer_header = {
-                "id": self.id,
-                "kind": "sdk",
-                "agent": self._settings.agent or "unknown",
-                "sdk": SDK_NAME,
-                "host_hash": hasher.host(socket.gethostname()),
-                "started_at": self._started_at,
-                "max_buffer_events": self._capacity,
-            }
+            header: dict[str, object] = {"id": self.id, "kind": self.kind}
+            if self.kind == "sdk":
+                header["agent"] = self._settings.agent or "unknown"
+            header.update(
+                {
+                    "sdk": self._sdk,
+                    "host_hash": hasher.host(socket.gethostname()),
+                    "started_at": self._started_at,
+                    "max_buffer_events": self._capacity,
+                }
+            )
+            self._producer_header = header
         return self._producer_header
 
     def _body(self, batch: _Batch) -> bytes:
