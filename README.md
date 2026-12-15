@@ -13,6 +13,7 @@ Memvoy stores metadata only: ids, keyed hashes, versions, lineage, reads and act
 | `python/memvoy/` | Python SDK (`pip install memvoy`) |
 | `python/memvoy_connectors/` | Store connectors and their contract test kit |
 | `go/ledger/` | Ledger format: canonical JSON, hashing, chain, Merkle root, signed checkpoints, verify |
+| `go/cmd/memvoy-verify/` | Checks a ledger export for tampering: `memvoy-verify [--key K --origin O --checkpoint F]... export.jsonl` |
 
 ## Development
 
