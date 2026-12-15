@@ -82,7 +82,8 @@ REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
 FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
 _SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.json producer.sdk
-# The collector's 400 codes (memvoy-platform go/internal/collector); anything else is "unknown".
+# The collector's 400 codes on the discard path (memvoy-platform go/internal/collector and tokens.Classify;
+# unsupported_schema_version is retried, not discarded); anything else is "unknown".
 REJECT_CODES = frozenset(
     {
         "agent_not_allowed",
@@ -90,6 +91,7 @@ REJECT_CODES = frozenset(
         "invalid_json",
         "kind_not_allowed",
         "producer_kind_mismatch",
+        "producer_token_mismatch",
         "schema_invalid",
         "unsupported_encoding",
     }

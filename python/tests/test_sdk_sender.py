@@ -36,6 +36,9 @@ BATCH = Draft202012Validator(
 )
 
 
+DROPPED_PAST_HIGHEST: list[dict] = []  # checked after every test (conftest.py)
+
+
 class Collector:
     """Scripted /v1/ingest: each request takes the next scripted reply (default 202)."""
 
@@ -65,6 +68,9 @@ class Collector:
                     collector.peers.append(self.client_address)
                     batch = json.loads(zstandard.ZstdDecompressor().decompress(raw, max_output_size=1 << 24))
                     batch["_status"] = status
+                    head = batch.get("batch", {})
+                    if any(r[1] > head.get("highest_seq_assigned", -1) for r in head.get("dropped", [])):
+                        DROPPED_PAST_HIGHEST.append(head)  # the collector refuses such a header whole
                     collector.batches.append(batch)
                     collector.cond.notify_all()
                 self.send_response(status)
