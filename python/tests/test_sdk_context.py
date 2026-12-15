@@ -113,12 +113,13 @@ def test_run_chain_each_level(otel, langgraph):
         "ref": f"unattributed:{PRODUCER}:support:20261211T1440Z",
         "link_source": "unattributed",
     }
-    assert run_of(framework_ref="mem0-run-42") == {"ref": "mem0-run-42", "link_source": "framework"}
-    token = langgraph.set({"run_id": "lg-run-1", "configurable": {"thread_id": "t-9"}})
-    assert run_of(framework_ref="mem0-run-42") == {"ref": "lg-run-1", "link_source": "framework"}
+    uuid, ulid = "1b4e28ba-2fa1-41d2-883f-0016d3cca427", "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB"
+    assert run_of(framework_ref=uuid) == {"ref": uuid, "link_source": "framework"}
+    token = langgraph.set({"run_id": ulid, "configurable": {"thread_id": "t-9"}})
+    assert run_of(framework_ref=uuid) == {"ref": ulid, "link_source": "framework"}
     langgraph.reset(token)
     token = langgraph.set({"configurable": {"thread_id": "t-9"}})
-    assert run_of()["ref"] == "t-9"
+    assert run_of() == {"ref": HASHER.native("t-9"), "link_source": "framework"}
     otel.trace_id = 0x4BF92F3577B34DA6A3CE929D0E0E4736
     assert run_of(framework_ref="x") == {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"}
     with memvoy.run(ref="claim-chat-1") as r:
@@ -133,6 +134,28 @@ def test_unattributed_groups_per_five_minutes():
     c = run_of(now=lambda: 1_797_000_000.0 + 300)["ref"]
     assert a == b != c
     assert run_of(agent_name="other")["ref"] != run_of()["ref"]
+
+
+@pytest.mark.parametrize(
+    ("fw", "kept"),
+    [
+        ("1b4e28ba-2fa1-41d2-883f-0016d3cca427", True),  # UUID
+        ("1B4E28BA-2FA1-41D2-883F-0016D3CCA427", True),  # UUID, upper case
+        ("01JF3Q9X0M6V0KQ3T4F6Y8Z2AB", True),  # ULID
+        ("4bf92f3577b34da6", True),  # 16 hex
+        ("a" * 64, True),  # 64 hex
+        ("a" * 65, False),  # too long for a hex id
+        ("abcdef012345678", False),  # 15 hex
+        ("jane@example.com", False),  # email-like
+        ("jane.doe", False),  # name-like
+        ("Jane-Doe-support-chat", False),
+        ("81JF3Q9X0M6V0KQ3T4F6Y8Z2AB", False),  # not a ULID (first char > 7)
+        ("1b4e28ba2fa1-41d2-883f-0016d3cca427x", False),
+    ],
+)
+def test_framework_id_kept_only_when_opaque(fw, kept):
+    ref = run_of(framework_ref=fw)["ref"]
+    assert ref == (fw if kept else HASHER.native(fw))
 
 
 def test_free_form_framework_id_is_hashed_not_sent():

@@ -27,6 +27,13 @@ logger = logging.getLogger(__name__)
 
 AGENT_NAME = re.compile(r"[A-Za-z0-9_.:-]{1,128}")  # defs.json agent_name
 REF_TOKEN = re.compile(r"[\x21-\x7e]{1,256}")  # defs.json ref_token
+# Framework ids are kept as run refs only when opaque-shaped (DECISIONS 2026-12-15): UUID, ULID or 16-64
+# hex. Anything else (an email, a name, a user-chosen thread id) is replaced by its native keyed hash.
+OPAQUE_ID = re.compile(
+    r"[0-9A-Fa-f]{8}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{4}-[0-9A-Fa-f]{12}"  # UUID
+    r"|[0-7][0-9A-HJKMNP-TV-Za-hjkmnp-tv-z]{25}"  # ULID
+    r"|[0-9A-Fa-f]{16,64}"  # hex id
+)
 KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")  # defs.json key_name
 MAX_SOURCE_LEN = 1024  # defs.json native.v maxLength
 MAX_SOURCES = 64  # memory.write sources maxItems
@@ -251,8 +258,8 @@ def resolve_run(
     """The event's `run` object, first match wins (design 9.5): explicit > OTel trace id > framework
     (LangGraph config, then the store call's own id) > unattributed per producer, agent and 5 minutes.
 
-    A framework id that is not a printable-ASCII token (or is longer than 256) is replaced by its
-    native keyed hash, so a free-form id never travels as a run ref."""
+    A framework id is kept only when opaque-shaped (UUID, ULID, 16-64 hex); any other id, which may be
+    an email or a name, is replaced by its native keyed hash, so it never travels as a run ref."""
     explicit = _run.get()
     if explicit is not None:
         return {"ref": explicit.ref, "link_source": "explicit"}
@@ -263,7 +270,7 @@ def resolve_run(
     if fw is None and framework_ref is not None:
         fw = str(framework_ref)
     if fw:
-        return {"ref": fw if REF_TOKEN.fullmatch(fw) else hasher.native(fw), "link_source": "framework"}
+        return {"ref": fw if OPAQUE_ID.fullmatch(fw) else hasher.native(fw), "link_source": "framework"}
     bucket = time.strftime(
         "%Y%m%dT%H%MZ", time.gmtime(int(now()) // UNATTRIBUTED_BUCKET_S * UNATTRIBUTED_BUCKET_S)
     )
