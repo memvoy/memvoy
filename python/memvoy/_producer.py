@@ -787,7 +787,12 @@ class Producer:
             source = batch.source
             assert source is not None
             producer, highest = source.producer, max([source.highest, *seqs])
-            dropped = _merge(batch.orphan_dropped + source.rejected)[:MAX_DROPPED_RANGES]
+            merged = _merge(batch.orphan_dropped + source.rejected)
+            dropped = merged[:MAX_DROPPED_RANGES]
+            if len(merged) > MAX_DROPPED_RANGES:
+                # Past the schema cap: the rest waits in `rejected`, which keeps the file until a later
+                # (empty) batch reports it. One frame per chunk is read for its drops, so no split frames.
+                source.rejected = _merge(source.rejected + merged[MAX_DROPPED_RANGES:])
             batch.reported = [list(r) for r in dropped]
         else:
             with self._lock:
