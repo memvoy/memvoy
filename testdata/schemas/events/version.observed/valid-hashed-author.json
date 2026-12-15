@@ -1,0 +1,16 @@
+{
+  "seq": 902,
+  "kind": "version.observed",
+  "ts": "2026-12-12T15:03:05.000000Z",
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "scope": {"user_id": {"v": "engineering", "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"}},
+  "native_id": {"v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90", "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"},
+  "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+  "fps": ["k1:E_WrfB_ARGje5ywTzenRrA"],
+  "native_version_ref": null,
+  "store_ts": "2026-12-12T15:02:13.540000Z",
+  "store_author": "k1:wSBxCg-KbbcEZnbP7J4WHGGW4tBZZnsYeTtqOPOr7xE",
+  "observation": "poll",
+  "precision": "exact",
+  "history": "partial"
+}

@@ -11,9 +11,12 @@
     "native_id": {"$ref": "../defs.json#/$defs/native"},
     "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
     "fps": {"$ref": "../defs.json#/$defs/fingerprints"},
-    "native_version_ref": {"type": ["string", "null"], "minLength": 1, "maxLength": 256},
+    "native_version_ref": {"oneOf": [{"$ref": "../defs.json#/$defs/ref_token"}, {"type": "null"}]},
     "store_ts": {"oneOf": [{"$ref": "../defs.json#/$defs/timestamp"}, {"type": "null"}]},
-    "store_author": {"oneOf": [{"$ref": "../defs.json#/$defs/native"}, {"type": "null"}]},
+    "store_author": {
+      "description": "Personal authors (git author email, Mem0 attributed_to) are sent as a keyed hash only; {v,h} only for non-personal ids",
+      "oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"$ref": "../defs.json#/$defs/native"}, {"type": "null"}]
+    },
     "alias_of": {"$ref": "../defs.json#/$defs/keyed_hash"},
     "observation": {"enum": ["poll", "snapshot", "stream", "reconcile"]},
     "precision": {"enum": ["exact", "coarse"]},

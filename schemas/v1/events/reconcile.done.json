@@ -10,11 +10,13 @@
     "scope": {"$ref": "../defs.json#/$defs/scope"},
     "started_at": {"$ref": "../defs.json#/$defs/timestamp"},
     "ended_at": {"$ref": "../defs.json#/$defs/timestamp"},
-    "seen": {"type": "integer", "minimum": 0},
-    "absent": {"type": "integer", "minimum": 0},
+    "seen": {"$ref": "../defs.json#/$defs/uint53"},
+    "absent": {"$ref": "../defs.json#/$defs/uint53"},
     "status": {"enum": ["ok", "error"]},
     "error_class": {"$ref": "../defs.json#/$defs/class_name"}
   },
   "required": ["kind", "store", "started_at", "ended_at", "seen", "absent", "status"],
-  "unevaluatedProperties": false
+  "unevaluatedProperties": false,
+  "if": {"properties": {"status": {"const": "ok"}}, "required": ["status"]},
+  "then": {"not": {"required": ["error_class"]}}
 }

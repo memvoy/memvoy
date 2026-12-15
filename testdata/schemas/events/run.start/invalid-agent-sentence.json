@@ -1,0 +1,8 @@
+{
+  "seq": 17,
+  "kind": "run.start",
+  "ts": "2026-12-12T15:02:11.204113Z",
+  "agent": "CANARY the user told the agent their card number",
+  "run": {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"},
+  "framework": "none"
+}

@@ -8,7 +8,7 @@
     "kind": {"const": "store.observed"},
     "store": {"$ref": "../defs.json#/$defs/store"},
     "scope": {"$ref": "../defs.json#/$defs/scope"},
-    "est_count": {"type": ["integer", "null"], "minimum": 0},
+    "est_count": {"oneOf": [{"$ref": "../defs.json#/$defs/uint53"}, {"type": "null"}]},
     "manifest": {"$ref": "../connector-manifest.json"}
   },
   "required": ["kind", "store"],

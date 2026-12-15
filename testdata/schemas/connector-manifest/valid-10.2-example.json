@@ -5,5 +5,5 @@
   "backend": "pgvector",
   "capabilities": {"history": "partial", "change_detection": "poll_updated_at", "read_events": false, "history_purge": true, "native_versions": false, "restore": true, "erase": true, "multi_get": true},
   "credentials": {"read": "postgres SELECT-only role", "write": "postgres role with UPDATE/DELETE + history file rw + embedding API key"},
-  "limits": {"poll_interval_s": 60, "reconcile": "daily", "max_rows_per_s": 2000}
+  "limits": {"poll_interval_s": 60, "reconcile_interval_s": 86400, "max_rows_per_s": 2000}
 }

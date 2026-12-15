@@ -6,7 +6,7 @@
   "properties": {
     "kind": {"$ref": "defs.json#/$defs/store_kind"},
     "connector_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"},
-    "store_lib": {"type": "string", "maxLength": 128},
+    "store_lib": {"$ref": "defs.json#/$defs/label"},
     "backend": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
     "capabilities": {
       "type": "object",
@@ -20,26 +20,31 @@
         "erase": {"type": "boolean"},
         "multi_get": {"type": "boolean"}
       },
-      "required": ["history", "change_detection", "read_events", "history_purge", "native_versions",
-                   "restore", "erase", "multi_get"],
+      "required": [
+        "history",
+        "change_detection",
+        "read_events",
+        "history_purge",
+        "native_versions",
+        "restore",
+        "erase",
+        "multi_get"
+      ],
       "additionalProperties": false
     },
     "credentials": {
       "description": "Human-readable description of the access each side needs; never credentials themselves",
       "type": "object",
-      "properties": {
-        "read": {"type": "string", "maxLength": 256},
-        "write": {"type": "string", "maxLength": 256}
-      },
+      "properties": {"read": {"$ref": "defs.json#/$defs/label"}, "write": {"$ref": "defs.json#/$defs/label"}},
       "required": ["read"],
       "additionalProperties": false
     },
     "limits": {
       "type": "object",
       "properties": {
-        "poll_interval_s": {"type": "integer", "minimum": 1},
-        "reconcile": {"enum": ["never", "hourly", "daily", "weekly"]},
-        "max_rows_per_s": {"type": "integer", "minimum": 1}
+        "poll_interval_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+        "max_rows_per_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+        "reconcile_interval_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1}
       },
       "additionalProperties": false
     }

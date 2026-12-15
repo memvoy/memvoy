@@ -11,7 +11,7 @@
     "op": {"enum": ["search", "get", "get_all", "retrieve", "list_events", "file_load"]},
     "query_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
     "filters_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
-    "top_k": {"type": "integer", "minimum": 0},
+    "top_k": {"$ref": "../defs.json#/$defs/uint53"},
     "reranked": {"type": "boolean"},
     "reader": {"enum": ["agent", "memory_manager"]},
     "results": {
@@ -22,7 +22,7 @@
         "properties": {
           "native_id": {"$ref": "../defs.json#/$defs/native"},
           "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
-          "rank": {"type": "integer", "minimum": 0},
+          "rank": {"$ref": "../defs.json#/$defs/uint53"},
           "score": {"type": "number"},
           "score_details": {
             "type": "object",

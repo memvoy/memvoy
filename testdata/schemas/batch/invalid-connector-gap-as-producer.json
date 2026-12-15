@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "producer": {"id": "01JF3Q8M2N4P6R8T0V2X4Z6B8E", "kind": "connector", "sdk": "memvoy-connectors/1.0.0", "host_hash": "k1:oPp67RH4RvdbET5Y1SLr9le-MUaaEk-e4ukQmGdACr8", "started_at": "2026-12-12T15:00:00Z", "max_buffer_events": 5000},
+  "batch": {"seq_from": 900, "seq_to": 960, "highest_seq_assigned": 960, "sent_at": "2026-12-13T03:00:01Z", "priority": "live"},
+  "events": [{"seq": 960, "kind": "gap", "ts": "2026-12-13T03:00:00.000000Z", "source": "producer", "reason": "poll_window", "count_exact": null, "count_max": 40, "time_from": "2026-12-13T01:00:00Z", "time_to": "2026-12-13T01:05:00Z"}]
+}

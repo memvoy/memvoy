@@ -1,0 +1,6 @@
+{
+  "schema_version": 1,
+  "producer": {"id": "01JF3Q8M2N4P6R8T0V2X4Z6B8F", "kind": "executor", "sdk": "memvoy-executor/1.0.0", "host_hash": "k1:d8N4r8qXrNyaPgPCfyE03fEx7wQE3hDLfS_MeFt_yIo", "started_at": "2026-12-15T10:00:00Z", "max_buffer_events": 1000},
+  "batch": {"seq_from": 3, "seq_to": 3, "highest_seq_assigned": 3, "sent_at": "2026-12-15T10:01:05Z", "priority": "live"},
+  "events": [{"seq": 17, "kind": "run.start", "ts": "2026-12-12T15:02:11.204113Z", "agent": "support", "run": {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"}, "framework": "none"}]
+}
