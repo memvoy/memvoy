@@ -1,0 +1,9 @@
+{
+  "seq": 20,
+  "kind": "run.end",
+  "ts": "2026-12-12T15:02:15.000000Z",
+  "agent": "support",
+  "run": {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"},
+  "status": "error",
+  "error_class": "ValueError: CANARY-7f3a-memory-text-must-never-pass"
+}

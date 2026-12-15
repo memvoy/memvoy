@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/gap.json",
+  "title": "gap (design 5.9): sent by a connector about its own loss, or built by a server job",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "gap"},
+    "source": {"enum": ["producer", "connector"]},
+    "producer_ulid": {"$ref": "../defs.json#/$defs/ulid"},
+    "reason": {"enum": ["seq_hole", "buffer_overflow", "possible_tail_loss", "stream_retention",
+                        "poll_window", "checkpoint_lost", "rejected_batch"]},
+    "count_exact": {"type": ["integer", "null"], "minimum": 0},
+    "count_max": {"type": ["integer", "null"], "minimum": 0},
+    "seq_ranges": {"$ref": "../defs.json#/$defs/seq_ranges"},
+    "time_from": {"$ref": "../defs.json#/$defs/timestamp"},
+    "time_to": {"$ref": "../defs.json#/$defs/timestamp"},
+    "revises": {"$ref": "../defs.json#/$defs/ulid"}
+  },
+  "required": ["kind", "source", "reason"],
+  "unevaluatedProperties": false
+}

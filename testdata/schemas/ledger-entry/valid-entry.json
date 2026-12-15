@@ -1,0 +1,5 @@
+{
+  "entry": {"alg": "sha256", "at": "2026-12-12T15:02:14.131250Z", "kind": "memory.write", "payload_hash": "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940", "prev_hash": "84fd9bac333ad79154348296204fa7f8c537a96e08983e5f73b3f5aca8e8edf7", "refs": ["01JF2ZK0A1B2C3D4E5F6G7H8J9", "01JF3Q8M2N4P6R8T0V2X4Z6B8D"], "schema_version": 1, "seq": 1234567, "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b", "v": 1, "entry_hash": "3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca046dea"},
+  "salt": "AwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwMDAwM=",
+  "payload": "eyJraW5kIjoibWVtb3J5LndyaXRlIn0="
+}

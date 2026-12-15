@@ -1,0 +1,22 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/producer.batch.json",
+  "title": "producer.batch (design 5.8): built by the server from a batch header; never sent by producers",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "producer.batch"},
+    "producer_ulid": {"$ref": "../defs.json#/$defs/ulid"},
+    "seq_from": {"$ref": "../defs.json#/$defs/seq"},
+    "seq_to": {"$ref": "../defs.json#/$defs/seq"},
+    "highest_seq_assigned": {"$ref": "../defs.json#/$defs/seq"},
+    "count": {"type": "integer", "minimum": 0},
+    "duplicates": {"type": "integer", "minimum": 0},
+    "dropped": {"$ref": "../defs.json#/$defs/seq_ranges"},
+    "sent_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "received_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "token_id": {"$ref": "../defs.json#/$defs/ulid"}
+  },
+  "required": ["kind", "producer_ulid", "seq_from", "seq_to", "highest_seq_assigned", "count",
+               "duplicates", "dropped", "sent_at", "received_at", "token_id"],
+  "additionalProperties": false
+}

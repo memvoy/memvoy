@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/run.end.json",
+  "title": "run.end (design 5.4)",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "run.end"},
+    "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
+    "parent_run_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+    "status": {"enum": ["ok", "error", "cancelled", "unknown"]},
+    "error_class": {"$ref": "../defs.json#/$defs/class_name"}
+  },
+  "required": ["kind", "run", "status"],
+  "unevaluatedProperties": false
+}

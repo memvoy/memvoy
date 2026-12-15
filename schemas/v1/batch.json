@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/batch.json",
+  "title": "Ingest batch envelope, POST /v1/ingest (design 5.1). Envelopes are open (5.14 rule 2); event bodies are closed.",
+  "type": "object",
+  "x-memvoy-open": true,
+  "properties": {
+    "schema_version": {"type": "integer", "minimum": 1},
+    "producer": {
+      "type": "object",
+      "x-memvoy-open": true,
+      "properties": {
+        "id": {"$ref": "defs.json#/$defs/ulid"},
+        "kind": {"enum": ["sdk", "connector", "executor"]},
+        "agent": {"type": "string", "minLength": 1, "maxLength": 128},
+        "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
+        "host_hash": {"$ref": "defs.json#/$defs/keyed_hash"},
+        "started_at": {"$ref": "defs.json#/$defs/timestamp"},
+        "max_buffer_events": {"type": "integer", "minimum": 0}
+      },
+      "required": ["id", "kind", "sdk", "host_hash", "started_at", "max_buffer_events"],
+      "if": {"properties": {"kind": {"const": "sdk"}}},
+      "then": {"required": ["agent"]}
+    },
+    "batch": {
+      "type": "object",
+      "x-memvoy-open": true,
+      "properties": {
+        "seq_from": {"$ref": "defs.json#/$defs/seq"},
+        "seq_to": {"$ref": "defs.json#/$defs/seq"},
+        "highest_seq_assigned": {"$ref": "defs.json#/$defs/seq"},
+        "dropped": {"$ref": "defs.json#/$defs/seq_ranges"},
+        "sent_at": {"$ref": "defs.json#/$defs/timestamp"},
+        "priority": {"enum": ["live", "spill"]}
+      },
+      "required": ["seq_from", "seq_to", "highest_seq_assigned", "sent_at", "priority"]
+    },
+    "events": {
+      "type": "array",
+      "maxItems": 500,
+      "items": {"$ref": "#/$defs/wire_event"}
+    },
+    "close": {
+      "type": "object",
+      "properties": {"final_seq": {"$ref": "defs.json#/$defs/seq"}},
+      "required": ["final_seq"],
+      "additionalProperties": false
+    }
+  },
+  "required": ["schema_version", "producer", "batch", "events"],
+  "$defs": {
+    "wire_event": {
+      "description": "Any event a producer may send. Server-built kinds (producer.*, audit.*, ledger.*) are rejected here.",
+      "type": "object",
+      "required": ["seq", "kind", "ts"],
+      "properties": {
+        "kind": {"enum": ["run.start", "run.end", "memory.write", "memory.read", "tool.action",
+                          "store.observed", "version.observed", "record.absent", "reconcile.done",
+                          "write.expect", "gap"]}
+      },
+      "allOf": [
+        {"if": {"properties": {"kind": {"const": "run.start"}}}, "then": {"$ref": "events/run.start.json"}},
+        {"if": {"properties": {"kind": {"const": "run.end"}}}, "then": {"$ref": "events/run.end.json"}},
+        {"if": {"properties": {"kind": {"const": "memory.write"}}}, "then": {"$ref": "events/memory.write.json"}},
+        {"if": {"properties": {"kind": {"const": "memory.read"}}}, "then": {"$ref": "events/memory.read.json"}},
+        {"if": {"properties": {"kind": {"const": "tool.action"}}}, "then": {"$ref": "events/tool.action.json"}},
+        {"if": {"properties": {"kind": {"const": "store.observed"}}}, "then": {"$ref": "events/store.observed.json"}},
+        {"if": {"properties": {"kind": {"const": "version.observed"}}}, "then": {"$ref": "events/version.observed.json"}},
+        {"if": {"properties": {"kind": {"const": "record.absent"}}}, "then": {"$ref": "events/record.absent.json"}},
+        {"if": {"properties": {"kind": {"const": "reconcile.done"}}}, "then": {"$ref": "events/reconcile.done.json"}},
+        {"if": {"properties": {"kind": {"const": "write.expect"}}}, "then": {"$ref": "events/write.expect.json"}},
+        {"if": {"properties": {"kind": {"const": "gap"}}}, "then": {"$ref": "events/gap.json"}}
+      ]
+    }
+  }
+}

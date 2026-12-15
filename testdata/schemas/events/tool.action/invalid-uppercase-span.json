@@ -1,0 +1,14 @@
+{
+  "seq": 19,
+  "kind": "tool.action",
+  "ts": "2026-12-12T15:02:14.002000Z",
+  "agent": "support",
+  "run": {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"},
+  "action": "tool_call",
+  "name": "escalate_ticket",
+  "args_hash": "k1:CQdyz0Bolz2q0_cV63iNOf4sAr5C79ht6B8OWRmNYjc",
+  "span_id": "00F067AA0BA902B7",
+  "started_at": "2026-12-12T15:02:13.600000Z",
+  "ended_at": "2026-12-12T15:02:14.001000Z",
+  "status": "ok"
+}
