@@ -51,7 +51,7 @@ class TextJobs:
             self.size += len(text)
 
     def __call__(self, event: dict[str, object]) -> None:
-        # Runs on the sender thread, which hands over the GIL about every millisecond (`_pace`): an
+        # Runs on the sender thread, which hands over the GIL about every 2 ms (`_pace`): an
         # agent thread resuming after I/O would otherwise wait up to a whole switch interval (5 ms) per
         # handover, several times in one memory call (P1: sender-caused lock wait <= 5 ms). The cost is
         # hashing throughput next to a CPU-bound agent thread, which P1 sets at >= 50 x 8 KB events/s
@@ -64,7 +64,7 @@ class TextJobs:
                 out["fps"] = fps
 
 
-PACE_S = 0.001  # the sender's longest stretch of hashing between GIL handovers
+PACE_S = 0.002  # the sender's longest stretch of hashing between GIL handovers
 _paced_at = 0.0
 
 
