@@ -171,9 +171,13 @@ class HttpTransport:
             self._conn.request("POST", self._path, body=body, headers=self._headers)
             resp = self._conn.getresponse()
             data = resp.read(MAX_RESPONSE_BYTES)
+            if expired.is_set():
+                # The watchdog shut the socket: http.client may have taken EOF as the end of the
+                # headers or body, so a 202 or a 400 code read now could be a truncated reply.
+                raise RequestDeadlineError("request deadline exceeded")
             result = Response(resp.status, resp.getheader("Retry-After"), data)
-            if resp.will_close or not resp.isclosed() or expired.is_set():
-                self.close()  # server closes, an oversized body we did not read, or a shut socket
+            if resp.will_close or not resp.isclosed():
+                self.close()  # server closes, or an oversized body we did not read
             return result
         except (OSError, http.client.HTTPException):
             self.close()

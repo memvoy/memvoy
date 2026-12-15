@@ -363,9 +363,11 @@ def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
 
 
 class DripServer:
-    """Answers every request with one byte every 50 ms, forever (each read succeeds, the total never ends)."""
+    """Answers every request with `prefix` at once, then one byte every 50 ms, forever (each read
+    succeeds, the total never ends)."""
 
-    def __init__(self) -> None:
+    def __init__(self, prefix: bytes = b"") -> None:
+        self.prefix = prefix
         self.sock = socket.socket()
         self.sock.bind(("127.0.0.1", 0))
         self.sock.listen()
@@ -384,7 +386,8 @@ class DripServer:
     def _drip(self, conn: socket.socket) -> None:
         conn.recv(65536)
         with contextlib.suppress(OSError):  # the client hangs up when its deadline fires
-            for b in b"HTTP/1.1 202 Accepted\r\nX-Slow: " + b"a" * 10_000:
+            conn.sendall(self.prefix)
+            for b in b"HTTP/1.1 202 Accepted\r\nX-Slow: "[len(self.prefix) :] + b"a" * 10_000:
                 if self.stop.wait(0.05):
                     break
                 conn.sendall(bytes([b]))
@@ -414,6 +417,26 @@ def test_whole_request_deadline_with_drip_server():
             assert p.status()["in_flight"] == 1  # kept for retry, not dropped
         finally:
             p.stop()
+    finally:
+        drip.close()
+
+
+@pytest.mark.parametrize(
+    "prefix",
+    [
+        b"HTTP/1.1 202 Accepted\r\nX-Slow: ",  # status line complete, headers cut off by the watchdog
+        b'HTTP/1.1 400 Bad Request\r\nContent-Length: 40\r\n\r\n{"error":"unsup',  # truncated body
+    ],
+    ids=["cut-202", "cut-400"],
+)
+def test_reply_cut_by_deadline_is_retried_not_trusted(prefix):
+    """Review #38 minor: a reply truncated by the watchdog is never taken as a 202 or a 400."""
+    drip = DripServer(prefix)
+    try:
+        env = {"MEMVOY_ENDPOINT": drip.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+        transport = _producer.HttpTransport(_config.resolve(env, {}), deadline_s=0.3)
+        with pytest.raises(RequestDeadlineError):
+            transport.post(b"x")
     finally:
         drip.close()
 
