@@ -1,10 +1,12 @@
 package ledger
 
 import (
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"regexp"
 	"sort"
+	"strconv"
 	"time"
 )
 
@@ -98,7 +100,48 @@ func (e *Entry) Canonical() ([]byte, error) {
 	if err := e.Validate(); err != nil {
 		return nil, err
 	}
-	return CanonicalizeValue(e)
+	return e.appendJSON(nil, nil), nil
+}
+
+// appendJSON writes the entry object in RFC 8785 form, with entry_hash added
+// when h is not nil (the export-line form). It is only called after
+// Validate: every string field is then limited to characters JCS writes
+// verbatim, every integer is within ±(2^53-1), and the keys below are in JCS
+// (UTF-16) order. TestFastCanonicalMatchesGeneric checks it against the
+// generic canonicalizer.
+func (e *Entry) appendJSON(b []byte, h *Hash) []byte {
+	b = append(b, `{"alg":"`...)
+	b = append(b, e.Alg...)
+	b = append(b, `","at":"`...)
+	b = append(b, e.At...)
+	if h != nil {
+		b = append(b, `","entry_hash":"`...)
+		b = hex.AppendEncode(b, h[:])
+	}
+	b = append(b, `","kind":"`...)
+	b = append(b, e.Kind...)
+	b = append(b, `","payload_hash":"`...)
+	b = hex.AppendEncode(b, e.PayloadHash[:])
+	b = append(b, `","prev_hash":"`...)
+	b = hex.AppendEncode(b, e.PrevHash[:])
+	b = append(b, `","refs":[`...)
+	for i, r := range e.Refs {
+		if i > 0 {
+			b = append(b, ',')
+		}
+		b = append(b, '"')
+		b = append(b, r...)
+		b = append(b, '"')
+	}
+	b = append(b, `],"schema_version":`...)
+	b = strconv.AppendInt(b, int64(e.SchemaVersion), 10)
+	b = append(b, `,"seq":`...)
+	b = strconv.AppendUint(b, e.Seq, 10)
+	b = append(b, `,"tenant":"`...)
+	b = append(b, e.Tenant...)
+	b = append(b, `","v":`...)
+	b = strconv.AppendInt(b, int64(e.V), 10)
+	return append(b, '}')
 }
 
 // Hash returns entry_hash = SHA-256(0x00 || JCS(entry_object)).
