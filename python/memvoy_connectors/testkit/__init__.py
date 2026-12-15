@@ -145,6 +145,15 @@ class ConnectorContract(ABC):
             assert versions(seen) == {i: h.hasher.content(t) for i, t in texts.items()}
             assert sum(rows) >= len(texts)
 
+    def test_snapshot_all_reads_each_memory_once(self) -> None:
+        with self._harness() as h:
+            texts = {h.write(f"Whole store {i}.", h.scopes[i % 2]): f"Whole store {i}." for i in range(3)}
+            c = h.connector()
+            seen = self._check(list(c.snapshot_all()))
+            assert sorted(str(o.native_value) for o in seen) == sorted(texts)
+            assert versions(seen) == {i: h.hasher.content(t) for i, t in texts.items()}
+            assert {o.event["observation"] for o in seen} == {"snapshot"}
+
     def test_change_detection(self) -> None:
         with self._harness() as h:
             old = h.write("Change detection: first version of the old memory.", h.scopes[0])

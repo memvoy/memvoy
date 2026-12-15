@@ -94,7 +94,7 @@ class PgHarness(Harness):
 
     def connector(self, throttle: Throttle | None = None, **config: object) -> pgc.Mem0PgvectorConnector:
         c = memvoy_connectors.load("mem0_pgvector")(
-            {**self.address, **config}, {"conninfo": self.ro_dsn}, self.hasher, throttle
+            {**self.address, "poll_lag_s": 0, **config}, {"conninfo": self.ro_dsn}, self.hasher, throttle
         )
         assert isinstance(c, pgc.Mem0PgvectorConnector)
         self._connectors.append(c)
@@ -236,7 +236,11 @@ def test_paged_changes_with_equal_timestamps_read_every_row_once(harness, monkey
     assert cursor == c.start_cursor()
     rows: list[int] = []
     c2 = harness.connector(throttle=rows.append)
-    assert sorted(str(o.native_value) for o in snapshot(c2)) == sorted(ids) and rows == [2, 2, 1]
+    assert sorted(str(o.native_value) for o in snapshot(c2)) == sorted(ids)
+    assert rows == [5, 2, 2, 1]  # discover, then pages
+    rows.clear()
+    assert sorted(str(o.native_value) for o in c2.snapshot_all()) == sorted(ids)
+    assert rows == [2, 2, 1]  # one keyset pass over the table, no discover
 
 
 def test_cursor_after_backdated_row_and_bad_cursors(harness):
@@ -308,20 +312,71 @@ def test_init_does_no_io_and_session_is_read_only(harness):
     assert c.manifest()["backend"] == "pgvector" and c.capabilities().change_detection == "poll_updated_at"
 
 
+def stamp(harness: PgHarness, native_id: str, ts: str) -> None:
+    harness.admin(
+        "UPDATE {table} SET payload = jsonb_set(payload, '{updated_at}', to_jsonb(%s::text)) WHERE id = %s",
+        [ts, native_id],
+    )
+
+
 def test_cursor_orders_timestamps_bytewise(harness):
-    """The cursor order must not depend on the database's collation. Here en_US and "C" disagree on a
-    user-supplied timestamp written with a lower-case "t" (Mem0 keeps a caller's created_at as is)."""
+    """The cursor order must not depend on the database's collation (en_US and "C" disagree on a
+    lower-case "t"), and a stamp that sorts above the bound (lower-case "t") is never polled."""
     first = harness.write("Collation one.", {"user_id": "alpha"})
     second = harness.write("Collation two.", {"user_id": "alpha"})
-    for native_id, ts in ((first, "2026-12-15T10:00:01+00:00"), (second, "2026-12-15t10:00:00+00:00")):
-        harness.admin(
-            "UPDATE {table} SET payload = jsonb_set(payload, '{updated_at}', to_jsonb(%s::text)) "
-            "WHERE id = %s",
-            [ts, native_id],
-        )
+    stamp(harness, first, "2026-12-15T10:00:01+00:00")
+    stamp(harness, second, "2026-12-15t10:00:00+00:00")
     c = harness.connector()
-    assert c.start_cursor() == f"u:2026-12-15t10:00:00+00:00|{second}"
-    assert [o.native_value for o in c.changes(None).observations] == [first, second]
-    assert [o.native_value for o in c.changes(f"u:2026-12-15T10:00:01+00:00|{first}").observations] == [
-        second
-    ]
+    assert c.start_cursor() == f"u:2026-12-15T10:00:01+00:00|{first}"
+    assert [o.native_value for o in c.changes(None).observations] == [first]
+    assert [o.native_value for o in c.snapshot_all()] == sorted([first, second])  # snapshot still lists it
+
+
+@pytest.mark.parametrize("bad", ["now", "2099-01-01T00:00:00+00:00", "not a time"])
+def test_a_future_or_malformed_stamp_does_not_freeze_the_cursor(harness, bad):
+    """Mem0 keeps a caller's metadata created_at as updated_at verbatim; such a row must not move the
+    cursor past every later write."""
+    odd = harness.memory.add("Odd stamp.", infer=False, user_id="alpha", metadata={"created_at": bad})
+    odd_id = str(odd["results"][0]["id"])
+    with psycopg.connect(DSN) as conn:
+        assert conn.execute(f"SELECT payload->>'updated_at' FROM {harness.table}").fetchone() == (bad,)
+    c = harness.connector()
+    cursor = c.start_cursor()
+    assert cursor == "u:|"
+    later = harness.write("Written after the odd row.", {"user_id": "alpha"})
+    seen, cursor = drain(c, cursor)
+    assert [o.native_value for o in seen] == [later]
+    harness.update(odd_id, "Odd row, updated by Mem0 with a real stamp.")
+    assert [o.native_value for o in drain(c, cursor)[0]] == [odd_id]
+
+
+AGO = (
+    "UPDATE {table} SET payload = jsonb_set(payload, '{{updated_at}}', to_jsonb(to_char("
+    "(now() AT TIME ZONE 'utc') - interval '{ago} seconds', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"+00:00\"'))) "
+    "WHERE id = %s"
+)
+
+
+def test_a_row_committed_late_within_the_lag_is_still_polled(harness):
+    """T1 stamps t1 and commits after T2 (t2 > t1) has committed and been polled: the lag keeps t2 out
+    of that poll, so the cursor never passes t1 before T1 is visible."""
+    late = harness.write("Stamped first, committed second.", {"user_id": "alpha"})
+    early = harness.write("Stamped second, committed first.", {"user_id": "alpha"})
+    for native_id in (late, early):
+        stamp(harness, native_id, "2000-01-01T00:00:00+00:00")
+    c = harness.connector(poll_lag_s=5)
+    cursor = c.start_cursor()
+    with psycopg.connect(DSN) as t1:
+        t1.execute(AGO.format(table=harness.table, ago=2), [late])  # T1: stamped t1, still open
+        harness.admin(AGO.format(table="{table}", ago=1), [early])  # T2: t2 > t1, committed
+        seen, cursor = drain(c, cursor)
+        assert seen == []  # t2 is inside the lag window, so the cursor stays before t1
+        t1.commit()
+    seen, _ = drain(harness.connector(poll_lag_s=0), cursor)  # a poll after the lag has passed
+    assert [o.native_value for o in seen] == [late, early]
+
+
+def test_poll_lag_is_checked(harness):
+    for bad in (-1, 3601, "10", True):
+        with pytest.raises(ValueError, match="^poll_lag_s must be an integer from 0 to 3600$"):
+            harness.connector(poll_lag_s=bad).start_cursor()

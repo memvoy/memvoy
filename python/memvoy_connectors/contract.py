@@ -131,6 +131,12 @@ class Connector(ABC):
     def snapshot(self, scope: ScopeInfo) -> Iterator[Observation]:
         """Every current memory of `scope` as version.observed(observation="snapshot")."""
 
+    def snapshot_all(self) -> Iterator[Observation]:
+        """Every current memory of the store: the host's fresh snapshot. Override with one pass over
+        the store when a per-scope snapshot costs a scan each (pgvector)."""
+        for scope in self.discover():
+            yield from self.snapshot(scope)
+
     @abstractmethod
     def start_cursor(self) -> str:
         """The store's current position. A first run takes it before the snapshot, so a write made

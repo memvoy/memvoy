@@ -11,8 +11,12 @@ different names. `ro_credentials` holds `conninfo`, a libpq connection string fo
 
 Changes compare Mem0's `updated_at` text byte-wise (COLLATE "C"), which orders the UTC ISO strings that
 Mem0 2.x writes. A suggested index: `CREATE INDEX ON <table> (((payload->>'updated_at') COLLATE "C"), id)`.
-Versions between two polls, rows written with a backdated or non-UTC `updated_at`, and deletes are only
-caught by reconcile (E, #59); versions are therefore `coarse`.
+Polls and the start cursor only read rows stamped at or before the database clock minus `poll_lag_s`
+(config, default 10 s). So a row that commits up to that long after its timestamp (a slow transaction,
+writer clock skew) is still read, and a row whose `updated_at` is in the future, not ISO, or not UTC
+(Mem0 keeps a caller's `created_at` as is) cannot move the cursor past later writes. Rows outside that
+window (skew or a commit delay above the lag, a backdated stamp), versions between two polls, and deletes
+are left to snapshot and reconcile (E, #59); versions are therefore `coarse`.
 """
 
 from __future__ import annotations
@@ -36,12 +40,19 @@ NIL_ID = "00000000-0000-0000-0000-000000000000"
 CURSOR_PREFIX = "u:"
 CONNECT_TIMEOUT_S = 10
 STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
+POLL_LAG_S = 10
+MAX_POLL_LAG_S = 3600
 
 # Selected columns, in order: id, text, updated_at, author, then the scope keys.
 _COLUMNS = "id, payload->>'data', payload->>'updated_at', payload->>'attributed_to', " + ", ".join(
     f"payload->>'{k}'" for k in SCOPE_KEYS
 )
 _UPDATED = "(payload->>'updated_at') COLLATE \"C\""
+# The newest stamp a poll reads: the database clock minus the lag, in Mem0's format (UTC, microseconds).
+_BOUND = (
+    f"{_UPDATED} <= to_char((now() AT TIME ZONE 'utc') - %s::int * interval '1 second', "
+    '\'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"\') COLLATE "C"'
+)
 
 Row = Sequence[Any]
 
@@ -120,21 +131,26 @@ class Mem0PgvectorConnector(Connector):
             if not isinstance(conninfo, str) or not conninfo:
                 raise ValueError("ro_credentials need a conninfo")
             conn = psycopg.connect(
-                conninfo,
-                autocommit=True,
-                connect_timeout=CONNECT_TIMEOUT_S,
-                application_name="memvoy-connector",
-                options=f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_TIMEOUT_MS}",
+                conninfo, connect_timeout=CONNECT_TIMEOUT_S, application_name="memvoy-connector"
             )
+            conn.read_only = True  # every query runs in BEGIN READ ONLY (works behind PgBouncer too)
             self._conn = conn
         return self._conn
+
+    def _lag(self) -> int:
+        lag = self.config.get("poll_lag_s", POLL_LAG_S)
+        if isinstance(lag, bool) or not isinstance(lag, int) or not 0 <= lag <= MAX_POLL_LAG_S:
+            raise ValueError("poll_lag_s must be an integer from 0 to 3600")
+        return lag
 
     def _query(self, query: str, params: Sequence[object] = ()) -> list[Row]:
         from psycopg import sql
 
         statement = sql.SQL(query).format(table=self._table())
         try:
-            with self._connection().cursor() as cur:
+            conn = self._connection()
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
                 cur.execute(statement, params)
                 return list(cur.fetchall())
         except Exception:
@@ -176,13 +192,19 @@ class Mem0PgvectorConnector(Connector):
         table and a snapshot of every scope reads each memory once."""
         keys = ", ".join(f"payload->>'{k}'" for k in SCOPE_KEYS)
         rows = self._query(f"SELECT {keys}, count(*) FROM {{table}} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
+        self.throttle(sum(int(row[3]) for row in rows))  # the GROUP BY read every row
         return [
             ScopeInfo({k: v for k, v in zip(SCOPE_KEYS, row[:3], strict=True) if v is not None}, int(row[3]))
             for row in rows
         ]
 
+    def snapshot_all(self) -> Iterator[Observation]:
+        """The whole table in one keyset scan by id (design 10.3)."""
+        return self._scan("TRUE", [])
+
     def snapshot(self, scope: ScopeInfo) -> Iterator[Observation]:
-        """Keyset scan by id over the rows of exactly this scope."""
+        """Keyset scan by id over the rows of exactly this scope (one pass over the table per scope;
+        the host's fresh snapshot uses `snapshot_all`)."""
         where: list[str] = []
         params: list[object] = []
         for key in SCOPE_KEYS:
@@ -192,10 +214,10 @@ class Mem0PgvectorConnector(Connector):
             else:
                 where.append(f"payload->>'{key}' = %s")
                 params.append(value)
-        query = (
-            f"SELECT {_COLUMNS} FROM {{table}} WHERE id > %s::uuid AND {' AND '.join(where)} "
-            f"ORDER BY id LIMIT {PAGE}"
-        )
+        return self._scan(" AND ".join(where), params)
+
+    def _scan(self, where: str, params: list[object]) -> Iterator[Observation]:
+        query = f"SELECT {_COLUMNS} FROM {{table}} WHERE id > %s::uuid AND {where} ORDER BY id LIMIT {PAGE}"
         last = NIL_ID
         while True:
             rows = self._query(query, [last, *params])
@@ -208,8 +230,8 @@ class Mem0PgvectorConnector(Connector):
 
     def start_cursor(self) -> str:
         rows = self._query(
-            f"SELECT {_UPDATED}, id FROM {{table}} WHERE payload->>'updated_at' IS NOT NULL "
-            "ORDER BY 1 DESC, 2 DESC LIMIT 1"
+            f"SELECT {_UPDATED}, id FROM {{table}} WHERE {_BOUND} ORDER BY 1 DESC, 2 DESC LIMIT 1",
+            [self._lag()],
         )
         return _cursor(rows[0][0], str(rows[0][1])) if rows else _cursor("", "")
 
@@ -219,8 +241,8 @@ class Mem0PgvectorConnector(Connector):
         updated_at, last_id = _parse_cursor(cursor)
         rows = self._query(
             f"SELECT {_COLUMNS} FROM {{table}} "
-            f"WHERE ({_UPDATED}, id) > (%s, %s::uuid) ORDER BY {_UPDATED}, id LIMIT {PAGE}",
-            [updated_at, last_id],
+            f"WHERE ({_UPDATED}, id) > (%s, %s::uuid) AND {_BOUND} ORDER BY {_UPDATED}, id LIMIT {PAGE}",
+            [updated_at, last_id, self._lag()],
         )
         if rows:
             self.throttle(len(rows))
