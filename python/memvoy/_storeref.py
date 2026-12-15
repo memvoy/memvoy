@@ -282,6 +282,8 @@ def _pg_endpoint(config: object) -> str:
 
 
 def _qdrant_endpoint(config: object) -> str:
+    if _field(config, "client") is not None:
+        return DEFAULT  # a client object hides its address (and Mem0 still defaults path): set an override
     url = _opt_str(_field(config, "url"))
     if url is not None:
         scheme, sep, rest = url.partition("://")

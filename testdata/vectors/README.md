@@ -91,7 +91,8 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   - Without a connection string: a non-null `connection_pool` gives `default` (set an override), else the
     `host`, `port`, `dbname` and `user` fields.
   - Then `<host>:<port>/<dbname>` with host default `localhost` and dbname default the user, else `postgres`.
-- `qdrant`, default port 6333: `url` if a non-empty string, else `host` + `port`, else `path`, else
+- `qdrant`, default port 6333: a non-null `client` object gives `default` (set an override; Mem0 still
+  fills in a default `path`), else `url` if a non-empty string, else `host` + `port`, else `path`, else
   `default`. A url is `scheme://authority...` (scheme `[A-Za-z][A-Za-z0-9+.-]*`) or, without `://`, an
   authority alone (`host:port`); the authority, userinfo, `@` and percent rules are those of the
   pgvector URI, a missing host is `unparsed`, and everything after the authority is dropped, giving

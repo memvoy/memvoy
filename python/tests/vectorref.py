@@ -883,6 +883,12 @@ STORE_REF_CASES = [
     ("qdrant-path-dotdot", QD, {"path": "/tmp/qdrant/../qdrant", "collection_name": "mem0"}, None),
     ("qdrant-path-slashes", QD, {"path": "/tmp//qdrant/./", "collection_name": "mem0"}, None),
     ("qdrant-default", QD, {"collection_name": "mem0"}, None),
+    (
+        "qdrant-client",
+        QD,
+        {"client": "<client object>", "path": "/tmp/qdrant", "collection_name": "mem0"},
+        None,
+    ),
     ("other-provider", "chroma", pg(host="chroma"), None),
     ("provider-not-a-token", "My Store!", pg(), None),
     ("provider-uppercase", "PGVector", pg(host="db"), None),
@@ -1064,6 +1070,8 @@ def _posix_abspath(p):
 
 
 def _ref_qdrant(cfg):
+    if cfg.get("client") is not None:
+        return "default"
     url, host, path = cfg.get("url"), cfg.get("host"), cfg.get("path")
     if not _absent(url):
         if not isinstance(url, str):
