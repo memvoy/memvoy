@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/memvoy/memvoy/go/internal/testledger"
+	"github.com/memvoy/memvoy/go/ledger"
 	"github.com/memvoy/memvoy/go/ledger/verify"
 	"golang.org/x/mod/sumdb/note"
 )
@@ -100,7 +101,8 @@ func checkFlip(t *testing.T, l *testledger.Ledger, opts verify.Options, off int,
 // Acceptance (#4): flipping any one byte names the entry it belongs to.
 // Every byte of a small export (covering every kind of field), three bit masks.
 func TestEveryByteFlipNamesItsEntry(t *testing.T) {
-	l := gen(t, 6, nil, map[int]bool{4: true})
+	l := gen(t, 6, []int{7}, map[int]bool{4: true}) // 6 entries + 1 ledger.redact, all signed
+	opts := cpOpts(t, l)
 	for _, mask := range []byte{0x01, 0x02, 0x20, 0x80} {
 		for line := range l.LineStarts {
 			t.Run(fmt.Sprintf("mask %#x line %d", mask, line), func(t *testing.T) {
@@ -110,7 +112,7 @@ func TestEveryByteFlipNamesItsEntry(t *testing.T) {
 					end = l.LineStarts[line+1]
 				}
 				for off := l.LineStarts[line]; off < end; off++ {
-					checkFlip(t, l, verify.Options{}, off, mask)
+					checkFlip(t, l, opts, off, mask)
 				}
 			})
 		}
@@ -224,7 +226,7 @@ func forkAt(t *testing.T, ls [][]byte, i int) []byte {
 }
 
 func TestRedactionsAreReportedNotFailures(t *testing.T) {
-	l := gen(t, 30, []int{30}, map[int]bool{4: true, 17: true})
+	l := gen(t, 30, []int{32}, map[int]bool{4: true, 17: true}) // + 2 ledger.redact entries
 	res, f := run(t, l.Export, cpOpts(t, l))
 	if f != nil {
 		t.Fatalf("FAIL %v", f)
@@ -234,7 +236,7 @@ func TestRedactionsAreReportedNotFailures(t *testing.T) {
 	}
 	// A redaction must be recorded by a ledger.redact entry naming the same command.
 	forged := bytes.Replace(l.Export, []byte(`"redacted_by":"`+testledger.RedactCommand), []byte(`"redacted_by":"01JF4B7Q2W8C1N3P5R7T9V0X3Z`), 1)
-	if _, f := run(t, forged, verify.Options{}); f == nil || f.Code != verify.CodeRedactionUnattested || f.Seq != 4 {
+	if _, f := run(t, forged, cpOpts(t, l)); f == nil || f.Code != verify.CodeRedactionUnattested || f.Seq != 4 {
 		t.Fatalf("got %+v, want redaction_unattested at 4", f)
 	}
 	// Half-redacted: salt removed but payload kept.
@@ -251,5 +253,75 @@ func TestContextCancel(t *testing.T) {
 	cancel()
 	if _, err := verify.Export(ctx, bytes.NewReader(l.Export), verify.Options{}); !errors.Is(err, context.Canceled) {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSignedThrough(t *testing.T) {
+	l := gen(t, 200, []int{100}, nil)
+	res, f := run(t, l.Export, cpOpts(t, l))
+	if f != nil || res.SignedThrough != 100 || res.Entries != 200 {
+		t.Fatalf("res %+v, f %v", res, f)
+	}
+	// A fork after the last checkpoint is internally consistent: it verifies,
+	// but only the first 100 entries are proven.
+	fork := forkAt(t, lines(l), 100)
+	res, f = run(t, fork, cpOpts(t, l))
+	if f != nil || res.SignedThrough != 100 || res.Entries != 200 {
+		t.Fatalf("fork: res %+v, f %v", res, f)
+	}
+	if res, f := run(t, l.Export, verify.Options{}); f != nil || res.SignedThrough != 0 {
+		t.Fatalf("no checkpoint: res %+v, f %v", res, f)
+	}
+}
+
+func TestRedactionAttestationRules(t *testing.T) {
+	// The ledger.redact entry is seq 30, beyond the checkpoint at 30: unsigned.
+	tail := gen(t, 30, []int{30}, map[int]bool{4: true})
+	if _, f := run(t, tail.Export, cpOpts(t, tail)); f == nil || f.Code != verify.CodeRedactionUnattested || f.Seq != 4 {
+		t.Fatalf("attestation in unsigned tail: got %+v", f)
+	}
+	opts := cpOpts(t, tail)
+	opts.AllowUnsignedTail = true
+	if _, f := run(t, tail.Export, opts); f != nil {
+		t.Fatalf("allowed unsigned tail: %v", f)
+	}
+	bad := []struct{ name, doc string }{
+		{"miscased key", `{"payload_hash_redacted":%q,"Command_id":%q}`},
+		{"extra key", `{"payload_hash_redacted":%q,"command_id":%q,"note":"x"}`},
+		{"wrong kind", `{"kind":"gap","payload_hash_redacted":%q,"command_id":%q}`},
+	}
+	for _, b := range bad {
+		t.Run(b.name, func(t *testing.T) {
+			doc := b.doc
+			l, err := testledger.GenerateWith(testledger.Config{N: 10, Checkpoints: []int{11}, Redact: map[int]bool{3: true},
+				RedactDoc: func(h ledger.Hash, cmd string) string { return fmt.Sprintf(doc, h, cmd) }})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, f := run(t, l.Export, cpOpts(t, l)); f == nil || f.Code != verify.CodeRedactionUnattested || f.Seq != 3 {
+				t.Fatalf("got %+v", f)
+			}
+		})
+	}
+	ok, err := testledger.GenerateWith(testledger.Config{N: 10, Checkpoints: []int{11}, Redact: map[int]bool{3: true},
+		RedactDoc: func(h ledger.Hash, cmd string) string {
+			return fmt.Sprintf(`{"kind":"ledger.redact","payload_hash_redacted":%q,"command_id":%q}`, h, cmd)
+		}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, f := run(t, ok.Export, cpOpts(t, ok)); f != nil {
+		t.Fatalf("well-formed attestation with kind rejected: %v", f)
+	}
+}
+
+func TestOriginMustBeWellFormed(t *testing.T) {
+	l := gen(t, 5, []int{5}, nil)
+	for _, origin := range []string{"x/" + testledger.Tenant, "memvoy.local/01jf2q0h8zk4m1t2w3x4y5z6a7/" + testledger.Tenant, testledger.Origin + "/"} {
+		o := cpOpts(t, l)
+		o.Origin = origin
+		if _, err := verify.Export(context.Background(), bytes.NewReader(l.Export), o); !errors.Is(err, verify.ErrConfig) {
+			t.Fatalf("origin %q: err = %v", origin, err)
+		}
 	}
 }

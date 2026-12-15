@@ -50,9 +50,45 @@ const (
 // names the redacted payload hash and the approved command that removed it.
 const RedactKind = "ledger.redact"
 
-type redactRecord struct {
-	PayloadHashRedacted string `json:"payload_hash_redacted"`
-	CommandID           string `json:"command_id"`
+var (
+	reHex64 = regexp.MustCompile(`^[0-9a-f]{64}$`)
+	reULID  = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
+	// reOrigin is the §7.5 origin line: memvoy.local/<install ULID>/<tenant UUID>.
+	reOrigin = regexp.MustCompile(`^memvoy\.local/[0-7][0-9A-HJKMNP-TV-Z]{25}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
+)
+
+// redactAttestation decodes a ledger.redact payload strictly: exactly the keys
+// payload_hash_redacted (64 lowercase hex) and command_id (ULID), plus an
+// optional reason_code string, and nothing else. It returns the match key.
+func redactAttestation(payload []byte) (string, bool) {
+	var m map[string]json.RawMessage
+	if json.Unmarshal(payload, &m) != nil {
+		return "", false
+	}
+	var ph, cmd string
+	for k, raw := range m {
+		var v string
+		if json.Unmarshal(raw, &v) != nil {
+			return "", false
+		}
+		switch k {
+		case "payload_hash_redacted":
+			ph = v
+		case "command_id":
+			cmd = v
+		case "reason_code":
+		case "kind": // every ledgered payload names its kind (specs/m02-ledger-formats.md)
+			if v != RedactKind {
+				return "", false
+			}
+		default:
+			return "", false
+		}
+	}
+	if !reHex64.MatchString(ph) || !reULID.MatchString(cmd) {
+		return "", false
+	}
+	return ph + " " + cmd, true
 }
 
 var reKind = regexp.MustCompile(`^[a-z][a-z_]*(\.[a-z][a-z_]*)*$`)
@@ -92,7 +128,11 @@ type Result struct {
 	Head        ledger.Hash
 	Root        ledger.Hash
 	Checkpoints int // signed checkpoints matched
-	Redactions  []Redaction
+	// SignedThrough is the largest tree size covered by a matched checkpoint
+	// (0 when none). Entries at seq >= SignedThrough are internally consistent
+	// but not proven: anyone holding the export could have rewritten them.
+	SignedThrough uint64
+	Redactions    []Redaction
 }
 
 // Options configures Export.
@@ -104,6 +144,9 @@ type Options struct {
 	// Origin is the log being verified: memvoy.local/<install ULID>/<tenant>.
 	// Required when Checkpoints are given; its tenant must match the entries.
 	Origin string
+	// AllowUnsignedTail lets a ledger.redact entry beyond the last checkpoint
+	// attest a redaction. Off by default: only signed history attests.
+	AllowUnsignedTail bool
 }
 
 type checkpoint struct {
@@ -119,11 +162,12 @@ func Export(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 		return Result{}, err
 	}
 	var (
-		res     Result
-		pending = map[string]uint64{} // redactions not yet matched by a ledger.redact entry
-		head    *ledger.Head
-		next    = 0 // index into cps
-		br      = bufio.NewReaderSize(r, 64<<10)
+		res      Result
+		pending  = map[string]uint64{} // redacted payload+command -> seq of the redacted entry
+		attested = map[string]uint64{} // payload+command -> seq of the earliest ledger.redact naming it
+		head     *ledger.Head
+		next     = 0 // index into cps
+		br       = bufio.NewReaderSize(r, 64<<10)
 	)
 	for seq := uint64(0); ; seq++ {
 		if seq%1024 == 0 {
@@ -151,7 +195,7 @@ func Export(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 		}
 		fail := func(c Code, msg string) error { return &Failure{Code: c, Seq: seq, Kind: kind, Msg: msg} }
 		if head == nil {
-			if len(cps) > 0 && !strings.HasSuffix(opts.Origin, "/"+l.Entry.Tenant) {
+			if len(cps) > 0 && originTenant(opts.Origin) != l.Entry.Tenant {
 				return Result{}, fail(CodeTenantMismatch, "entries belong to another tenant than the checkpoint origin")
 			}
 			head = ledger.NewHead(l.Entry.Tenant)
@@ -177,9 +221,10 @@ func Export(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 			return Result{}, fail(CodeEntryChanged, "entry changed (stored entry hash mismatch)")
 		}
 		if l.Entry.Kind == RedactKind && l.Payload != nil {
-			var rec redactRecord
-			if json.Unmarshal(l.Payload.Bytes, &rec) == nil {
-				delete(pending, rec.PayloadHashRedacted+" "+rec.CommandID)
+			if key, ok := redactAttestation(l.Payload.Bytes); ok {
+				if _, seen := attested[key]; !seen {
+					attested[key] = seq
+				}
 			}
 		}
 		head.Range.Append(l.EntryHash)
@@ -191,6 +236,7 @@ func Export(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 				return Result{}, &Failure{Code: CodeCheckpointMismatch, Seq: cp.Size, Msg: "checkpoint mismatch (signed root or chain head differs from the export)"}
 			}
 			res.Checkpoints++
+			res.SignedThrough = cp.Size
 			next++
 		}
 	}
@@ -201,20 +247,24 @@ func Export(ctx context.Context, r io.Reader, opts Options) (Result, error) {
 		return Result{}, &Failure{Code: CodeExportTruncated, Seq: cps[next].cp.Size,
 			Msg: fmt.Sprintf("export ends at %d entries, before this signed checkpoint", head.NextSeq)}
 	}
-	if len(pending) > 0 {
-		first := ^uint64(0)
-		for _, seq := range pending {
-			first = min(first, seq)
+	first := ^uint64(0)
+	for key, seq := range pending {
+		at, ok := attested[key]
+		if ok && (at < res.SignedThrough || opts.AllowUnsignedTail) {
+			continue
 		}
+		first = min(first, seq)
+	}
+	if first != ^uint64(0) {
 		return Result{}, &Failure{Code: CodeRedactionUnattested, Seq: first,
-			Msg: "payload redacted without a matching ledger.redact entry"}
+			Msg: "payload redacted without a matching ledger.redact entry in signed history"}
 	}
 	res.Entries, res.Head, res.Root = head.NextSeq, head.Hash, head.Range.Root()
 	return res, nil
 }
 
 func openCheckpoints(opts Options) ([]checkpoint, error) {
-	if len(opts.Checkpoints) > 0 && (opts.Trusted == nil || opts.Origin == "") {
+	if len(opts.Checkpoints) > 0 && (opts.Trusted == nil || originTenant(opts.Origin) == "") {
 		return nil, ErrConfig
 	}
 	var out []checkpoint
@@ -249,7 +299,16 @@ func noteBody(msg []byte) string {
 
 var errLineTooLong = errors.New("verify: line too long")
 
-// ErrConfig means checkpoints were given without trusted keys or an origin.
+// originTenant returns the tenant of a well-formed origin, or "".
+func originTenant(origin string) string {
+	m := reOrigin.FindStringSubmatch(origin)
+	if m == nil {
+		return ""
+	}
+	return m[1]
+}
+
+// ErrConfig means checkpoints were given without trusted keys or a valid origin.
 var ErrConfig = errors.New("verify: checkpoints need trusted keys and an origin")
 
 // readLine returns one line without its trailing newline. A final line

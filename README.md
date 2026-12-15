@@ -13,7 +13,7 @@ Memvoy stores metadata only: ids, keyed hashes, versions, lineage, reads and act
 | `python/memvoy/` | Python SDK (`pip install memvoy`) |
 | `python/memvoy_connectors/` | Store connectors and their contract test kit |
 | `go/ledger/` | Ledger format: canonical JSON, hashing, chain, Merkle root, signed checkpoints, verify |
-| `go/cmd/memvoy-verify/` | Checks a ledger export for tampering: `memvoy-verify [--key K --origin O --checkpoint F]... export.jsonl` |
+| `go/cmd/memvoy-verify/` | Checks a ledger export for tampering (see below) |
 
 ## Development
 
@@ -21,3 +21,17 @@ Memvoy stores metadata only: ids, keyed hashes, versions, lineage, reads and act
 cd python && pip install -e ".[dev]" && ruff check . && pytest
 cd go && go vet ./... && go test ./...
 ```
+
+## Verifying a ledger export
+
+```sh
+memvoy-verify --key <verifier key> --origin memvoy.local/<install>/<tenant> --checkpoint <tree_size>.note export.jsonl
+```
+
+| Exit | Meaning |
+|---|---|
+| 0 | Every entry is consistent and covered by a signed checkpoint from a trusted key |
+| 1 | Verification failed: stdout names the entry (`FAIL entry seq=N kind=K: ...`), stderr has a stable code |
+| 2 | Usage or I/O error |
+| 3 | Consistent, but entries after the last signed checkpoint (or all entries, if none was given) are not proven: anyone holding the export could have produced them. `--allow-unsigned-tail` turns this into 0 |
+

@@ -54,6 +54,26 @@ const RedactCommand = "01JF4B7Q2W8C1N3P5R7T9V0X2Z"
 // export and a ledger.redact entry recording it is appended after entry n-1,
 // so the export has n + len(redact) entries.
 func Generate(n int, checkpointSizes []int, redact map[int]bool) (*Ledger, error) {
+	return GenerateWith(Config{N: n, Checkpoints: checkpointSizes, Redact: redact})
+}
+
+// Config controls GenerateWith.
+type Config struct {
+	N           int
+	Checkpoints []int        // tree sizes to sign (up to N + len(Redact))
+	Redact      map[int]bool // seqs whose payloads are redacted
+	// RedactDoc renders a ledger.redact payload; nil uses the correct form.
+	RedactDoc func(payloadHash ledger.Hash, command string) string
+}
+
+// GenerateWith is Generate with full control.
+func GenerateWith(cfg Config) (*Ledger, error) {
+	n, checkpointSizes, redact := cfg.N, cfg.Checkpoints, cfg.Redact
+	if cfg.RedactDoc == nil {
+		cfg.RedactDoc = func(h ledger.Hash, cmd string) string {
+			return fmt.Sprintf(`{"payload_hash_redacted":%q,"command_id":%q,"reason_code":"test"}`, h, cmd)
+		}
+	}
 	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize) // test-only key
 	signer, err := ledger.NewSigner(KeyName, seed)
 	if err != nil {
@@ -79,7 +99,7 @@ func Generate(n int, checkpointSizes []int, redact map[int]bool) (*Ledger, error
 		doc := payloadDoc(kind, i, Canary)
 		if i >= n {
 			kind = "ledger.redact"
-			doc = fmt.Sprintf(`{"payload_hash_redacted":%q,"command_id":%q,"reason_code":"test"}`, redactions[i-n], RedactCommand)
+			doc = cfg.RedactDoc(redactions[i-n], RedactCommand)
 		}
 		p, err := ledger.NewPayload([]byte(doc), salts)
 		if err != nil {

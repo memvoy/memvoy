@@ -33,12 +33,17 @@ func runCLI(t *testing.T, stdin []byte, args ...string) (int, string, string) {
 }
 
 func TestCLI(t *testing.T) {
-	l, err := testledger.Generate(200, []int{100, 200}, map[int]bool{50: true})
+	l, err := testledger.Generate(200, []int{100, 201}, map[int]bool{50: true}) // + 1 ledger.redact entry
 	if err != nil {
 		t.Fatal(err)
 	}
 	export := write(t, "export.jsonl", l.Export)
-	cp1, cp2 := write(t, "100.note", l.Checkpoints[0]), write(t, "200.note", l.Checkpoints[1])
+	cp1, cp2 := write(t, "100.note", l.Checkpoints[0]), write(t, "201.note", l.Checkpoints[1])
+	onlyCP1 := []string{"--key", l.VerifierKey, "--origin", testledger.Origin, "--checkpoint", cp1}
+	plain, err := testledger.Generate(150, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
 	withCP := []string{"--key", l.VerifierKey, "--origin", testledger.Origin, "--checkpoint", cp1, "--checkpoint", cp2}
 	flipped := append([]byte{}, l.Export...)
 	off := l.LineStarts[123] + 40
@@ -52,14 +57,17 @@ func TestCLI(t *testing.T) {
 		stdout string
 		stderr string
 	}{
-		{"ok with checkpoints", nil, append(withCP, export), exitOK, "OK entries=201 ", ""},
+		{"ok with checkpoints", nil, append(withCP, export), exitOK, "OK entries=201 signed_through=201 ", ""},
 		{"ok reports redaction", nil, append(withCP, export), exitOK, "REDACTED entry seq=50 by " + testledger.RedactCommand, ""},
-		{"ok without checkpoints warns", nil, []string{export}, exitOK, "NOTE no signed checkpoint", ""},
-		{"stdin", l.Export, []string{"-"}, exitOK, "OK entries=201 ", ""},
-		{"flipped byte names entry", flipped, []string{"-"}, exitFailed, "FAIL entry seq=123 kind=", "entry_changed"},
-		{"truncated tail with checkpoint", l.Export[:l.LineStarts[150]], append(withCP, "-"), exitFailed, "FAIL checkpoint tree_size=200: export ends at 150 entries", "export_truncated"},
+		{"redaction attested only in unsigned tail", nil, append(append([]string{}, onlyCP1...), export), exitFailed, "", "redaction_unattested"},
+		{"no checkpoint at all", plain.Export, []string{"-"}, exitIncomplete, "UNSIGNED entries=0..149 not covered by any checkpoint\nNOTE no signed checkpoint: this proves only internal consistency; anyone could have produced this export", "unsigned_tail"},
+		{"no checkpoint, tail allowed", plain.Export, []string{"--allow-unsigned-tail", "-"}, exitOK, "OK entries=150 signed_through=0", ""},
+		{"flipped byte names entry", flipped, append(withCP, "-"), exitFailed, "FAIL entry seq=123 kind=", "entry_changed"},
+		{"truncated tail with checkpoint", l.Export[:l.LineStarts[150]], append(withCP, "-"), exitFailed, "FAIL checkpoint tree_size=201: export ends at 150 entries", "export_truncated"},
 		{"checkpoint without key", nil, []string{"--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
 		{"checkpoint without origin", nil, []string{"--key", l.VerifierKey, "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
+		{"key without checkpoint", nil, []string{"--key", l.VerifierKey, "--origin", testledger.Origin, export}, exitUsage, "", "usage_error"},
+		{"malformed origin", nil, []string{"--key", l.VerifierKey, "--origin", "memvoy.local/x/y", "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
 		{"bad key string", nil, []string{"--key", "nope", "--origin", testledger.Origin, "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
 		{"missing file", nil, []string{filepath.Join(t.TempDir(), "none.jsonl")}, exitUsage, "", "io_error"},
 		{"no arguments", nil, nil, exitUsage, "", "usage:"},
@@ -71,5 +79,22 @@ func TestCLI(t *testing.T) {
 				t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errs)
 			}
 		})
+	}
+}
+
+func TestCLIForkAfterLastCheckpoint(t *testing.T) {
+	l, err := testledger.Generate(200, []int{100}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fork, err := testledger.Fork(l.Export[:l.LineStarts[100]], 100)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp := write(t, "100.note", l.Checkpoints[0])
+	code, out, errs := runCLI(t, fork, "--key", l.VerifierKey, "--origin", testledger.Origin, "--checkpoint", cp, "-")
+	if code != exitIncomplete || !strings.Contains(out, "UNSIGNED entries=100..199 not covered by any checkpoint") ||
+		strings.Contains(out, "OK ") || !strings.Contains(errs, "unsigned_tail") {
+		t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errs)
 	}
 }

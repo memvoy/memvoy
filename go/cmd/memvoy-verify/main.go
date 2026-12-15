@@ -2,10 +2,13 @@
 // altered: every payload, entry and chain link, and optionally the signed
 // checkpoints that cover it (design §7.8).
 //
-//	memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... EXPORT.jsonl|-
+//	memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]...
+//	              [--allow-unsigned-tail] EXPORT.jsonl|-
 //
 // Results go to stdout; on failure a stable code goes to stderr. Exit status:
-// 0 verified, 1 verification failed, 2 usage or I/O error.
+// 0 verified and every entry covered by a signed checkpoint, 1 verification
+// failed, 2 usage or I/O error, 3 consistent but some entries are not covered
+// by any signed checkpoint (0 instead with --allow-unsigned-tail).
 package main
 
 import (
@@ -26,6 +29,9 @@ const (
 	exitOK     = 0
 	exitFailed = 1
 	exitUsage  = 2
+	// exitIncomplete: the export is consistent, but entries past the last
+	// signed checkpoint are not proven.
+	exitIncomplete = 3
 )
 
 type multiFlag []string
@@ -47,8 +53,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Var(&keys, "key", "trusted checkpoint verifier key (name+hash+base64), repeatable")
 	fs.Var(&checkpoints, "checkpoint", "signed checkpoint note file, repeatable")
 	origin := fs.String("origin", "", "log origin the checkpoints must name: memvoy.local/<install>/<tenant>")
+	allowTail := fs.Bool("allow-unsigned-tail", false, "exit 0 even if entries after the last checkpoint are unsigned")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... EXPORT.jsonl|-")
+		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--allow-unsigned-tail] EXPORT.jsonl|-")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
@@ -59,6 +66,7 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		return exitUsage
 	}
 	opts, err := options(keys, checkpoints, *origin)
+	opts.AllowUnsignedTail = *allowTail
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "usage_error")
 		return exitUsage
@@ -82,6 +90,9 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", fail.Error())
 		_, _ = fmt.Fprintln(stderr, fail.Code)
 		return exitFailed
+	case errors.Is(err, verify.ErrConfig):
+		_, _ = fmt.Fprintln(stderr, "usage_error")
+		return exitUsage
 	case err != nil:
 		_, _ = fmt.Fprintln(stderr, "io_error")
 		return exitUsage
@@ -89,10 +100,20 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	for _, r := range res.Redactions {
 		_, _ = fmt.Fprintf(stdout, "REDACTED entry seq=%d by %s\n", r.Seq, r.RedactedBy)
 	}
-	_, _ = fmt.Fprintf(stdout, "OK entries=%d head=%s root=%s checkpoints=%d redactions=%d\n",
-		res.Entries, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
-	if res.Checkpoints == 0 {
-		_, _ = fmt.Fprintln(stdout, "NOTE no signed checkpoint checked: removing entries from the end of the export would not be detected")
+	complete := res.SignedThrough == res.Entries
+	if complete || *allowTail {
+		_, _ = fmt.Fprintf(stdout, "OK entries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
+			res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
+	}
+	if !complete {
+		_, _ = fmt.Fprintf(stdout, "UNSIGNED entries=%d..%d not covered by any checkpoint\n", res.SignedThrough, res.Entries-1)
+		if res.SignedThrough == 0 {
+			_, _ = fmt.Fprintln(stdout, "NOTE no signed checkpoint: this proves only internal consistency; anyone could have produced this export")
+		}
+		if !*allowTail {
+			_, _ = fmt.Fprintln(stderr, "unsigned_tail")
+			return exitIncomplete
+		}
 	}
 	return exitOK
 }
@@ -101,6 +122,9 @@ func options(keys, files []string, origin string) (verify.Options, error) {
 	opts := verify.Options{Origin: origin}
 	if len(files) > 0 && (len(keys) == 0 || origin == "") {
 		return opts, errors.New("checkpoints need --key and --origin")
+	}
+	if len(files) == 0 && (len(keys) > 0 || origin != "") {
+		return opts, errors.New("--key and --origin need --checkpoint")
 	}
 	var vs []note.Verifier
 	for _, k := range keys {
