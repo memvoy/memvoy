@@ -5,18 +5,18 @@
   "type": "object",
   "x-memvoy-open": true,
   "properties": {
-    "schema_version": {"type": "integer", "minimum": 1},
+    "schema_version": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
     "producer": {
       "type": "object",
       "x-memvoy-open": true,
       "properties": {
         "id": {"$ref": "defs.json#/$defs/ulid"},
         "kind": {"enum": ["sdk", "connector", "executor"]},
-        "agent": {"type": "string", "minLength": 1, "maxLength": 128},
+        "agent": {"$ref": "defs.json#/$defs/agent_name"},
         "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
         "host_hash": {"$ref": "defs.json#/$defs/keyed_hash"},
         "started_at": {"$ref": "defs.json#/$defs/timestamp"},
-        "max_buffer_events": {"type": "integer", "minimum": 0}
+        "max_buffer_events": {"$ref": "defs.json#/$defs/uint53"}
       },
       "required": ["id", "kind", "sdk", "host_hash", "started_at", "max_buffer_events"],
       "if": {"properties": {"kind": {"const": "sdk"}}},
@@ -35,11 +35,7 @@
       },
       "required": ["seq_from", "seq_to", "highest_seq_assigned", "sent_at", "priority"]
     },
-    "events": {
-      "type": "array",
-      "maxItems": 500,
-      "items": {"$ref": "#/$defs/wire_event"}
-    },
+    "events": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/wire_event"}},
     "close": {
       "type": "object",
       "properties": {"final_seq": {"$ref": "defs.json#/$defs/seq"}},
@@ -48,29 +44,110 @@
     }
   },
   "required": ["schema_version", "producer", "batch", "events"],
+  "$comment": "Envelope objects are open (design 5.14 rule 2) so newer SDKs can add fields, but the collector rebuilds the envelope from the fields named here before anything is persisted or ledgered; unknown envelope fields are dropped, never stored.",
+  "allOf": [
+    {
+      "if": {
+        "properties": {"producer": {"properties": {"kind": {"const": "sdk"}}, "required": ["kind"]}},
+        "required": ["producer"]
+      },
+      "then": {
+        "properties": {
+          "events": {
+            "items": {
+              "properties": {"kind": {"enum": ["run.start", "run.end", "memory.write", "memory.read", "tool.action"]}}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"producer": {"properties": {"kind": {"const": "connector"}}, "required": ["kind"]}},
+        "required": ["producer"]
+      },
+      "then": {
+        "properties": {
+          "events": {
+            "items": {
+              "properties": {
+                "kind": {"enum": ["store.observed", "version.observed", "record.absent", "reconcile.done", "gap"]}
+              },
+              "if": {"properties": {"kind": {"const": "gap"}}, "required": ["kind"]},
+              "then": {"properties": {"source": {"const": "connector"}}}
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {"producer": {"properties": {"kind": {"const": "executor"}}, "required": ["kind"]}},
+        "required": ["producer"]
+      },
+      "then": {"properties": {"events": {"items": {"properties": {"kind": {"enum": ["write.expect"]}}}}}}
+    }
+  ],
   "$defs": {
     "wire_event": {
       "description": "Any event a producer may send. Server-built kinds (producer.*, audit.*, ledger.*) are rejected here.",
       "type": "object",
       "required": ["seq", "kind", "ts"],
       "properties": {
-        "kind": {"enum": ["run.start", "run.end", "memory.write", "memory.read", "tool.action",
-                          "store.observed", "version.observed", "record.absent", "reconcile.done",
-                          "write.expect", "gap"]}
+        "kind": {
+          "enum": [
+            "run.start",
+            "run.end",
+            "memory.write",
+            "memory.read",
+            "tool.action",
+            "store.observed",
+            "version.observed",
+            "record.absent",
+            "reconcile.done",
+            "write.expect",
+            "gap"
+          ]
+        }
       },
       "allOf": [
         {"if": {"properties": {"kind": {"const": "run.start"}}}, "then": {"$ref": "events/run.start.json"}},
         {"if": {"properties": {"kind": {"const": "run.end"}}}, "then": {"$ref": "events/run.end.json"}},
-        {"if": {"properties": {"kind": {"const": "memory.write"}}}, "then": {"$ref": "events/memory.write.json"}},
-        {"if": {"properties": {"kind": {"const": "memory.read"}}}, "then": {"$ref": "events/memory.read.json"}},
-        {"if": {"properties": {"kind": {"const": "tool.action"}}}, "then": {"$ref": "events/tool.action.json"}},
-        {"if": {"properties": {"kind": {"const": "store.observed"}}}, "then": {"$ref": "events/store.observed.json"}},
-        {"if": {"properties": {"kind": {"const": "version.observed"}}}, "then": {"$ref": "events/version.observed.json"}},
-        {"if": {"properties": {"kind": {"const": "record.absent"}}}, "then": {"$ref": "events/record.absent.json"}},
-        {"if": {"properties": {"kind": {"const": "reconcile.done"}}}, "then": {"$ref": "events/reconcile.done.json"}},
-        {"if": {"properties": {"kind": {"const": "write.expect"}}}, "then": {"$ref": "events/write.expect.json"}},
+        {
+          "if": {"properties": {"kind": {"const": "memory.write"}}},
+          "then": {"$ref": "events/memory.write.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "memory.read"}}},
+          "then": {"$ref": "events/memory.read.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "tool.action"}}},
+          "then": {"$ref": "events/tool.action.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "store.observed"}}},
+          "then": {"$ref": "events/store.observed.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "version.observed"}}},
+          "then": {"$ref": "events/version.observed.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "record.absent"}}},
+          "then": {"$ref": "events/record.absent.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "reconcile.done"}}},
+          "then": {"$ref": "events/reconcile.done.json"}
+        },
+        {
+          "if": {"properties": {"kind": {"const": "write.expect"}}},
+          "then": {"$ref": "events/write.expect.json"}
+        },
         {"if": {"properties": {"kind": {"const": "gap"}}}, "then": {"$ref": "events/gap.json"}}
-      ]
+      ],
+      "unevaluatedProperties": false
     }
   }
 }

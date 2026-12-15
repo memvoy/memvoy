@@ -4,25 +4,33 @@
   "title": "audit.<action> (design 5.12): server-generated; the action is the kind suffix",
   "type": "object",
   "properties": {
-    "kind": {"enum": ["audit.view_content", "audit.view_source", "audit.login", "audit.logout",
-                      "audit.role_grant", "audit.role_revoke", "audit.token_create", "audit.token_revoke",
-                      "audit.connector_create", "audit.connector_update", "audit.resolver_register",
-                      "audit.verify_run", "audit.export", "audit.config_change"]},
+    "kind": {
+      "enum": [
+        "audit.view_content",
+        "audit.view_source",
+        "audit.login",
+        "audit.logout",
+        "audit.role_grant",
+        "audit.role_revoke",
+        "audit.token_create",
+        "audit.token_revoke",
+        "audit.connector_create",
+        "audit.connector_update",
+        "audit.resolver_register",
+        "audit.verify_run",
+        "audit.export",
+        "audit.config_change"
+      ]
+    },
     "actor": {
       "type": "object",
-      "properties": {
-        "type": {"enum": ["user", "system", "agent"]},
-        "id": {"$ref": "../defs.json#/$defs/ulid"}
-      },
+      "properties": {"type": {"enum": ["user", "system", "agent"]}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
       "required": ["type", "id"],
       "additionalProperties": false
     },
     "target": {
       "type": "object",
-      "properties": {
-        "type": {"$ref": "../defs.json#/$defs/key_name"},
-        "id": {"$ref": "../defs.json#/$defs/ulid"}
-      },
+      "properties": {"type": {"$ref": "../defs.json#/$defs/key_name"}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
       "required": ["type", "id"],
       "additionalProperties": false
     },

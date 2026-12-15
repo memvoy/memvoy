@@ -9,14 +9,25 @@
     "seq_from": {"$ref": "../defs.json#/$defs/seq"},
     "seq_to": {"$ref": "../defs.json#/$defs/seq"},
     "highest_seq_assigned": {"$ref": "../defs.json#/$defs/seq"},
-    "count": {"type": "integer", "minimum": 0},
-    "duplicates": {"type": "integer", "minimum": 0},
+    "count": {"$ref": "../defs.json#/$defs/uint53"},
+    "duplicates": {"$ref": "../defs.json#/$defs/uint53"},
     "dropped": {"$ref": "../defs.json#/$defs/seq_ranges"},
     "sent_at": {"$ref": "../defs.json#/$defs/timestamp"},
     "received_at": {"$ref": "../defs.json#/$defs/timestamp"},
     "token_id": {"$ref": "../defs.json#/$defs/ulid"}
   },
-  "required": ["kind", "producer_ulid", "seq_from", "seq_to", "highest_seq_assigned", "count",
-               "duplicates", "dropped", "sent_at", "received_at", "token_id"],
+  "required": [
+    "kind",
+    "producer_ulid",
+    "seq_from",
+    "seq_to",
+    "highest_seq_assigned",
+    "count",
+    "duplicates",
+    "dropped",
+    "sent_at",
+    "received_at",
+    "token_id"
+  ],
   "additionalProperties": false
 }

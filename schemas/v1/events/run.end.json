@@ -7,10 +7,12 @@
   "properties": {
     "kind": {"const": "run.end"},
     "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
-    "parent_run_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"},
     "status": {"enum": ["ok", "error", "cancelled", "unknown"]},
     "error_class": {"$ref": "../defs.json#/$defs/class_name"}
   },
   "required": ["kind", "run", "status"],
-  "unevaluatedProperties": false
+  "unevaluatedProperties": false,
+  "if": {"properties": {"status": {"const": "ok"}}, "required": ["status"]},
+  "then": {"not": {"required": ["error_class"]}}
 }

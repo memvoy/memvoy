@@ -7,8 +7,22 @@
   "properties": {
     "kind": {"const": "memory.write"},
     "store": {"$ref": "../defs.json#/$defs/store"},
-    "op": {"enum": ["add", "update", "delete", "delete_all", "reset", "create_event", "batch_create",
-                    "batch_update", "batch_delete", "put", "file_edit", "commit"]},
+    "op": {
+      "enum": [
+        "add",
+        "update",
+        "delete",
+        "delete_all",
+        "reset",
+        "create_event",
+        "batch_create",
+        "batch_update",
+        "batch_delete",
+        "put",
+        "file_edit",
+        "commit"
+      ]
+    },
     "scope": {"$ref": "../defs.json#/$defs/scope"},
     "inputs": {
       "type": "array",
@@ -19,7 +33,7 @@
           "role": {"enum": ["user", "assistant", "system", "tool", "document"]},
           "hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
           "fps": {"$ref": "../defs.json#/$defs/fingerprints"},
-          "len": {"type": "integer", "minimum": 0}
+          "len": {"$ref": "../defs.json#/$defs/uint53"}
         },
         "required": ["role", "hash", "len"],
         "additionalProperties": false
@@ -32,7 +46,7 @@
         "type": "object",
         "properties": {
           "kind": {"$ref": "../defs.json#/$defs/key_name"},
-          "ref": {"type": "string", "minLength": 1, "maxLength": 256},
+          "ref": {"$ref": "../defs.json#/$defs/native"},
           "resolver": {"$ref": "../defs.json#/$defs/key_name"}
         },
         "required": ["kind", "ref"],
@@ -58,7 +72,7 @@
             "required": ["key_hash", "value_hash"],
             "additionalProperties": false
           },
-          "native_version_ref": {"type": "string", "minLength": 1, "maxLength": 256}
+          "native_version_ref": {"$ref": "../defs.json#/$defs/ref_token"}
         },
         "required": ["native_id", "event"],
         "additionalProperties": false
@@ -67,10 +81,10 @@
     "model": {
       "type": "object",
       "properties": {
-        "llm": {"type": "string", "maxLength": 128},
-        "prompt_version": {"type": "string", "maxLength": 128},
-        "embedder": {"type": "string", "maxLength": 128},
-        "store_lib_version": {"type": "string", "maxLength": 128}
+        "llm": {"$ref": "../defs.json#/$defs/model_label"},
+        "prompt_version": {"$ref": "../defs.json#/$defs/model_label"},
+        "embedder": {"$ref": "../defs.json#/$defs/model_label"},
+        "store_lib_version": {"$ref": "../defs.json#/$defs/model_label"}
       },
       "additionalProperties": false
     },
@@ -79,5 +93,7 @@
     "error_class": {"$ref": "../defs.json#/$defs/class_name"}
   },
   "required": ["kind", "store", "op", "status"],
-  "unevaluatedProperties": false
+  "unevaluatedProperties": false,
+  "if": {"properties": {"status": {"const": "ok"}}, "required": ["status"]},
+  "then": {"not": {"required": ["error_class"]}}
 }

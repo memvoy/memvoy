@@ -1,0 +1,8 @@
+{
+  "seq": 17,
+  "kind": "run.start",
+  "ts": "2026-12-12T15:02:11.204113Z",
+  "agent": "support",
+  "run": {"ref": "CANARY the user told the agent their card number", "link_source": "explicit"},
+  "framework": "none"
+}

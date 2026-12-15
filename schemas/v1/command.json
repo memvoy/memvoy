@@ -17,12 +17,12 @@
       "items": {
         "type": "object",
         "properties": {
-          "step": {"type": "integer", "minimum": 1},
+          "step": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
           "op": {"enum": ["ping", "restore", "erase", "purge_history", "probe", "redact", "merge", "relink"]},
           "store_id": {"$ref": "defs.json#/$defs/ulid"},
           "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
           "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
-          "to_version_ref": {"type": "string", "minLength": 1, "maxLength": 256},
+          "to_version_ref": {"$ref": "defs.json#/$defs/ref_token"},
           "expect": {
             "type": "object",
             "properties": {
@@ -48,9 +48,9 @@
         "properties": {
           "by": {"$ref": "defs.json#/$defs/ulid"},
           "at": {"$ref": "defs.json#/$defs/timestamp"},
-          "reason": {"type": "string", "maxLength": 512}
+          "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]}
         },
-        "required": ["by", "at"],
+        "required": ["by", "at", "reason_code"],
         "additionalProperties": false
       }
     },
@@ -58,7 +58,19 @@
     "not_after": {"$ref": "defs.json#/$defs/timestamp"},
     "nonce": {"$ref": "defs.json#/$defs/nonce16"}
   },
-  "required": ["v", "id", "tenant", "aud", "kind", "plan_hash", "steps", "requested_by", "approvals",
-               "issued_at", "not_after", "nonce"],
+  "required": [
+    "v",
+    "id",
+    "tenant",
+    "aud",
+    "kind",
+    "plan_hash",
+    "steps",
+    "requested_by",
+    "approvals",
+    "issued_at",
+    "not_after",
+    "nonce"
+  ],
   "additionalProperties": false
 }

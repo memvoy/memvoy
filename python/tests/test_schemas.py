@@ -58,16 +58,46 @@ def _object_nodes(node, where="#"):
             yield from _object_nodes(v, f"{where}/{i}")
 
 
-CLOSERS = ("additionalProperties", "unevaluatedProperties", "x-memvoy-open", "x-memvoy-mixin", "allOf")
+EXEMPT = ("x-memvoy-open", "x-memvoy-mixin")
+
+
+def _resolve(ref: str, here: pathlib.Path) -> dict:
+    file, _, frag = ref.partition("#")
+    doc = _load((here.parent / file).resolve()) if file else _load(here)
+    for part in frag.strip("/").split("/") if frag else []:
+        doc = doc[part]
+    return doc
+
+
+def _allows_strings(schema, here: pathlib.Path) -> bool:
+    if schema is False:
+        return False
+    if schema is True or not isinstance(schema, dict):
+        return True
+    if "$ref" in schema:
+        return _allows_strings(_resolve(schema["$ref"], here), here)
+    t = schema.get("type")
+    if t is None:
+        return not ("const" in schema or "enum" in schema)
+    return t == "string" or (isinstance(t, list) and "string" in t)
 
 
 @pytest.mark.parametrize("path", SCHEMA_FILES, ids=_rel)
 def test_objects_are_closed(path):
-    """No-text rule (design 5.2): bodies are allowlists, so a stray field cannot carry text."""
+    """No-text rule (design 5.2): every object is an allowlist, so a stray field cannot carry text.
+
+    Allowed: additionalProperties or unevaluatedProperties false; a map whose keys are constrained
+    by propertyNames and whose values cannot be strings; or an explicit x-memvoy-open / mixin marker.
+    """
     for where, node in _object_nodes(_load(path)):
-        assert any(k in node for k in CLOSERS), f"{_rel(path)} {where}: object is not closed"
-        if node.get("additionalProperties") is True or node.get("unevaluatedProperties") is True:
-            pytest.fail(f"{_rel(path)} {where}: explicitly open object without x-memvoy-open")
+        if any(node.get(k) for k in EXEMPT):
+            continue
+        if node.get("additionalProperties") is False or node.get("unevaluatedProperties") is False:
+            continue
+        ap = node.get("additionalProperties")
+        if isinstance(ap, dict) and "propertyNames" in node and not _allows_strings(ap, path):
+            continue
+        pytest.fail(f"{_rel(path)} {where}: object is not closed")
 
 
 def test_open_markers_only_on_batch_envelope():
@@ -77,7 +107,8 @@ def test_open_markers_only_on_batch_envelope():
     assert opened == [("batch", "#"), ("batch", "#/properties/producer"), ("batch", "#/properties/batch")]
 
 
-EXAMPLE_FILES = sorted(EXAMPLES.rglob("*.json"))
+EXAMPLE_FILES = sorted(p for p in EXAMPLES.rglob("*.json") if p.parent != EXAMPLES)
+EXPECTED = _load(EXAMPLES / "invalid-expected.json")
 
 
 def _example_id(path: pathlib.Path) -> str:
@@ -99,7 +130,20 @@ def test_example(path):
         assert not errors, [e.message for e in errors]
     else:
         assert path.name.startswith("invalid-")
-        assert errors, f"{_example_id(path)} should be rejected"
+        want = EXPECTED[_example_id(path)]
+        got = {(e.json_path, e.validator) for e in _flatten(errors)}
+        assert (want["json_path"], want["validator"]) in got, sorted(got)
+
+
+def _flatten(errors):
+    for e in errors:
+        yield e
+        yield from _flatten(e.context or [])
+
+
+def test_expected_errors_match_fixtures():
+    invalid = {_example_id(p) for p in EXAMPLE_FILES if p.name.startswith("invalid-")}
+    assert set(EXPECTED) == invalid
 
 
 def test_rejection_messages_never_echo_canary_values():
@@ -108,9 +152,11 @@ def test_rejection_messages_never_echo_canary_values():
     jsonschema puts the offending instance into .message, so the collector must log only
     error paths and keywords. This test pins the safe fields the collector will use.
     """
-    v = _validator("batch")
-    for path in EXAMPLES.joinpath("batch").glob("invalid-*.json"):
-        for e in v.iter_errors(_load(path)):
+    for path in EXAMPLE_FILES:
+        if not path.name.startswith("invalid-"):
+            continue
+        v = _validator(path.parent.relative_to(EXAMPLES).as_posix())
+        for e in _flatten(v.iter_errors(_load(path))):
             safe = f"{e.json_path} {e.validator}"
             assert CANARY not in safe
 
