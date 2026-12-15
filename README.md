@@ -29,6 +29,16 @@ cd go && go vet ./... && go test ./...
 memvoy-verify --key <verifier key> --origin memvoy.local/<install>/<tenant> --checkpoint <tree_size>.note export.jsonl
 ```
 
+To check anchored storage from the last anchored checkpoint instead of seq 0, copy the anchor objects locally and run:
+
+```sh
+memvoy-verify --key <verifier key valid at that checkpoint> --origin memvoy.local/<install>/<tenant> \
+  --from-checkpoint checkpoints/<size>.note --range checkpoints/<size>.range \
+  --checkpoint checkpoints/<later size>.note --segments segments/
+```
+
+`--segments` reads every `<first>-<last>.jsonl.zst` object in the directory (regular files only; they must be contiguous) instead of an export. `--from-checkpoint` also works with an export file. With `--from-checkpoint`, `--key` must name the keys trusted at that checkpoint (after any earlier key rotation), and `--checkpoint` files older than it are rejected as a usage error: they cannot be checked from there. Every verdict line then carries `from=<size>`, because the run proves only what follows that checkpoint.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Every entry is consistent and covered by a signed checkpoint from a trusted key |
