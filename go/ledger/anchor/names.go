@@ -10,9 +10,10 @@ package anchor
 import (
 	"errors"
 	"fmt"
-	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/memvoy/memvoy/go/ledger"
 )
 
 // Object kinds under <install>/<tenant>/.
@@ -37,16 +38,10 @@ type Object struct {
 	KeyName  string // key
 }
 
-var (
-	reInstall = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
-	reTenant  = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
-	// reKeyName: signed-note key name rules (printable, no space, no '+'),
-	// and no '/' or '\' so a key name is always one path segment.
-	reKeyName = regexp.MustCompile(`^[\x21-\x2A\x2C-\x2E\x30-\x5B\x5D-\x7E]{1,128}$`)
-)
-
+// prefix validates install and tenant with the same rule as the checkpoint
+// origin line (ledger.Origin), so anchors and checkpoints name the same log.
 func prefix(install, tenant string) (string, error) {
-	if !reInstall.MatchString(install) || !reTenant.MatchString(tenant) {
+	if _, err := ledger.Origin(install, tenant); err != nil {
 		return "", ErrName
 	}
 	return install + "/" + tenant + "/", nil
@@ -93,7 +88,7 @@ func KeyName(install, tenant, keyName string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	if !reKeyName.MatchString(keyName) {
+	if !ledger.ValidKeyName(keyName) {
 		return "", ErrName
 	}
 	return p + "keys/" + keyName + ".pub", nil

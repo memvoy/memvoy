@@ -80,7 +80,7 @@ func ParseRange(b []byte, cp ledger.Checkpoint) (ledger.CompactRange, error) {
 // MarshalKey renders a keys/<name>.pub object: the C2SP signed-note
 // verifier key (name+keyid+base64(0x01‖pub)) and a newline.
 func MarshalKey(name string, pub ed25519.PublicKey) ([]byte, error) {
-	if !reKeyName.MatchString(name) {
+	if !ledger.ValidKeyName(name) {
 		return nil, ErrKeyFile
 	}
 	vkey, err := note.NewEd25519VerifierKey(name, pub)
