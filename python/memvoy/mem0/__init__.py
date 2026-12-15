@@ -1,0 +1,514 @@
+"""Mem0 OSS 2.x drop-in classes (design 9.3): `from memvoy.mem0 import Memory, AsyncMemory`.
+
+Both subclass Mem0's own classes, so `Memory.from_config(...)` and `isinstance(m, mem0.Memory)` keep
+working. Every override calls the store first, untouched, then records a metadata-only event on a
+best-effort basis and returns the store's own result object. A store exception is recorded by class
+name and re-raised unchanged. Reads that fail are not recorded (memory.read has no error status).
+`history()` is not captured (administrative read).
+
+get_all records at most 1,000 results; the count of the rest is not sent (schema v1 has no field for
+it; a schema v2 candidate).
+"""
+
+from __future__ import annotations
+
+import contextlib
+import importlib.metadata
+from typing import Any
+
+import mem0  # type: ignore[import-untyped]  # Mem0 ships no type information
+
+from .. import _context, _events, _storeref
+from .._config import Settings
+from .._errors import HashInputError
+from .._keys import Hasher
+from .._ulid import new_ulid
+
+MAX_RESULTS = 1000
+MAX_INPUTS = 1000
+ROLES = frozenset({"user", "assistant", "system", "tool"})
+EVENTS = frozenset({"ADD", "UPDATE", "DELETE", "NONE"})
+SCOPE_KEYS = ("user_id", "agent_id", "run_id")
+SCORE_DETAILS = {"semantic_score": "vector", "bm25_score": "bm25"}  # Mem0 2.x explain keys -> schema
+
+try:
+    MEM0_VERSION = importlib.metadata.version("mem0ai")
+except importlib.metadata.PackageNotFoundError:  # pragma: no cover - vendored or renamed install
+    MEM0_VERSION = "unknown"
+
+__all__ = ["AsyncMemory", "Memory"]
+
+
+# ---- shared capture helpers --------------------------------------------------------------------
+
+
+def _store(memory: Any, settings: Settings, hasher: Hasher) -> dict[str, str]:
+    cached = getattr(memory, "_memvoy_store", None)
+    if isinstance(cached, dict):
+        return cached
+    vs = memory.config.vector_store
+    ref = _storeref.store_ref(vs.provider, vs.config, hasher, settings.store_ref)
+    store = {"kind": "mem0", "ref": ref}
+    memory._memvoy_store = store
+    return store
+
+
+def _model(memory: Any, hasher: Hasher, prompt: object) -> dict[str, str]:
+    config = memory.config
+    out: dict[str, str] = {}
+
+    def provider_model(part: Any) -> str | None:
+        model = (getattr(part, "config", None) or {}).get("model") if part is not None else None
+        provider = getattr(part, "provider", None)
+        return _events.label(f"{provider}/{model}" if model else provider)
+
+    llm = provider_model(getattr(config, "llm", None))
+    embedder = provider_model(getattr(config, "embedder", None))
+    custom = prompt if isinstance(prompt, str) and prompt else getattr(memory, "custom_instructions", None)
+    if isinstance(custom, str) and custom:
+        prompt_version = _events.label("custom:" + hasher.content(custom))
+    else:
+        prompt_version = _events.label(f"mem0-{MEM0_VERSION}:default")
+    for key, value in (
+        ("llm", llm),
+        ("prompt_version", prompt_version),
+        ("embedder", embedder),
+        ("store_lib_version", _events.label(f"mem0ai {MEM0_VERSION}")),
+    ):
+        if value is not None:
+            out[key] = value
+    return out
+
+
+def _entity(value: object) -> object:
+    """Scope values as Mem0 stores them: it strips entity ids (mem0 `_validate_entity_id`)."""
+    return value.strip() if isinstance(value, str) else value
+
+
+def _inputs(text: _events.TextJobs, messages: object) -> list[dict[str, object]]:
+    if isinstance(messages, str):
+        messages = [{"role": "user", "content": messages}]
+    elif isinstance(messages, dict):
+        messages = [messages]
+    if not isinstance(messages, list):
+        return []
+    out: list[dict[str, object]] = []
+    for msg in messages[:MAX_INPUTS]:
+        if not isinstance(msg, dict):
+            continue
+        role, content = msg.get("role"), msg.get("content")
+        if role not in ROLES or not isinstance(content, str):
+            continue  # vision parts and unknown roles carry no text we can hash exactly
+        item: dict[str, object] = {"role": role}
+        text.add(content, item, "hash")
+        item["len"] = len(content)
+        out.append(item)
+    return out
+
+
+def _sources(settings: Settings, hasher: Hasher, metadata: object) -> list[dict[str, object]]:
+    sources = _context.resolve_sources(hasher)
+    key = settings.source_metadata_key
+    if key and isinstance(metadata, dict):
+        pair = _events.native(hasher, metadata.get(key))
+        if pair is not None and _events.KEY_NAME.fullmatch(key):
+            sources.append({"kind": key, "ref": pair})
+    return sources[-64:]
+
+
+def _write(
+    memory: Any,
+    op: str,
+    *,
+    scope_values: dict[str, object],
+    outputs: list[dict[str, object]] | None = None,
+    inputs_from: object = None,
+    metadata: object = None,
+    prompt: object = None,
+    exc: BaseException | None = None,
+    text: _events.TextJobs | None = None,
+) -> None:
+    current = _events.active()
+    if current is None:
+        return
+    settings, hasher = current
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
+    text = text if text is not None else _events.TextJobs(hasher)
+    event: dict[str, object] = {
+        "kind": "memory.write",
+        "op_id": new_ulid(),
+        "store": _store(memory, settings, hasher),
+        "op": op,
+        "scope": _events.scope(hasher, scope_values),
+    }
+    if inputs_from is not None:
+        event["inputs"] = _inputs(text, inputs_from)
+        sources = _sources(settings, hasher, metadata)
+        if sources:
+            event["sources"] = sources
+        event["model"] = _model(memory, hasher, prompt)
+    if outputs:
+        event["outputs"] = outputs
+    keys = _events.key_names(metadata)
+    if keys:
+        event["meta_keys"] = keys
+    if exc is None:
+        event["status"] = "ok"
+    else:
+        event["status"], event["error_class"] = "error", _events.error_class(exc)
+    run_id = scope_values.get("run_id")
+    agent_id = scope_values.get("agent_id")
+    _events.emit(
+        settings,
+        event,
+        call_agent=agent_id if isinstance(agent_id, str) else None,
+        framework_ref=run_id,
+        framework="mem0" if run_id is not None else "none",
+        text=text,
+    )
+
+
+def _write_outputs(hasher: Hasher, text: _events.TextJobs, result: object) -> list[dict[str, object]]:
+    items = result.get("results") if isinstance(result, dict) else None
+    out: list[dict[str, object]] = []
+    for item in (items if isinstance(items, list) else [])[:MAX_RESULTS]:
+        if not isinstance(item, dict):
+            continue
+        native_id = _events.native(hasher, item.get("id"))
+        event = item.get("event")
+        if native_id is None or event not in EVENTS:
+            continue
+        output: dict[str, object] = {"native_id": native_id, "event": event}
+        text.add(item.get("memory"), output)
+        out.append(output)
+    return out
+
+
+def _score(value: object) -> float | int | None:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return None
+    return value if abs(value) <= 2**53 - 1 else None
+
+
+def _read(
+    memory: Any,
+    op: str,
+    *,
+    scope_values: dict[str, object],
+    results: object,
+    query: object = None,
+    filters: object = None,
+    top_k: object = None,
+    reranked: bool | None = None,
+) -> None:
+    current = _events.active()
+    if current is None:
+        return
+    settings, hasher = current
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
+    event: dict[str, object] = {
+        "kind": "memory.read",
+        "op_id": new_ulid(),
+        "store": _store(memory, settings, hasher),
+        "op": op,
+        "scope": _events.scope(hasher, scope_values),
+        "reader": "agent",
+    }
+    if isinstance(query, str):
+        event["query_hash"] = hasher.query(query)
+    if isinstance(filters, dict) and filters:
+        with contextlib.suppress(HashInputError):  # a filter value that is not JSON: no filters_hash
+            event["filters_hash"] = hasher.filters(filters)
+    if isinstance(top_k, int) and not isinstance(top_k, bool) and 0 <= top_k <= 2**53 - 1:
+        event["top_k"] = top_k
+    if reranked is not None:
+        event["reranked"] = reranked
+    out: list[dict[str, object]] = []
+    for rank, item in enumerate((results if isinstance(results, list) else [])[:MAX_RESULTS], start=1):
+        if not isinstance(item, dict) or not isinstance(item.get("memory"), str):
+            continue
+        native_id = _events.native(hasher, item.get("id"))
+        if native_id is None:
+            continue
+        entry: dict[str, object] = {
+            "native_id": native_id,
+            "content_hash": hasher.content(item["memory"]),
+            "rank": rank,
+        }
+        score = _score(item.get("score"))
+        if score is not None:
+            entry["score"] = score
+        details: dict[str, object] = {}
+        raw = item.get("score_details")
+        for src, dst in SCORE_DETAILS.items():
+            value = _score(raw.get(src)) if isinstance(raw, dict) else None
+            if value is not None:
+                details[dst] = value
+        rerank = _score(item.get("rerank_score"))
+        if rerank is not None:
+            details["rerank"] = rerank
+        if details:
+            entry["score_details"] = details
+        out.append(entry)
+    event["results"] = out
+    agent_id = scope_values.get("agent_id")
+    _events.emit(
+        settings,
+        event,
+        call_agent=agent_id if isinstance(agent_id, str) else None,
+        framework_ref=scope_values.get("run_id"),
+        framework="mem0" if scope_values.get("run_id") is not None else "none",
+    )
+
+
+def _filter_scope(filters: object) -> dict[str, object]:
+    if not isinstance(filters, dict):
+        return {}
+    return {k: filters[k] for k in SCOPE_KEYS if k in filters}
+
+
+def _item_scope(item: object) -> dict[str, object]:
+    return {k: item[k] for k in SCOPE_KEYS if k in item} if isinstance(item, dict) else {}
+
+
+def _strip_details(result: object) -> None:
+    items = result.get("results") if isinstance(result, dict) else None
+    for item in items if isinstance(items, list) else []:
+        if isinstance(item, dict):
+            item.pop("score_details", None)
+
+
+def _results(result: object) -> object:
+    return result.get("results") if isinstance(result, dict) else None
+
+
+# ---- capture per method (shared by sync and async) ---------------------------------------------
+
+
+def _after_add(
+    m: Any, messages: object, kw: dict[str, Any], result: object, exc: BaseException | None
+) -> None:
+    current = _events.active()
+    if current is None:
+        return
+    text = _events.TextJobs(current[1])
+    outputs = _write_outputs(current[1], text, result) if exc is None else []
+    _write(
+        m,
+        "add",
+        scope_values={k: kw[k] for k in SCOPE_KEYS if kw.get(k) is not None},
+        outputs=outputs,
+        inputs_from=messages,
+        metadata=kw.get("metadata"),
+        prompt=kw.get("prompt"),
+        exc=exc,
+        text=text,
+    )
+
+
+def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> None:
+    filters = kw.get("filters")
+    _read(
+        m,
+        "search",
+        scope_values=_filter_scope(filters),
+        results=_results(result),
+        query=query,
+        filters=filters,
+        top_k=kw.get("top_k", 20),
+        # Mem0 reranks only with a configured reranker (and silently falls back if it raises).
+        reranked=bool(kw.get("rerank", False)) and getattr(m, "reranker", None) is not None,
+    )
+
+
+def _after_get(m: Any, result: object) -> None:
+    _read(m, "get", scope_values=_item_scope(result), results=[result] if isinstance(result, dict) else [])
+
+
+def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> None:
+    filters = kw.get("filters")
+    _read(
+        m,
+        "get_all",
+        scope_values=_filter_scope(filters),
+        results=_results(result),
+        filters=filters,
+        top_k=kw.get("top_k", 20),
+    )
+
+
+def _after_update(m: Any, memory_id: object, kw: dict[str, Any], exc: BaseException | None) -> None:
+    current = _events.active()
+    if current is None:
+        return
+    text = _events.TextJobs(current[1])
+    # On error Mem0 may have rejected the id: it is caller input, not a store id, so it stays off the wire.
+    pair = _events.native(current[1], memory_id) if exc is None else None
+    output: dict[str, object] = {"native_id": pair, "event": "UPDATE"} if pair is not None else {}
+    if output:
+        text.add(kw.get("text") if kw.get("text") is not None else kw.get("data"), output)
+    outputs = [output] if output else []
+    _write(m, "update", scope_values={}, outputs=outputs, metadata=kw.get("metadata"), exc=exc, text=text)
+
+
+def _after_delete(m: Any, memory_id: object, exc: BaseException | None) -> None:
+    current = _events.active()
+    if current is None:
+        return
+    pair = _events.native(current[1], memory_id) if exc is None else None  # as in _after_update
+    outputs: list[dict[str, object]] = [{"native_id": pair, "event": "DELETE"}] if pair is not None else []
+    _write(m, "delete", scope_values={}, outputs=outputs, exc=exc)
+
+
+def _search_kwargs(kwargs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
+    """Force explain=True so scores are captured (C19), only while capture is on; report whether the
+    caller asked for it. Disabled, the call goes to Mem0 untouched."""
+    asked = bool(kwargs.get("explain", False))
+    if _events.active() is None:
+        return kwargs, True
+    return {**kwargs, "explain": True}, asked
+
+
+def _scope_args(args: tuple[Any, ...], kwargs: dict[str, Any]) -> dict[str, object]:
+    names = ("user_id", "agent_id", "run_id")
+    values = dict(zip(names, args, strict=False))
+    values.update({k: kwargs[k] for k in names if k in kwargs})
+    return {k: v for k, v in values.items() if v is not None}
+
+
+class Memory(mem0.Memory):  # type: ignore[misc]  # Mem0 ships no type information
+    """`mem0.Memory` that records metadata-only memory events (design 9.3)."""
+
+    def add(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = super().add(messages, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_add, self, messages, kwargs, None, exc)
+            raise
+        _events.safe(_after_add, self, messages, kwargs, result, None)
+        return result
+
+    def search(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        call, asked = _search_kwargs(kwargs)
+        result = super().search(query, *args, **call)
+        _events.safe(_after_search, self, query, kwargs, result)
+        if not asked:
+            _strip_details(result)
+        return result
+
+    def get(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        result = super().get(memory_id, *args, **kwargs)
+        _events.safe(_after_get, self, result)
+        return result
+
+    def get_all(self, *args: Any, **kwargs: Any) -> Any:
+        result = super().get_all(*args, **kwargs)
+        _events.safe(_after_get_all, self, kwargs, result)
+        return result
+
+    def update(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        named = dict(zip(("text", "metadata"), args, strict=False), **kwargs)
+        try:
+            result = super().update(memory_id, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_update, self, memory_id, named, exc)
+            raise
+        _events.safe(_after_update, self, memory_id, named, None)
+        return result
+
+    def delete(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = super().delete(memory_id, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_delete, self, memory_id, exc)
+            raise
+        _events.safe(_after_delete, self, memory_id, None)
+        return result
+
+    def delete_all(self, *args: Any, **kwargs: Any) -> Any:
+        scope_values = _scope_args(args, kwargs)
+        try:
+            result = super().delete_all(*args, **kwargs)
+        except Exception as exc:
+            _events.safe(_write, self, "delete_all", scope_values=scope_values, exc=exc)
+            raise
+        _events.safe(_write, self, "delete_all", scope_values=scope_values)
+        return result
+
+    def reset(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = super().reset(*args, **kwargs)
+        except Exception as exc:
+            _events.safe(_write, self, "reset", scope_values={}, exc=exc)
+            raise
+        _events.safe(_write, self, "reset", scope_values={})
+        return result
+
+
+class AsyncMemory(mem0.AsyncMemory):  # type: ignore[misc]  # Mem0 ships no type information
+    """`mem0.AsyncMemory` with the same capture; capture runs synchronously after the await."""
+
+    async def add(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await super().add(messages, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_add, self, messages, kwargs, None, exc)
+            raise
+        _events.safe(_after_add, self, messages, kwargs, result, None)
+        return result
+
+    async def search(self, query: Any, *args: Any, **kwargs: Any) -> Any:
+        call, asked = _search_kwargs(kwargs)
+        result = await super().search(query, *args, **call)
+        _events.safe(_after_search, self, query, kwargs, result)
+        if not asked:
+            _strip_details(result)
+        return result
+
+    async def get(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        result = await super().get(memory_id, *args, **kwargs)
+        _events.safe(_after_get, self, result)
+        return result
+
+    async def get_all(self, *args: Any, **kwargs: Any) -> Any:
+        result = await super().get_all(*args, **kwargs)
+        _events.safe(_after_get_all, self, kwargs, result)
+        return result
+
+    async def update(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        named = dict(zip(("text", "metadata"), args, strict=False), **kwargs)
+        try:
+            result = await super().update(memory_id, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_update, self, memory_id, named, exc)
+            raise
+        _events.safe(_after_update, self, memory_id, named, None)
+        return result
+
+    async def delete(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await super().delete(memory_id, *args, **kwargs)
+        except Exception as exc:
+            _events.safe(_after_delete, self, memory_id, exc)
+            raise
+        _events.safe(_after_delete, self, memory_id, None)
+        return result
+
+    async def delete_all(self, *args: Any, **kwargs: Any) -> Any:
+        scope_values = _scope_args(args, kwargs)
+        try:
+            result = await super().delete_all(*args, **kwargs)
+        except Exception as exc:
+            _events.safe(_write, self, "delete_all", scope_values=scope_values, exc=exc)
+            raise
+        _events.safe(_write, self, "delete_all", scope_values=scope_values)
+        return result
+
+    async def reset(self, *args: Any, **kwargs: Any) -> Any:
+        try:
+            result = await super().reset(*args, **kwargs)
+        except Exception as exc:
+            _events.safe(_write, self, "reset", scope_values={}, exc=exc)
+            raise
+        _events.safe(_write, self, "reset", scope_values={})
+        return result

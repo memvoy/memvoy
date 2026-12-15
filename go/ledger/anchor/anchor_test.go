@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/klauspost/compress/zstd"
 	"github.com/memvoy/memvoy/go/internal/testledger"
@@ -491,4 +492,51 @@ func TestParseKeyPlusInBase64(t *testing.T) {
 		return
 	}
 	t.Fatal("no key with '+' in its base64")
+}
+
+func TestArchiveName(t *testing.T) {
+	day := time.Date(2026, 12, 12, 0, 0, 0, 0, time.UTC)
+	want := pfx + "ledger/2026/12/12.jsonl.zst"
+	for _, d := range []time.Time{day, day.Add(23*time.Hour + 59*time.Minute), day.In(time.FixedZone("PST", -8*3600))} {
+		if got, err := ArchiveName(install, tenant, d); err != nil || got != want {
+			t.Fatalf("ArchiveName(%v) = %q, %v", d, got, err)
+		}
+	}
+	o, err := ParseArchiveName(want)
+	if err != nil || o.Kind != KindArchive || !o.Day.Equal(day) || o.Day.Location() != time.UTC || o.Install != install || o.Tenant != tenant {
+		t.Fatalf("parsed %+v, %v", o, err)
+	}
+	if again, err := o.Name(); err != nil || again != want {
+		t.Fatalf("round trip %q, %v", again, err)
+	}
+	if _, err := ParseName(want); !errors.Is(err, ErrName) {
+		t.Fatal("ParseName took an archive name")
+	}
+	for _, f := range []func() (string, error){
+		func() (string, error) { return ArchiveName(strings.ToLower(install), tenant, day) },
+		func() (string, error) {
+			return ArchiveName(install, tenant, time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC))
+		},
+		func() (string, error) { return ArchiveName(install, tenant, time.Time{}.Add(-time.Hour)) },
+	} {
+		if s, err := f(); !errors.Is(err, ErrName) || s != "" {
+			t.Errorf("got %q, %v", s, err)
+		}
+	}
+	for _, name := range []string{
+		pfx + "ledger/2026/12/1.jsonl.zst",    // short day
+		pfx + "ledger/2026/2/12.jsonl.zst",    // short month
+		pfx + "ledger/2026/02/30.jsonl.zst",   // no such day
+		pfx + "ledger/2026/12/12.jsonl",       // suffix
+		pfx + "ledger/2026/12/12/x.jsonl.zst", // extra part
+		pfx + "archive/2026/12/12.jsonl.zst",  // dir
+		pfx + "ledger/+026/12/12.jsonl.zst",   // sign
+		pfx + "segments/00000000000000000007-00000000000000000007.jsonl.zst",
+		install + "/" + strings.ToUpper(tenant) + "/ledger/2026/12/12.jsonl.zst",
+		"",
+	} {
+		if o, err := ParseArchiveName(name); !errors.Is(err, ErrName) {
+			t.Errorf("ParseArchiveName(%q) = %+v, %v", name, o, err)
+		}
+	}
 }

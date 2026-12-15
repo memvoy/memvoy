@@ -405,3 +405,24 @@ def test_sender_path_imports_nothing_lazily():
     code = "import sys; import memvoy._producer; print('encodings.idna' in sys.modules)"
     out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
     assert out.strip() == "True"
+
+
+def test_deferred_events_past_the_exit_budget_are_dropped_exactly(collector, tmp_path):
+    """Review #48 merge note: past the deadline, deferred text is not hashed (exit time stays bounded);
+    those seqs become an exact gap, recorded with the spilled events."""
+    finished: list[int] = []
+
+    def slow(ev: dict[str, object]) -> None:
+        finished.append(1)
+        time.sleep(0.2)
+
+    p = make(collector.url, tmp_path, shutdown_ms=0, **QUIET)
+    p.start()
+    for i in range(6):
+        p.capture(event(i), slow, 10_000) if i % 2 else p.capture(event(i))
+    t0 = time.monotonic()
+    p.shutdown()
+    assert time.monotonic() - t0 < 1.0 and finished == [] and collector.batches == []
+    assert spilled_seqs(tmp_path) == [0, 2, 4] and p.status()["dropped"] == 3
+    (path,) = tmp_path.glob("*.spill")
+    assert frames(path)[1][-1]["dropped"] == [[1, 1], [3, 3], [5, 5]]

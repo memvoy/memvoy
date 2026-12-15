@@ -19,7 +19,7 @@ import pytest
 import zstandard
 from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually
 
-from memvoy import _config, _producer, _spill
+from memvoy import _config, _events, _producer, _spill
 from memvoy._errors import SpillCorruptError
 
 pytestmark = pytest.mark.skipif(_spill.fcntl is None, reason="spill files need fcntl")
@@ -506,3 +506,30 @@ def test_frame_roundtrip():
     assert _spill._decode_frame(frame[4:]) == (events, 9, [[1, 3]])
     with pytest.raises(SpillCorruptError):
         _spill._decode_frame(b"garbage")
+
+
+def test_deferred_text_never_reaches_a_spill_file(collector, tmp_path):
+    """#45 x #46: text hashed on the sender is finished before any spill decision, so an outage
+    writes only hashes and fingerprints to disk, never the text."""
+    canary = "Canary sentence 7f3a9c that must never be written to disk."
+    collector.script.extend([(503, {"Retry-After": "0.3"}, b"")] * 3)
+    spill_dir = tmp_path / "spill"
+    p = make(collector.url, spill_dir)
+    for i in range(5):
+        jobs = _events.TextJobs(p._settings.hasher)
+        out: dict[str, object] = {}
+        jobs.add(f"{canary} Copy {i}.", out)
+        e = dict(event(i), inputs=[out])
+        p.capture(e, jobs, jobs.size)
+    p.start()
+    try:
+        eventually(lambda: p._spill is not None and p._spill.spilled_bytes > 0)
+        raw = (spill_dir / (p.id + ".spill")).read_bytes()
+        _, spilled = frames(spill_dir / (p.id + ".spill"))
+        assert canary.encode() not in raw and "7f3a9c" not in json.dumps(spilled)
+        inputs = [e["inputs"][0] for f in spilled for e in f["events"]]
+        assert inputs and all(i["content_hash"].startswith("k") and i["fps"] for i in inputs)
+        collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs if b["_status"] == 202) == 5)
+        assert "7f3a9c" not in json.dumps(collector.batches)
+    finally:
+        p.stop()
