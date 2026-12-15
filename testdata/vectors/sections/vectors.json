@@ -1,0 +1,647 @@
+{
+ "description": "Design 9.3 file/git memory: Markdown memory files split into sections (native id path#slug), with content and native keyed hashes. memvoy-hook and the git connector must both reproduce these (DECISIONS 2026-12-15).",
+ "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+ "unicode_version": "15.1.0",
+ "cases": [
+  {
+   "name": "basic",
+   "path": "CLAUDE.md",
+   "text": "Project notes.\n\n# Build\nRun make.\n\n## Tests\nRun pytest.\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#",
+     "level": 0,
+     "text": "Project notes.",
+     "content_hash": "k1:k3bgWroEpIOuNu8exT-iRYoQIAa1KI98lZj2KM3-Mys",
+     "native_hash": "k1:1eCAvXDGyL-Q5_DAWGVgfiCFHaAIgLvkbZAiIz3QgbM"
+    },
+    {
+     "native_id": "CLAUDE.md#build",
+     "level": 1,
+     "text": "# Build\nRun make.",
+     "content_hash": "k1:q1f1QI_BpurgaiX5b8QiAT-EzFKZPo85Hd5ytpOAsLc",
+     "native_hash": "k1:G3ui4jsyp4JgJ_EpJXtfcGEiXAZFYRqoxKqXVJuy8zs"
+    },
+    {
+     "native_id": "CLAUDE.md#tests",
+     "level": 2,
+     "text": "## Tests\nRun pytest.",
+     "content_hash": "k1:wpigpkxAKhuBMO4qWXVlBPGJyWFi0KWOa4coLTDqx3c",
+     "native_hash": "k1:Fj2EWQlTr53_QdRnr2MrORXknAlLSX61Lksx1I-ceRc"
+    }
+   ]
+  },
+  {
+   "name": "crlf",
+   "path": "CLAUDE.md",
+   "text": "Project notes.\r\n\r\n# Build\r\nRun make.\r\n\r\n## Tests\r\nRun pytest.\r\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#",
+     "level": 0,
+     "text": "Project notes.",
+     "content_hash": "k1:k3bgWroEpIOuNu8exT-iRYoQIAa1KI98lZj2KM3-Mys",
+     "native_hash": "k1:1eCAvXDGyL-Q5_DAWGVgfiCFHaAIgLvkbZAiIz3QgbM"
+    },
+    {
+     "native_id": "CLAUDE.md#build",
+     "level": 1,
+     "text": "# Build\nRun make.",
+     "content_hash": "k1:q1f1QI_BpurgaiX5b8QiAT-EzFKZPo85Hd5ytpOAsLc",
+     "native_hash": "k1:G3ui4jsyp4JgJ_EpJXtfcGEiXAZFYRqoxKqXVJuy8zs"
+    },
+    {
+     "native_id": "CLAUDE.md#tests",
+     "level": 2,
+     "text": "## Tests\nRun pytest.",
+     "content_hash": "k1:wpigpkxAKhuBMO4qWXVlBPGJyWFi0KWOa4coLTDqx3c",
+     "native_hash": "k1:Fj2EWQlTr53_QdRnr2MrORXknAlLSX61Lksx1I-ceRc"
+    }
+   ]
+  },
+  {
+   "name": "bom",
+   "path": "CLAUDE.md",
+   "text": "﻿Project notes.\n\n# Build\nRun make.\n\n## Tests\nRun pytest.\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#",
+     "level": 0,
+     "text": "Project notes.",
+     "content_hash": "k1:k3bgWroEpIOuNu8exT-iRYoQIAa1KI98lZj2KM3-Mys",
+     "native_hash": "k1:1eCAvXDGyL-Q5_DAWGVgfiCFHaAIgLvkbZAiIz3QgbM"
+    },
+    {
+     "native_id": "CLAUDE.md#build",
+     "level": 1,
+     "text": "# Build\nRun make.",
+     "content_hash": "k1:q1f1QI_BpurgaiX5b8QiAT-EzFKZPo85Hd5ytpOAsLc",
+     "native_hash": "k1:G3ui4jsyp4JgJ_EpJXtfcGEiXAZFYRqoxKqXVJuy8zs"
+    },
+    {
+     "native_id": "CLAUDE.md#tests",
+     "level": 2,
+     "text": "## Tests\nRun pytest.",
+     "content_hash": "k1:wpigpkxAKhuBMO4qWXVlBPGJyWFi0KWOa4coLTDqx3c",
+     "native_hash": "k1:Fj2EWQlTr53_QdRnr2MrORXknAlLSX61Lksx1I-ceRc"
+    }
+   ]
+  },
+  {
+   "name": "lone-cr",
+   "path": "CLAUDE.md",
+   "text": "# A\rB\nx\r\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#ab",
+     "level": 1,
+     "text": "# A\rB\nx",
+     "content_hash": "k1:OfUbcsUnlLn6kw1g3i-KMJywF-6jgitm-gJ7t4CLXAw",
+     "native_hash": "k1:BdisFywJ7FIOqmy3JWggblvunKx7xcBM7gyaF3x6rGg"
+    }
+   ]
+  },
+  {
+   "name": "nested-path",
+   "path": "docs/team/AGENTS.md",
+   "text": "# Style\nUse ruff.\n",
+   "sections": [
+    {
+     "native_id": "docs/team/AGENTS.md#style",
+     "level": 1,
+     "text": "# Style\nUse ruff.",
+     "content_hash": "k1:FU2frVXSwo-RA0YlhltR4ctY4dnw45cngZqHIWsfg48",
+     "native_hash": "k1:KoBlWcql25IYLYf2zCbar34M9jiJewwyyJi-4eMiIfk"
+    }
+   ]
+  },
+  {
+   "name": "no-preamble",
+   "path": "MEMORY.md",
+   "text": "# One\n# Two\n",
+   "sections": [
+    {
+     "native_id": "MEMORY.md#one",
+     "level": 1,
+     "text": "# One",
+     "content_hash": "k1:9qRrlKnENNmdQfDW-kviyRl3H4r7pAC6lA5e_9m76lA",
+     "native_hash": "k1:HEuH02AnT1a2ZJpelO0q7Co-ADwja-n9ybTd0heWvLc"
+    },
+    {
+     "native_id": "MEMORY.md#two",
+     "level": 1,
+     "text": "# Two",
+     "content_hash": "k1:XzkKkpv-RsSDsvVfDBJ0HHkQ9csvSkQarsaJtksl0ew",
+     "native_hash": "k1:mvHu3V45xvY5czkMPrW2LBB22LGf-IehELO1MIdPxJw"
+    }
+   ]
+  },
+  {
+   "name": "blank-preamble",
+   "path": "MEMORY.md",
+   "text": "\n \t\n\n# One\nbody\n",
+   "sections": [
+    {
+     "native_id": "MEMORY.md#one",
+     "level": 1,
+     "text": "# One\nbody",
+     "content_hash": "k1:WC50F2Ri-HSng0ceE3XxFwcV4Q6VLkzG0IgnviVzSj4",
+     "native_hash": "k1:HEuH02AnT1a2ZJpelO0q7Co-ADwja-n9ybTd0heWvLc"
+    }
+   ]
+  },
+  {
+   "name": "empty-file",
+   "path": "MEMORY.md",
+   "text": "",
+   "sections": []
+  },
+  {
+   "name": "preamble-only",
+   "path": "MEMORY.md",
+   "text": "just text\n\n",
+   "sections": [
+    {
+     "native_id": "MEMORY.md#",
+     "level": 0,
+     "text": "just text",
+     "content_hash": "k1:74JcT1Qb8vFMdXeOJIPuGV9OHvgL2uw8bmHvJlOpulE",
+     "native_hash": "k1:BbWIWQNY8mAuprjatNE4joGtSzX3FzqNqEuyY_wAfaU"
+    }
+   ]
+  },
+  {
+   "name": "trailing-whitespace",
+   "path": "MEMORY.md",
+   "text": "# A  \t\nline \n\n  \t\n\n# B",
+   "sections": [
+    {
+     "native_id": "MEMORY.md#a",
+     "level": 1,
+     "text": "# A  \t\nline",
+     "content_hash": "k1:dryOcDGDpHyXxBx7gNkUaZAyZwo-pQDQpJEtcM8Y1hE",
+     "native_hash": "k1:AxeUPSZfjqFk29xjgXB1JcIxV9FpedfbVbECIO6Zl2g"
+    },
+    {
+     "native_id": "MEMORY.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:qYpDY9mpouaQ4gEfR1oypgmqUDAm5fWiO_6tlVi3bbM"
+    }
+   ]
+  },
+  {
+   "name": "fence-backtick",
+   "path": "CLAUDE.md",
+   "text": "# A\n```sh\n# not a heading\n```\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n```sh\n# not a heading\n```",
+     "content_hash": "k1:TxVm5YyTBUmG-pkXKmlpdeqIzbkm2YFV0AY6sNNc-bo",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "fence-tilde",
+   "path": "CLAUDE.md",
+   "text": "# A\n~~~\n# not\n~~~~ \n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n~~~\n# not\n~~~~",
+     "content_hash": "k1:m4OBGQY-0PFtyv5epzxuELIF5nh19fHm8YJbuhFXk_8",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "fence-longer-close",
+   "path": "CLAUDE.md",
+   "text": "# A\n````\n```\n# not\n````\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n````\n```\n# not\n````",
+     "content_hash": "k1:B927-LxJIF4QiKJnxWjzmN3t1ZvOpRZqoxUR8kKffmA",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "fence-other-char",
+   "path": "CLAUDE.md",
+   "text": "# A\n```\n~~~\n# not\n```\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n```\n~~~\n# not\n```",
+     "content_hash": "k1:mBlRvVRADUN2xyb7lij4AxaHK02F2-B17Fkqdjtz-yI",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "fence-close-with-text",
+   "path": "CLAUDE.md",
+   "text": "# A\n```\n``` x\n# not\n```\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n```\n``` x\n# not\n```",
+     "content_hash": "k1:RF0KgdUq_Sli2q6Ga7vPpyAVGOkS6FiYqACbbcYMFrs",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "fence-unclosed",
+   "path": "CLAUDE.md",
+   "text": "# A\n```\n# not\n# still not\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n```\n# not\n# still not",
+     "content_hash": "k1:31ovwsp7gFEO8p4EQQaTz_OP5NFaH0ZdxVtM0ZeRWZA",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    }
+   ]
+  },
+  {
+   "name": "fence-indented",
+   "path": "CLAUDE.md",
+   "text": "# A\n   ```\n# not\n   ```\n    ```\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n   ```\n# not\n   ```\n    ```",
+     "content_hash": "k1:zyaW3STax3PQKFYHxkTnAnTCj1pxol95rxKzNMdSpgY",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "not-fence-backtick-info",
+   "path": "CLAUDE.md",
+   "text": "# A\n``` a`b\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n``` a`b",
+     "content_hash": "k1:84hyWjFCp_96UB94lOBvHV3tm02cQJyeTMY_aw4j7x8",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "not-fence-two",
+   "path": "CLAUDE.md",
+   "text": "# A\n``\n# B\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A\n``",
+     "content_hash": "k1:axlDDV5qUIf9crcyx-_VCWX2vYdcwMKzdFO0pUNKNkM",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 1,
+     "text": "# B",
+     "content_hash": "k1:OvKibyuor73J7RNDzGk7bq908LsjeJkvnkA9BmTtHe4",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    }
+   ]
+  },
+  {
+   "name": "indent",
+   "path": "CLAUDE.md",
+   "text": "   # Three\n    # Four\n\t# Tab\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#three",
+     "level": 1,
+     "text": "   # Three\n    # Four\n\t# Tab",
+     "content_hash": "k1:zjoeBWLbNmDsEybh-M2gdVKLD4d6qI_X3Hn9GLl8UjM",
+     "native_hash": "k1:ruGKMvJ9D-yrsomkEooAShpfklH-llEL619o4E9dAPA"
+    }
+   ]
+  },
+  {
+   "name": "not-headings",
+   "path": "CLAUDE.md",
+   "text": "#5 not\n####### seven\n> # quote\n- # item\nTitle\n=====\n#\tTab ok\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#",
+     "level": 0,
+     "text": "#5 not\n####### seven\n> # quote\n- # item\nTitle\n=====",
+     "content_hash": "k1:7wJdfyuXEtxb2u_CN5ujN7lCkkGWaCN4PHFz5Jem0IQ",
+     "native_hash": "k1:1eCAvXDGyL-Q5_DAWGVgfiCFHaAIgLvkbZAiIz3QgbM"
+    },
+    {
+     "native_id": "CLAUDE.md#tab-ok",
+     "level": 1,
+     "text": "#\tTab ok",
+     "content_hash": "k1:jXihogbpuhejgS24-CmOqaJCQtajyRFt6bhRfPXyhvs",
+     "native_hash": "k1:-tvDus3LlvEql7iDbUwlaIwGRxy7En8PjxmKQaX2ut4"
+    }
+   ]
+  },
+  {
+   "name": "levels",
+   "path": "CLAUDE.md",
+   "text": "# 1\n## 2\n### 3\n#### 4\n##### 5\n###### 6\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#1",
+     "level": 1,
+     "text": "# 1",
+     "content_hash": "k1:k2hKrd5i4yHc7Wp8eUEu5yNXsxQ_X6Ns0pP1GseMfb8",
+     "native_hash": "k1:2YQqChE13t2Og7Srfr_JZiBjz2GyWsE5XvZYoFNcKVE"
+    },
+    {
+     "native_id": "CLAUDE.md#2",
+     "level": 2,
+     "text": "## 2",
+     "content_hash": "k1:omWNg81LczBBY-RYGbetP8uifcN1PQdeEYJhujFnG-0",
+     "native_hash": "k1:RBEs0QbsF89SF2D7Y41dcnJ5oVZjCWriRFogyDJ9P0g"
+    },
+    {
+     "native_id": "CLAUDE.md#3",
+     "level": 3,
+     "text": "### 3",
+     "content_hash": "k1:bkJbd5Nl_PksFwQcgIGLdVNL7NvP-GJ4UKDufccimJo",
+     "native_hash": "k1:YXx0aYJlSm4s3ihQs5ikmnp3-yfXQegsX49Uiqrq9XU"
+    },
+    {
+     "native_id": "CLAUDE.md#4",
+     "level": 4,
+     "text": "#### 4",
+     "content_hash": "k1:_lShN1fT9Ee7h0V0kyCZITtDo8xXudPfJQhluWnF7nk",
+     "native_hash": "k1:PArEY_uhOtBWz2n_A0KVJLJLMkIUP1d-zh_lFqpqRhk"
+    },
+    {
+     "native_id": "CLAUDE.md#5",
+     "level": 5,
+     "text": "##### 5",
+     "content_hash": "k1:p1aohpSpkpKx6ddyRt64pRSzPQZKomvIlyKF1uv7nBI",
+     "native_hash": "k1:ah3kD3uWaU-Rec_XTn1UN34OYUTf4TMIX6ftzEprxgo"
+    },
+    {
+     "native_id": "CLAUDE.md#6",
+     "level": 6,
+     "text": "###### 6",
+     "content_hash": "k1:7sDO1o2gIVqx1MnSDxUqubGhEHCkEu_kbb2PtoV2yt8",
+     "native_hash": "k1:ZAlpBhTEEe46ljBOONF_6irJiEWrWvlgH8T4GMcgjPE"
+    }
+   ]
+  },
+  {
+   "name": "closing-sequence",
+   "path": "CLAUDE.md",
+   "text": "# A #\n## B##\n### C # ##\n#### ###\n# D \\#\n# #E#\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A #",
+     "content_hash": "k1:kBN5CeUgKyaH-GvyIuyqmQnwxZ4saQ3atO3VXib2rKs",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#b",
+     "level": 2,
+     "text": "## B##",
+     "content_hash": "k1:9kFJ1Qas4XYr7gmvpgZpisY71bnpvd4pDcOG-sHaxcU",
+     "native_hash": "k1:zowhtLDcQtUt3k3COwRymC48QYYveNX0MVnSJpJtA5Q"
+    },
+    {
+     "native_id": "CLAUDE.md#c-",
+     "level": 3,
+     "text": "### C # ##",
+     "content_hash": "k1:Z-UcJXXHT-yuw96phWa6AnYsxjUvfI1b3dfKVQTa0u8",
+     "native_hash": "k1:JRAlcmMe6gJ8NyKmUsgJvSvvYr_spAaugFKgDQTyyUM"
+    },
+    {
+     "native_id": "CLAUDE.md#-1",
+     "level": 4,
+     "text": "#### ###",
+     "content_hash": "k1:ztppSzZNEwBkp4GkKgtoqAt7bWw1BIrURLeADBCwDDM",
+     "native_hash": "k1:WNOJHAIj5Dw49LjTwSQPixZUDZziMHnsWOiElaVlzGo"
+    },
+    {
+     "native_id": "CLAUDE.md#d-",
+     "level": 1,
+     "text": "# D \\#",
+     "content_hash": "k1:uTVJ5jjdIo2svVDE47UJMD6NCPLiZtDQG1jTJbyMGS0",
+     "native_hash": "k1:0GKlu2oI4fpYc-hjaaUbM5KkiZG-85z70E_nmzrpVHw"
+    },
+    {
+     "native_id": "CLAUDE.md#e",
+     "level": 1,
+     "text": "# #E#",
+     "content_hash": "k1:4tED2zn634taGn2p674E5RhQtjBZ4gR5fGj-8b2hOvo",
+     "native_hash": "k1:H_bowKEWDz5kbeQ7dENH7Lw6lAmAixY5knTtCVotu9A"
+    }
+   ]
+  },
+  {
+   "name": "empty-headings",
+   "path": "CLAUDE.md",
+   "text": "#\n# \n## !!!\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#-1",
+     "level": 1,
+     "text": "#",
+     "content_hash": "k1:Jy_rN7_e5d_ap9tpKhEJ9HaBRxVgmkkpQeP_91lH0sc",
+     "native_hash": "k1:WNOJHAIj5Dw49LjTwSQPixZUDZziMHnsWOiElaVlzGo"
+    },
+    {
+     "native_id": "CLAUDE.md#-2",
+     "level": 1,
+     "text": "#",
+     "content_hash": "k1:Jy_rN7_e5d_ap9tpKhEJ9HaBRxVgmkkpQeP_91lH0sc",
+     "native_hash": "k1:Tp_XhOd5K4C75svJvoh_9Gvlkwxb7xI-CWlh5FXH-xw"
+    },
+    {
+     "native_id": "CLAUDE.md#-3",
+     "level": 2,
+     "text": "## !!!",
+     "content_hash": "k1:cQy5325hltpCuLiTbPJxY-JFouwTQRdlAFLpM-d-Wgc",
+     "native_hash": "k1:QKFOyq26wlJhRPgInZsFTSunloF4yXme7IAEBqKrThI"
+    }
+   ]
+  },
+  {
+   "name": "repeats",
+   "path": "CLAUDE.md",
+   "text": "# A\n# A\n# A-1\n# a\n# A 1\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#a",
+     "level": 1,
+     "text": "# A",
+     "content_hash": "k1:qSZCSsSKjuUVP7BRHPLEVMUOYs1JP62nWXNVUcukcPQ",
+     "native_hash": "k1:L4fgXKs5rDtJhWa54WP-HivJpBdlWHWSfhuuVodKvc4"
+    },
+    {
+     "native_id": "CLAUDE.md#a-1",
+     "level": 1,
+     "text": "# A",
+     "content_hash": "k1:qSZCSsSKjuUVP7BRHPLEVMUOYs1JP62nWXNVUcukcPQ",
+     "native_hash": "k1:fXpbiOwB0Dc_wgEmhlrG5GFo76ROXlyq3Zs-An5RMg4"
+    },
+    {
+     "native_id": "CLAUDE.md#a-1-1",
+     "level": 1,
+     "text": "# A-1",
+     "content_hash": "k1:myuH5HHXpkTOJAke1FGxuUeKJVePzU-6ze9p9ovznBM",
+     "native_hash": "k1:a9rW7-GFw4c9R-Qoaz7iDiuvozQzgeCKLVWnVOYtLHw"
+    },
+    {
+     "native_id": "CLAUDE.md#a-2",
+     "level": 1,
+     "text": "# a",
+     "content_hash": "k1:df25zEhtHgY9NVxuvaWMeo62M_0FsHjRb0DiY1Gs51k",
+     "native_hash": "k1:HlGHac8Jq3PDkP1mdt3Ve6dP-OHOoVzEZB0DaC68DBI"
+    },
+    {
+     "native_id": "CLAUDE.md#a-1-2",
+     "level": 1,
+     "text": "# A 1",
+     "content_hash": "k1:ea3Wzp2ydPeZ5EIjKbfG_TFUZj7aPr-EUBL8nm-pCSE",
+     "native_hash": "k1:HNkkDAmAbTZQ7WA55alYPAmiMzgO0cGJG9l18Qng2Yo"
+    }
+   ]
+  },
+  {
+   "name": "punctuation",
+   "path": "CLAUDE.md",
+   "text": "# Hello, World! (v2.0) `code` _under_ a-b [link](http://x.y/z)\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#hello-world-v20-code-_under_-a-b-linkhttpxyz",
+     "level": 1,
+     "text": "# Hello, World! (v2.0) `code` _under_ a-b [link](http://x.y/z)",
+     "content_hash": "k1:2qKWdjtwAtfCHPePPOrF6CVZIuKjRcastan3lZiKu_c",
+     "native_hash": "k1:w32_TkwDI_ldlGZI72hIHRdPk7vwbxHW36spjT9OU0Y"
+    }
+   ]
+  },
+  {
+   "name": "spaces",
+   "path": "CLAUDE.md",
+   "text": "#   Two  spaces\t\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#two--spaces",
+     "level": 1,
+     "text": "#   Two  spaces",
+     "content_hash": "k1:caWGGpSPCDaPrAhPt8teF-nowtmIUz4ufy4FUfUmpU4",
+     "native_hash": "k1:bh8TKlmaPsRwRDxB9G4Ko1kSU2IwGJgfPEOEsKHOGFQ"
+    }
+   ]
+  },
+  {
+   "name": "unicode",
+   "path": "CLAUDE.md",
+   "text": "# Über Café 日本語 — rocket 🚀 ١٢ é\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#Über-café-日本語--rocket--١٢-é",
+     "level": 1,
+     "text": "# Über Café 日本語 — rocket 🚀 ١٢ é",
+     "content_hash": "k1:_jxjhvJTllbKEYv90o7tVyReuG1k7zQDy0BdjAOAbS4",
+     "native_hash": "k1:9pnbqXW5pn1z5NzOQ2Gm405ZlaBHIE_kfMCtIVyU3Bc"
+    }
+   ]
+  },
+  {
+   "name": "nfc-vs-nfd",
+   "path": "CLAUDE.md",
+   "text": "# Café\n# Café\n",
+   "sections": [
+    {
+     "native_id": "CLAUDE.md#café",
+     "level": 1,
+     "text": "# Café",
+     "content_hash": "k1:JH_ntop1xK2wpYf-MDFRnkFM5x7dlFevJLat5d5QXvc",
+     "native_hash": "k1:3SUV1i6WFeZXKoApZ1KVq8YjhQhe6IdVWD4q_DbE1AY"
+    },
+    {
+     "native_id": "CLAUDE.md#café",
+     "level": 1,
+     "text": "# Café",
+     "content_hash": "k1:-kbs4c3ciAFAe83OVJWit6a8_8yJoHj4aBkGZ4Szkks",
+     "native_hash": "k1:iBvdi5xwfIbX3QiQs_nu0L554BxDA-U2GMHNcjQ0AfA"
+    }
+   ]
+  }
+ ],
+ "must_reject_b64": [
+  "IyBBCv/+Cg==",
+  "7aCA"
+ ]
+}

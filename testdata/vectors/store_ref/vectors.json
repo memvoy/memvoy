@@ -879,6 +879,205 @@
    },
    "override": "other=pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
    "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "git-https-token-canary",
+   "provider": "git",
+   "config": {
+    "url": "https://x-access-token:CANARY@github.com/o/r.git"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-https",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/o/r"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-scp",
+   "provider": "git",
+   "config": {
+    "url": "git@GitHub.com:o/r.git"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-ssh-default-port",
+   "provider": "git",
+   "config": {
+    "url": "ssh://git@github.com:22/o/r.git/"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-ssh-port",
+   "provider": "git",
+   "config": {
+    "url": "ssh://git@git.example.com:2222/o/r.git"
+   },
+   "endpoint": "git.example.com:2222/o/r",
+   "ref": "git:k1:GEWgPh1aG0yYvH5PePiAjH6jJ56IUA_iKoQlwnf28H0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-https-port",
+   "provider": "git",
+   "config": {
+    "url": "https://git.example.com:8443/group/sub/r.git"
+   },
+   "endpoint": "git.example.com:8443/group/sub/r",
+   "ref": "git:k1:HgempLdeFMf0QGBXsHRr-dTXp0Vk4X7uuqUWDtJzNmw:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-https-query-fragment",
+   "provider": "git",
+   "config": {
+    "url": "HTTPS://github.com:443/o//r/?CANARY=1#x"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-scheme-git",
+   "provider": "git",
+   "config": {
+    "url": "git://git.example.com/o/r.git"
+   },
+   "endpoint": "git.example.com/o/r",
+   "ref": "git:k1:ZpMH533PG6dVkb9BHaR5uHwIJKxYKritvlCQVqL-NSc:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-case-kept",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/Org/Repo.git"
+   },
+   "endpoint": "github.com/Org/Repo",
+   "ref": "git:k1:CYROAJ-1xf5lXC9p8ose9Cm_xyWDTaWie-rc0Cxc9zk:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-pw-slash",
+   "provider": "git",
+   "config": {
+    "url": "https://u:CANARY/x@github.com/o/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-scp-password",
+   "provider": "git",
+   "config": {
+    "url": "u:CANARY@github.com:o/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-scp-ipv6",
+   "provider": "git",
+   "config": {
+    "url": "[::1]:o/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-file-url",
+   "provider": "git",
+   "config": {
+    "url": "file:///srv/git/r.git"
+   },
+   "endpoint": "path:/srv/git/r.git",
+   "ref": "git:k1:ZW2MJb7KhN0UhEaeQnQi4UYOgTgwnTK4zemfKy1ezEo:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-file-url-host",
+   "provider": "git",
+   "config": {
+    "url": "file://host/srv/git/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-local-path",
+   "provider": "git",
+   "config": {
+    "url": "/srv/git/../git/r.git"
+   },
+   "endpoint": "path:/srv/git/r.git",
+   "ref": "git:k1:ZW2MJb7KhN0UhEaeQnQi4UYOgTgwnTK4zemfKy1ezEo:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-relative-path",
+   "provider": "git",
+   "config": {
+    "url": "../r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-unknown-scheme",
+   "provider": "git",
+   "config": {
+    "url": "ftp://git.example.com/o/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-repo",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-dot-git-only",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/o/.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-dotdot",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/o/../r"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin",
+   "provider": "git",
+   "config": {
+    "url": null
+   },
+   "endpoint": "default",
+   "ref": "git:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-explicit-collection",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/o/r",
+    "collection_name": "files"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
   }
  ],
  "invalid_overrides": [

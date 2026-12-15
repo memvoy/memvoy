@@ -17,6 +17,7 @@ import hmac
 import json
 import os
 import pathlib
+import posixpath
 import re
 import sys
 import urllib.parse
@@ -796,6 +797,7 @@ def gen_signatures() -> dict:
 PROD = "{PROD}"  # placeholder for a computed ref used as an override value
 PG = "pgvector"
 QD = "qdrant"
+GIT = "git"
 
 
 def pg(**cfg):
@@ -909,6 +911,29 @@ STORE_REF_CASES = [
     ("override-single-newline", PG, pg(host="localhost"), PROD + "\n"),
     ("override-by-collection", PG, pg(host="localhost"), "other={OTHER},memories=" + PROD),
     ("override-other-collection", PG, pg(host="localhost"), "other=" + PROD),
+    # git repositories (memvoy-hook, git connector): config url = the origin remote
+    ("git-https-token-canary", GIT, {"url": "https://x-access-token:CANARY@github.com/o/r.git"}, None),
+    ("git-https", GIT, {"url": "https://github.com/o/r"}, None),
+    ("git-scp", GIT, {"url": "git@GitHub.com:o/r.git"}, None),
+    ("git-ssh-default-port", GIT, {"url": "ssh://git@github.com:22/o/r.git/"}, None),
+    ("git-ssh-port", GIT, {"url": "ssh://git@git.example.com:2222/o/r.git"}, None),
+    ("git-https-port", GIT, {"url": "https://git.example.com:8443/group/sub/r.git"}, None),
+    ("git-https-query-fragment", GIT, {"url": "HTTPS://github.com:443/o//r/?CANARY=1#x"}, None),
+    ("git-scheme-git", GIT, {"url": "git://git.example.com/o/r.git"}, None),
+    ("git-case-kept", GIT, {"url": "https://github.com/Org/Repo.git"}, None),
+    ("git-pw-slash", GIT, {"url": "https://u:CANARY/x@github.com/o/r.git"}, None),
+    ("git-scp-password", GIT, {"url": "u:CANARY@github.com:o/r.git"}, None),
+    ("git-scp-ipv6", GIT, {"url": "[::1]:o/r.git"}, None),
+    ("git-file-url", GIT, {"url": "file:///srv/git/r.git"}, None),
+    ("git-file-url-host", GIT, {"url": "file://host/srv/git/r.git"}, None),
+    ("git-local-path", GIT, {"url": "/srv/git/../git/r.git"}, None),
+    ("git-relative-path", GIT, {"url": "../r.git"}, None),
+    ("git-unknown-scheme", GIT, {"url": "ftp://git.example.com/o/r.git"}, None),
+    ("git-no-repo", GIT, {"url": "https://github.com/"}, None),
+    ("git-dot-git-only", GIT, {"url": "https://github.com/o/.git"}, None),
+    ("git-dotdot", GIT, {"url": "https://github.com/o/../r"}, None),
+    ("git-no-origin", GIT, {"url": None}, None),
+    ("git-explicit-collection", GIT, {"url": "https://github.com/o/r", "collection_name": "files"}, None),
 ]
 STORE_REF_BAD_OVERRIDES = [
     "",
@@ -1109,13 +1134,63 @@ def _ref_qdrant(cfg):
     return "default"
 
 
+_GIT_PORTS = {"https": "443", "http": "80", "ssh": "22", "git+ssh": "22", "ssh+git": "22", "git": "9418"}
+
+
+def _git_repo_path(p):
+    segs = [x for x in p.split("/") if x != ""]
+    if segs and segs[-1].endswith(".git"):
+        segs[-1] = segs[-1][: -len(".git")]
+    if not segs or any(x in ("", ".", "..") for x in segs):
+        return None
+    return "/".join(segs)
+
+
+def _ref_git(cfg):
+    url = cfg.get("url")
+    if _absent(url):
+        return "default"
+    if not isinstance(url, str):
+        return None
+    if "://" in url:
+        scheme, rest = url.split("://", 1)
+        scheme = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in scheme)
+        if scheme == "file":
+            if rest[:1] != "/":
+                return None
+            decoded = _pct(rest)
+            return None if decoded is None else "path:" + posixpath.normpath(decoded)
+        if scheme not in _GIT_PORTS:
+            return None
+        parts = _split_authority(rest)
+        if parts is None or not parts[1]:
+            return None
+        _, host, port, after = parts
+        h = _endpoint_host(host)
+        p = _GIT_PORTS[scheme] if _absent(port) else _canon_port(port)
+        repo = _git_repo_path(re.match(r"[^?#]*", after).group(0))
+        if h is None or p is None or repo is None:
+            return None
+        return (h if p == _GIT_PORTS[scheme] else f"{h}:{p}") + "/" + repo
+    if url.startswith("/"):
+        return "path:" + posixpath.normpath(url)
+    if ":" not in url:
+        return None
+    before, after = url.split(":", 1)
+    host = before.split("@")[-1]
+    if "/" in before or before.startswith("[") or host == "" or "@" in after:
+        return None
+    h, repo = _endpoint_host(host), _git_repo_path(after)
+    return None if h is None or repo is None else f"{h}/{repo}"
+
+
 def ref_provider(provider):
     p = provider.lower()
     return p if re.fullmatch(r"[a-z0-9_]{1,32}", p) else "other"
 
 
 def ref_endpoint(provider, cfg):
-    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant}.get(ref_provider(provider))
+    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant, "git": _ref_git}.get(ref_provider(provider))
     if fn is None:
         return "default"
     for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
@@ -1150,7 +1225,7 @@ def ref_override(text, coll):
 def ref_store_ref(provider, cfg, override, root, kid, tenant):
     coll = cfg.get("collection_name")
     if _absent(coll) or not isinstance(coll, str):
-        coll = "mem0"
+        coll = "files" if ref_provider(provider) == "git" else "mem0"
     elif not _is_unicode(coll):
         coll = "unparsed"
     if override is not None:
@@ -1214,6 +1289,148 @@ def gen_store_ref() -> dict:
     }
 
 
+# --- sections (README "Sections"), written from the README text, not from memvoy.git ---------------
+
+
+def ref_slug(heading):
+    keep = []
+    for c in heading:
+        if "A" <= c <= "Z":
+            c = c.lower()
+        if c == " ":
+            keep.append("-")
+        elif c in ("-", "_") or unicodedata2.category(c)[:1] in ("L", "M", "N"):
+            keep.append(c)
+    return "".join(keep)
+
+
+def ref_heading(line):
+    m = re.fullmatch(r" {0,3}(#{1,6})([ \t].*)?", line, re.S)
+    if m is None:
+        return None
+    t = (m.group(2) or "").strip(" \t")
+    t = re.sub(r"(^|[ \t])#+\Z", "", t).rstrip(" \t")
+    return len(m.group(1)), t
+
+
+def ref_sections(path, data):
+    """[(native_id, level, text)], or None when the bytes are not UTF-8."""
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if text[:1] == "\ufeff":
+        text = text[1:]
+    lines = text.replace("\r\n", "\n").split("\n")
+    heads = []
+    fence = None
+    for i, line in enumerate(lines):
+        if fence:
+            if re.fullmatch(r" {0,3}" + re.escape(fence[0]) + "{" + str(fence[1]) + r",}[ \t]*", line, re.S):
+                fence = None
+            continue
+        m = re.fullmatch(r" {0,3}(```+|~~~+)(.*)", line, re.S)
+        if m and not (m.group(1)[0] == "`" and "`" in m.group(2)):
+            fence = (m.group(1)[0], len(m.group(1)))
+            continue
+        h = ref_heading(line)
+        if h:
+            heads.append((i,) + h)
+
+    def body(a, b):
+        return "\n".join(lines[a:b]).rstrip(" \t\n")
+
+    out = []
+    first = heads[0][0] if heads else len(lines)
+    if body(0, first) != "":
+        out.append((path + "#", 0, body(0, first)))
+    taken, last = {""}, {}
+    for k, (i, level, title) in enumerate(heads):
+        base = ref_slug(title)
+        name = base
+        while name in taken:
+            last[base] = last.get(base, 0) + 1
+            name = base + "-" + str(last[base])
+        taken.add(name)
+        nxt = heads[k + 1][0] if k + 1 < len(heads) else len(lines)
+        out.append((path + "#" + name, level, body(i, nxt)))
+    return out
+
+
+SECTION_CASES = [
+    # name, path, text
+    ("basic", "CLAUDE.md", "Project notes.\n\n# Build\nRun make.\n\n## Tests\nRun pytest.\n"),
+    ("crlf", "CLAUDE.md", "Project notes.\r\n\r\n# Build\r\nRun make.\r\n\r\n## Tests\r\nRun pytest.\r\n"),
+    ("bom", "CLAUDE.md", "\ufeffProject notes.\n\n# Build\nRun make.\n\n## Tests\nRun pytest.\n"),
+    ("lone-cr", "CLAUDE.md", "# A\rB\nx\r\n"),
+    ("nested-path", "docs/team/AGENTS.md", "# Style\nUse ruff.\n"),
+    ("no-preamble", "MEMORY.md", "# One\n# Two\n"),
+    ("blank-preamble", "MEMORY.md", "\n \t\n\n# One\nbody\n"),
+    ("empty-file", "MEMORY.md", ""),
+    ("preamble-only", "MEMORY.md", "just text\n\n"),
+    ("trailing-whitespace", "MEMORY.md", "# A  \t\nline \n\n  \t\n\n# B"),
+    ("fence-backtick", "CLAUDE.md", "# A\n```sh\n# not a heading\n```\n# B\n"),
+    ("fence-tilde", "CLAUDE.md", "# A\n~~~\n# not\n~~~~ \n# B\n"),
+    ("fence-longer-close", "CLAUDE.md", "# A\n````\n```\n# not\n````\n# B\n"),
+    ("fence-other-char", "CLAUDE.md", "# A\n```\n~~~\n# not\n```\n# B\n"),
+    ("fence-close-with-text", "CLAUDE.md", "# A\n```\n``` x\n# not\n```\n# B\n"),
+    ("fence-unclosed", "CLAUDE.md", "# A\n```\n# not\n# still not\n"),
+    ("fence-indented", "CLAUDE.md", "# A\n   ```\n# not\n   ```\n    ```\n# B\n"),
+    ("not-fence-backtick-info", "CLAUDE.md", "# A\n``` a`b\n# B\n"),
+    ("not-fence-two", "CLAUDE.md", "# A\n``\n# B\n"),
+    ("indent", "CLAUDE.md", "   # Three\n    # Four\n\t# Tab\n"),
+    ("not-headings", "CLAUDE.md", "#5 not\n####### seven\n> # quote\n- # item\nTitle\n=====\n#\tTab ok\n"),
+    ("levels", "CLAUDE.md", "# 1\n## 2\n### 3\n#### 4\n##### 5\n###### 6\n"),
+    ("closing-sequence", "CLAUDE.md", "# A #\n## B##\n### C # ##\n#### ###\n# D \\#\n# #E#\n"),
+    ("empty-headings", "CLAUDE.md", "#\n# \n## !!!\n"),
+    ("repeats", "CLAUDE.md", "# A\n# A\n# A-1\n# a\n# A 1\n"),
+    ("punctuation", "CLAUDE.md", "# Hello, World! (v2.0) `code` _under_ a-b [link](http://x.y/z)\n"),
+    ("spaces", "CLAUDE.md", "#   Two  spaces\t\n"),
+    (
+        "unicode",
+        "CLAUDE.md",
+        "# \u00dcber Caf\u00e9 \u65e5\u672c\u8a9e \u2014 rocket \U0001f680 \u0661\u0662 e\u0301\n",
+    ),
+    ("nfc-vs-nfd", "CLAUDE.md", "# Caf\u00e9\n# Cafe\u0301\n"),
+]
+SECTION_REJECT = [b"# A\n\xff\xfe\n", b"\xed\xa0\x80"]  # not UTF-8; a UTF-8-encoded surrogate
+
+
+def gen_sections() -> dict:
+    key_string = gen_keys()["hmac_key"]
+    tenant, kid, root = parse_mvk1(key_string)
+    content_key, native_key = purpose_key(root, "content", tenant), purpose_key(root, "native", tenant)
+    cases = []
+    for name, path, text in SECTION_CASES:
+        secs = ref_sections(path, text.encode("utf-8"))
+        cases.append(
+            {
+                "name": name,
+                "path": path,
+                "text": text,
+                "sections": [
+                    {
+                        "native_id": nid,
+                        "level": level,
+                        "text": body,
+                        "content_hash": keyed_hash(content_key, kid, body.encode("utf-8")),
+                        "native_hash": keyed_hash(native_key, kid, nid.encode("utf-8")),
+                    }
+                    for nid, level, body in secs
+                ],
+            }
+        )
+    for raw in SECTION_REJECT:
+        assert ref_sections("CLAUDE.md", raw) is None
+    return {
+        "description": "Design 9.3 file/git memory: Markdown memory files split into sections (native id path#slug), with content and native keyed hashes. memvoy-hook and the git connector must both reproduce these (DECISIONS 2026-12-15).",
+        "hmac_key": key_string,
+        "unicode_version": "15.1.0",
+        "cases": cases,
+        "must_reject_b64": [b64(x) for x in SECTION_REJECT],
+    }
+
+
 GROUPS = {
     "jcs": gen_jcs,
     "keys": gen_keys,
@@ -1223,6 +1440,7 @@ GROUPS = {
     "note": gen_note,
     "signatures": gen_signatures,
     "store_ref": gen_store_ref,
+    "sections": gen_sections,
 }
 
 
