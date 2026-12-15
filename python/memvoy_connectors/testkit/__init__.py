@@ -53,6 +53,11 @@ class Harness(ABC):
     def write_with_read_credentials(self) -> None:
         """Try to write with the connector's read-only credential. Must raise."""
 
+    def memory_text(self, native_id: str, written: str) -> str:
+        """The text the store keeps for a memory written as `written` (git: the section, heading
+        included); what content hashes and get() are compared with."""
+        return written
+
     def settle(self) -> None:  # noqa: B027 - optional hook, empty by default
         """Wait until earlier writes are visible to changes() (e.g. timestamp resolution)."""
 
@@ -142,7 +147,7 @@ class ConnectorContract(ABC):
             assert all(dict(s) in discovered for s in h.scopes)
             seen = self._snapshot(c)
             assert {o.event["observation"] for o in seen} == {"snapshot"}
-            assert versions(seen) == {i: h.hasher.content(t) for i, t in texts.items()}
+            assert versions(seen) == {i: h.hasher.content(h.memory_text(i, t)) for i, t in texts.items()}
             assert sum(rows) >= len(texts)
 
     def test_snapshot_all_reads_each_memory_once(self) -> None:
@@ -151,7 +156,7 @@ class ConnectorContract(ABC):
             c = h.connector()
             seen = self._check(list(c.snapshot_all()))
             assert sorted(str(o.native_value) for o in seen) == sorted(texts)
-            assert versions(seen) == {i: h.hasher.content(t) for i, t in texts.items()}
+            assert versions(seen) == {i: h.hasher.content(h.memory_text(i, t)) for i, t in texts.items()}
             assert {o.event["observation"] for o in seen} == {"snapshot"}
 
     def test_change_detection(self) -> None:
@@ -166,8 +171,10 @@ class ConnectorContract(ABC):
             seen, cursor = drain(c, cursor)
             self._check(seen)
             assert versions(seen) == {
-                new: h.hasher.content("Change detection: a brand new memory."),
-                old: h.hasher.content("Change detection: second version of the old memory."),
+                new: h.hasher.content(h.memory_text(new, "Change detection: a brand new memory.")),
+                old: h.hasher.content(
+                    h.memory_text(old, "Change detection: second version of the old memory.")
+                ),
             }
             observed = [o for o in seen if o.kind == "version.observed"]
             assert len(observed) == 2 and {o.event["observation"] for o in observed} <= {"poll", "stream"}
@@ -201,8 +208,9 @@ class ConnectorContract(ABC):
             native_id = h.write(CANARY, h.scopes[0])
             c = h.connector()
             record = c.get(native_id)
-            assert record is not None and record.text == CANARY and CANARY not in repr(record)
-            assert c.get_many([native_id])[native_id].text == CANARY
+            text = h.memory_text(native_id, CANARY)
+            assert record is not None and record.text == text and CANARY not in repr(record)
+            assert c.get_many([native_id])[native_id].text == text
 
     def test_no_text_canary_in_events_or_logs(self) -> None:
         with self._harness() as h, _captured_logs(h.writer_loggers) as logs:
