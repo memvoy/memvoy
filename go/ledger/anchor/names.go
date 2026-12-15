@@ -153,6 +153,22 @@ func (o Object) Name() (string, error) {
 	return "", ErrName
 }
 
+// ParseSegmentFile parses the last path element of a segment object,
+// <first:20>-<last:20>.jsonl.zst, for segments copied to a local directory.
+func ParseSegmentFile(base string) (first, last uint64, err error) {
+	f, l, ok := strings.Cut(strings.TrimSuffix(base, ".jsonl.zst"), "-")
+	if !ok || !strings.HasSuffix(base, ".jsonl.zst") {
+		return 0, 0, ErrName
+	}
+	if first, err = parsePadded(f); err != nil {
+		return 0, 0, ErrName
+	}
+	if last, err = parsePadded(l); err != nil || first > last {
+		return 0, 0, ErrName
+	}
+	return first, last, nil
+}
+
 func parsePadded(s string) (uint64, error) {
 	if len(s) != 20 || strings.Trim(s, "0123456789") != "" {
 		return 0, ErrName
