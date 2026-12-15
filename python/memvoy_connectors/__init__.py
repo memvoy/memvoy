@@ -11,6 +11,7 @@ from .contract import (
     Capabilities,
     ChangeBatch,
     Connector,
+    CursorInvalid,
     Observation,
     Record,
     ScopeInfo,
@@ -25,6 +26,7 @@ __all__ = [
     "Capabilities",
     "ChangeBatch",
     "Connector",
+    "CursorInvalid",
     "Emitter",
     "Observation",
     "Record",
@@ -52,4 +54,5 @@ def load(name: str) -> type[Connector]:
     return _registry[name]
 
 
-from . import mem0_pgvector  # noqa: E402,F401 - registers "mem0_pgvector" (psycopg is imported lazily)
+# Registers "git" and "mem0_pgvector" (psycopg is imported lazily).
+from . import git, mem0_pgvector  # noqa: E402,F401

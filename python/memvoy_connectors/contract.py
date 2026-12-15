@@ -76,6 +76,11 @@ class ChangeBatch:
     more: bool = False  # True: call again at once with next_cursor
 
 
+class CursorInvalid(Exception):
+    """Raised by `changes()` when the store can no longer continue from the cursor (its position is gone).
+    The host should record gap(checkpoint_lost), drop the cursor and take a fresh snapshot."""
+
+
 Throttle = Callable[[int], None]
 
 
