@@ -7,12 +7,14 @@ import contextlib
 import http.server
 import json
 import logging
+import os
 import random
 import socket
 import ssl
 import sys
 import threading
 import time
+import urllib.request
 from pathlib import Path
 
 import pytest
@@ -36,6 +38,9 @@ BATCH = Draft202012Validator(
 )
 
 
+DROPPED_PAST_HIGHEST: list[tuple[str, dict]] = []  # (test that made the collector, header); conftest.py
+
+
 class Collector:
     """Scripted /v1/ingest: each request takes the next scripted reply (default 202)."""
 
@@ -47,6 +52,7 @@ class Collector:
         self.body_delays: list[float] = []  # per request: seconds between the reply headers and body
         self.cond = threading.Condition()
         collector = self
+        self.test = os.environ.get("PYTEST_CURRENT_TEST", "?").rsplit(" ", 1)[0]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -65,6 +71,11 @@ class Collector:
                     collector.peers.append(self.client_address)
                     batch = json.loads(zstandard.ZstdDecompressor().decompress(raw, max_output_size=1 << 24))
                     batch["_status"] = status
+                    head = batch.get("batch", {})
+                    if any(r[1] > head.get("highest_seq_assigned", -1) for r in head.get("dropped", [])):
+                        DROPPED_PAST_HIGHEST.append(
+                            (collector.test, head)
+                        )  # the collector refuses such a header whole
                     collector.batches.append(batch)
                     collector.cond.notify_all()
                 self.send_response(status)
@@ -542,3 +553,19 @@ def test_full_queue_drops_before_any_text_work(collector):
     p.capture(event(0))
     p.capture(event(1), lambda e: ran.append(1), 10)
     assert ran == [] and p._deferred_chars == 0 and p._caller_dropped == [[1, 1]]
+
+
+def test_collector_flags_dropped_past_highest():
+    """Self-test of the conftest guard: a header with dropped [[0, 5]] and highest 2 is recorded."""
+    collector = Collector()
+    try:
+        for dropped in ([[0, 2]], [[0, 5]]):
+            batch = {"batch": {"highest_seq_assigned": 2, "dropped": dropped}, "events": []}
+            body = zstandard.ZstdCompressor().compress(json.dumps(batch).encode())
+            req = urllib.request.Request(collector.url + "/v1/ingest", body, method="POST")
+            urllib.request.urlopen(req, timeout=5).read()
+        assert [h for _, h in DROPPED_PAST_HIGHEST] == [{"highest_seq_assigned": 2, "dropped": [[0, 5]]}]
+        assert DROPPED_PAST_HIGHEST[0][0].endswith("::test_collector_flags_dropped_past_highest")
+    finally:
+        DROPPED_PAST_HIGHEST.clear()
+        collector.server.shutdown()
