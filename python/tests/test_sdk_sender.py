@@ -44,6 +44,7 @@ class Collector:
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
         self.peers: list[tuple[str, int]] = []  # client address per batch: a new port is a new connection
+        self.body_delays: list[float] = []  # per request: seconds between the reply headers and body
         self.cond = threading.Condition()
         collector = self
 
@@ -71,6 +72,9 @@ class Collector:
                     self.send_header(k, v)
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
+                with collector.cond:
+                    delay = collector.body_delays.pop(0) if collector.body_delays else 0.0
+                time.sleep(delay)  # the client waits inside resp.read()
                 self.wfile.write(body)
 
             def log_message(self, *args: object) -> None:

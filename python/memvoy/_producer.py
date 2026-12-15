@@ -27,6 +27,7 @@ connection and sends a heartbeat at once.
 from __future__ import annotations
 
 import atexit
+import encodings.idna  # noqa: F401 - see below
 import http.client
 import json
 import logging
@@ -56,6 +57,11 @@ from ._ulid import new_ulid
 from ._version import SDK_NAME
 
 logger = logging.getLogger(__name__)
+
+# encodings.idna above: socket.getaddrinfo imports it on the first connect to a host name. Imported
+# there, on the sender thread, a fork in the middle leaves the child with that module's import lock held
+# by a thread that does not exist in it, and the child's own sender then hangs at its first connect.
+# It is the only module the sender path imports lazily (checked for http, https, spill and replay).
 
 SCHEMA_VERSION = 1
 HEARTBEAT_S = 30.0
@@ -293,6 +299,9 @@ class Producer:
         self._clean = True  # sender's view after its last step: nothing unsent or unacknowledged
         self._done = threading.Condition(self._lock)  # notified after every sender step
         self._deadline = 0.0  # time.monotonic() when the exit send budget ends
+        # Held while a spill fd is opened or closed and (un)assigned, and across fork: a forked child
+        # then sees every spill fd of this producer in `_spill`/`_orphan` and can close it.
+        self._fd_lock = threading.Lock()
         # Sender-thread state.
         self._retry: deque[_Batch] = deque()
         self._dropped_ranges: list[list[int]] = []  # known drops not yet acknowledged by a 202
@@ -395,6 +404,10 @@ class Producer:
             if transport is not None:
                 transport.abort()  # a request that began before shutdown, with its own 5 s deadline
             thread.join(SPILL_GRACE_S)
+        if thread.is_alive():
+            with self._lock:
+                unsent = len(self._queue) + self._in_flight
+            logger.warning("memvoy: sender did not stop at exit; %d events neither sent nor spilled", unsent)
 
     def _all_accepted(self) -> bool:
         # Called with _lock held. `_clean` is the sender's view after its last step; the rest is
@@ -404,27 +417,30 @@ class Producer:
     def _close_files(self) -> None:
         if self._transport is not None:
             self._transport.close()
-        if self._spill is not None:
-            self._spill.close(unlink=not self._spill.pending)
-            self._spill = None
-        if self._orphan is not None:
-            self._orphan.close(unlink=False)
-            self._orphan = None
+        with self._fd_lock:
+            if self._spill is not None:
+                self._spill.close(unlink=not self._spill.pending)
+                self._spill = None
+            if self._orphan is not None:
+                self._orphan.close(unlink=False)
+                self._orphan = None
 
     def _forget_in_child(self) -> None:
-        """In a forked child: let go of this (the parent's) producer. Its files and socket are closed
-        here without unlocking or unlinking: the flock belongs to the open file, which the parent still
-        uses. Its queued events are the parent's to send."""
+        """In a forked child: let go of this (the parent's) producer, which the caller keeps referenced
+        for good. Only raw fds are closed: the spill files without unlocking or unlinking (the flock
+        belongs to the open file, which the parent still uses), the socket after detaching it from its
+        object. No http.client or io object is touched: the parent's sender thread, which does not
+        exist here, may have held one's lock at the fork (a buffered read), and taking it would hang."""
         self._closing = True
-        self._queue.clear()
         for f in (self._spill, self._orphan):
             if f is not None:
                 with suppress(OSError):
                     os.close(f.fd)
-        self._spill = self._orphan = None
-        if self._transport is not None:
+        conn = self._transport._conn if self._transport is not None else None
+        sock = conn.sock if conn is not None else None
+        if isinstance(sock, socket.socket):
             with suppress(OSError):
-                self._transport.close()  # closes our copy of the socket only: no shutdown, no TLS alert
+                os.close(socket.socket.detach(sock))  # no shutdown, no TLS alert: the parent's connection
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -570,7 +586,8 @@ class Producer:
             self._next_scan = now + ORPHAN_SCAN_S
             try:
                 own = None if self._spill is None else self._spill.path
-                self._orphan = find_orphan(self._settings.spill_dir, own, self._destination())
+                with self._fd_lock:
+                    self._orphan = find_orphan(self._settings.spill_dir, own, self._destination())
             except OSError as exc:
                 logger.warning("memvoy: orphan spill scan failed (%s)", type(exc).__name__)
             if self._orphan is not None and not self._orphan.pending:
@@ -585,8 +602,9 @@ class Producer:
         if source is self._orphan:
             if source.rejected:
                 return  # reported in one more (empty) batch first
-            source.close(unlink=True)
-            self._orphan = None
+            with self._fd_lock:
+                source.close(unlink=True)
+                self._orphan = None
             self._next_scan = 0.0  # look for the next orphan at once
         elif source is self._spill:
             try:
@@ -607,7 +625,9 @@ class Producer:
             return
         try:
             if self._spill is None:
-                self._spill = SpillFile.create(self._settings.spill_dir, self._header(), self._destination())
+                header, dest = self._header(), self._destination()
+                with self._fd_lock:
+                    self._spill = SpillFile.create(self._settings.spill_dir, header, dest)
             with self._lock:
                 highest = self._next_seq - 1
             frame = encode_frame(self._compressor, batch.events, highest, self._dropped_ranges)
@@ -834,7 +854,6 @@ def _merge(ranges: list[list[int]]) -> list[list[int]]:
 
 _create_lock = threading.Lock()
 _producer: Producer | None = None
-_forking: Producer | None = None
 _exit_hooks = False
 
 
@@ -878,47 +897,70 @@ def _install_exit_hooks(settings: Settings) -> None:
 
 
 def _chain_sigterm(budget: float) -> None:
-    """MEMVOY_HANDLE_SIGTERM=1: flush, then run the previous handler (the default one terminates)."""
+    """MEMVOY_HANDLE_SIGTERM=1: flush, then run the previous handler. A Python handler may shut down
+    gracefully and keep serving meanwhile, so only flush() runs before it and atexit closes later; before
+    the default action, which ends the process with no atexit, shutdown() runs (spill, close)."""
     previous = signal.getsignal(signal.SIGTERM)
+    final = not callable(previous) and previous != signal.SIG_IGN  # SIG_DFL, or set outside Python
 
     def on_sigterm(signum: int, frame: types.FrameType | None) -> None:
-        # Flush on another thread: this handler may have interrupted a capture() holding the lock.
-        t = threading.Thread(target=_at_exit, name="memvoy-sigterm", daemon=True)
-        t.start()
-        t.join(budget + SPILL_GRACE_S)
+        p = _producer
+        # The signal may have interrupted a capture() on this thread holding the lock: then any
+        # flush would wait for it until its timeout. Skip the flush instead.
+        if p is not None and p._lock.acquire(timeout=0.05):
+            p._lock.release()
+            t = threading.Thread(target=p.shutdown if final else p.flush, args=(budget,), daemon=True)
+            t.start()
+            t.join(budget + SPILL_GRACE_S)
         if callable(previous):
             previous(signum, frame)
-        elif previous != signal.SIG_IGN:  # SIG_DFL, or a handler not set from Python
+        elif final:
             signal.signal(signal.SIGTERM, signal.SIG_DFL)
             os.kill(os.getpid(), signal.SIGTERM)
 
     signal.signal(signal.SIGTERM, on_sigterm)
 
 
+_fork = threading.local()  # per forking thread: the producer and the locks held across the fork
+_abandoned: list[Producer] = []  # parents' producers in a child, never freed (see _forget_in_child)
+FORK_LOCK_TIMEOUT_S = 1.0  # a fork from a signal handler may interrupt a holder on the same thread
+
+
 def _before_fork() -> None:
-    global _forking
-    _create_lock.acquire()
-    _forking = _producer
-    if _forking is not None:
-        _forking._lock.acquire()  # the child must not inherit a queue caught mid-change
+    held: list[threading.Lock] = []
+    if _create_lock.acquire(timeout=FORK_LOCK_TIMEOUT_S):
+        held.append(_create_lock)
+    p = _producer
+    if p is not None:
+        for lock in (p._fd_lock, p._lock):  # spill fds settled; the queue not caught mid-change
+            if lock.acquire(timeout=FORK_LOCK_TIMEOUT_S):
+                held.append(lock)
+    _fork.producer, _fork.held = p, held
     _register_pool_exit()
 
 
+def _release_fork_locks() -> None:
+    for lock in reversed(_fork.held):
+        lock.release()
+    _fork.held = []
+
+
 def _after_fork_in_parent() -> None:
-    if _forking is not None:
-        _forking._lock.release()
-    _create_lock.release()
+    _release_fork_locks()
+    _fork.producer = None
 
 
 def _after_fork_in_child() -> None:
     """The child starts with no producer: its first event makes one with a new producer id, an empty
     queue and its own sender thread (design 9.8, B1, C8)."""
     global _producer
-    if _forking is not None:
-        _forking._lock.release()
-        _forking._forget_in_child()
+    p = _fork.producer
+    _fork.producer = None
+    if p is not None:
+        _abandoned.append(p)
+        p._forget_in_child()
     _producer = None
-    _create_lock.release()
+    _release_fork_locks()
 
 
 class _Anchor:

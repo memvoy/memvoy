@@ -256,31 +256,65 @@ def test_fork_child_keeps_the_parents_spill_lock(collector, tmp_path):
     assert proc.stdout.strip() == "locked", proc.stderr
 
 
+@pytest.mark.parametrize("leave", ["sys.exit(0)", "os._exit(0)"])
+def test_fork_while_the_parent_sender_waits_for_a_reply_body(collector, tmp_path, leave):
+    """Review #48-1: the parent's sender holds the reply's buffered-reader lock at the fork. The child
+    must not touch it (close or finalize), or it hangs for good."""
+    collector.body_delays.append(1.5)
+    body = f"""
+    capture(0)
+    time.sleep(0.5)  # the parent's sender is inside resp.read(), waiting for the body
+    if os.fork() == 0:
+        capture(1)
+        _producer.current().flush(5)
+        import gc; gc.collect()
+        {leave}
+    os.wait()
+    """
+    proc = run_script(collector, tmp_path, body, MEMVOY_FLUSH_MS="10")
+    assert proc.returncode == 0, proc.stderr
+    groups = by_producer(collector)
+    assert sorted(r for g in groups.values() for r in refs(g)) == ["run-0", "run-1"] and len(groups) == 2
+
+
 def test_prefork_pool_workers_flush_at_exit(collector, tmp_path):
-    """Celery-style prefork (multiprocessing fork pool): workers end with os._exit, after the pool's
-    exit functions but without atexit."""
+    """Celery-style prefork (multiprocessing fork pool, one task per worker, the parent busy sending
+    meanwhile): every event is sent once, under its own process's producer. Workers end with os._exit,
+    after the pool's exit functions but without atexit."""
     body = """
-    import multiprocessing as mp
+    import multiprocessing as mp, threading
 
     def work(i):
         capture(100 + i)
         return os.getpid()
 
-    for i in range(3):
-        capture(i)
+    def busy():
+        for i in range(1, 300):
+            capture(i)
+            time.sleep(0.001)
+
+    capture(0)
     parent = _producer.current().id
-    pool = mp.get_context("fork").Pool(2)
-    pool.map(work, range(6))
+    t = threading.Thread(target=busy)
+    t.start()
+    pool = mp.get_context("fork").Pool(2, maxtasksperchild=1)
+    pool.map(work, range(8), chunksize=1)
     pool.close()
     pool.join()
+    t.join()
     print(parent)
     """
-    proc = run_script(collector, tmp_path, body)
+    proc = run_script(collector, tmp_path, body, MEMVOY_FLUSH_MS="10", MEMVOY_SHUTDOWN_MS="3000")
     assert proc.returncode == 0, proc.stderr
     groups = by_producer(collector)
     parent = groups.pop(proc.stdout.strip())
-    assert refs(parent) == ["run-0", "run-1", "run-2"] and closes(parent) == [2]
-    assert sorted(r for g in groups.values() for r in refs(g)) == [f"run-{100 + i}" for i in range(6)]
+    assert refs(parent) == sorted(f"run-{i}" for i in range(300)) and closes(parent) == [299]
+    spilled = sorted(
+        e["run"]["ref"] for f in tmp_path.glob("*.spill") for fr in frames(f)[1] for e in fr["events"]
+    )
+    sent = [r for g in groups.values() for r in refs(g)]
+    assert sorted(sent + spilled) == sorted(f"run-{100 + i}" for i in range(8)), proc.stderr
+    assert spilled == [], proc.stderr  # with a 3 s exit budget, a loaded box still delivers
     for g in groups.values():
         n = sum(len(b["events"]) for b in g)
         assert closes(g) == [n - 1]
@@ -288,15 +322,24 @@ def test_prefork_pool_workers_flush_at_exit(collector, tmp_path):
 
 @pytest.mark.parametrize("previous", ["default", "python"])
 def test_sigterm_option_flushes_then_runs_the_previous_handler(collector, tmp_path, previous):
+    """Before the default action: shutdown (close sent). Before a Python handler, which may shut down
+    gracefully and keep serving: flush only, capture stays on, atexit closes."""
     body = """
     import signal
+    got = []
     if sys.argv[1] == "python":
-        signal.signal(signal.SIGTERM, lambda *a: (os.write(1, b"previous\\n"), os._exit(3)))
+        signal.signal(signal.SIGTERM, lambda *a: got.append(1))
     for i in range(3):
         capture(i)
     print("ready", flush=True)
-    time.sleep(60)
+    while not got:
+        time.sleep(0.01)
+    print("previous", flush=True)
+    capture(3)
     """
+    body = body.replace(
+        'print(len(_mv_batches()) if False else "previous", flush=True)', 'print("previous", flush=True)'
+    )
     full = dict(os.environ, MEMVOY_ENDPOINT=collector.url, MEMVOY_TOKEN=TOKEN, MEMVOY_HMAC_KEY=KEY)
     full.update(MEMVOY_SPILL_DIR=str(tmp_path), MEMVOY_AGENT="support", MEMVOY_FLUSH_MS="60000")
     full["MEMVOY_HANDLE_SIGTERM"] = "1"
@@ -308,9 +351,57 @@ def test_sigterm_option_flushes_then_runs_the_previous_handler(collector, tmp_pa
     assert proc.stdout.readline().strip() == "ready"
     proc.send_signal(signal.SIGTERM)
     out, _ = proc.communicate(timeout=30)
+    (batches,) = by_producer(collector).values()
     if previous == "python":
-        assert out.strip() == "previous" and proc.returncode == 3
+        assert out.strip() == "previous" and proc.returncode == 0
+        assert refs(batches) == ["run-0", "run-1", "run-2", "run-3"] and closes(batches) == [3]
+        assert "close" not in batches[0]  # the flush at SIGTERM, before run-3
     else:
         assert proc.returncode == -signal.SIGTERM
+        assert refs(batches) == ["run-0", "run-1", "run-2"] and closes(batches) == [2]
+
+
+def test_sigterm_inside_capture_skips_the_flush_and_chains_at_once(collector, tmp_path):
+    """Review #48-2: the signal lands while this thread holds the queue lock; a flush would wait for
+    it until its timeout. The handler gives up on the flush and runs the default action at once."""
+    body = """
+    import signal
+    capture(0)
+    p = _producer.current()
+    with p._lock:
+        os.kill(os.getpid(), signal.SIGTERM)
+        time.sleep(20)  # the handler runs during this sleep
+    """
+    t0 = time.monotonic()
+    proc = run_script(collector, tmp_path, body, MEMVOY_HANDLE_SIGTERM="1", MEMVOY_SHUTDOWN_MS="5000")
+    assert proc.returncode == -signal.SIGTERM, proc.stderr
+    assert time.monotonic() - t0 < 3.0  # a flush waiting for the lock would take 5 s + grace
+
+
+def test_fork_from_a_signal_handler_inside_capture_does_not_hang(collector, tmp_path):
+    """Review #48-4: the fork hook waits a bounded time for a lock this very thread holds."""
+    body = """
+    import signal
+    def fork_now(*a):
+        if os.fork() == 0:
+            os._exit(0)
+        os.wait()
+    signal.signal(signal.SIGUSR1, fork_now)
+    capture(0)
+    with _producer.current()._lock:
+        os.kill(os.getpid(), signal.SIGUSR1)
+        time.sleep(0.01)
+    capture(1)
+    """
+    proc = run_script(collector, tmp_path, body)
+    assert proc.returncode == 0, proc.stderr
     (batches,) = by_producer(collector).values()
-    assert refs(batches) == ["run-0", "run-1", "run-2"] and closes(batches) == [2]
+    assert refs(batches) == ["run-0", "run-1"] and closes(batches) == [1]
+
+
+def test_sender_path_imports_nothing_lazily():
+    """A module first imported on the sender thread can be mid-import at a fork: the child would then
+    hang on that module's import lock. socket.getaddrinfo imports encodings.idna on first use."""
+    code = "import sys; import memvoy._producer; print('encodings.idna' in sys.modules)"
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True).stdout
+    assert out.strip() == "True"
