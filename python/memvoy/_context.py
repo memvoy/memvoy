@@ -285,6 +285,11 @@ def resolve_agent(call_agent: str | None, default: str | None) -> tuple[str, str
     return "unknown", "unknown"
 
 
+def framework_run_ref(hasher: Hasher, framework_id: str) -> str:
+    """A framework id as a run ref: kept when opaque-shaped, else its native keyed hash."""
+    return framework_id if OPAQUE_ID.fullmatch(framework_id) else hasher.native(framework_id)
+
+
 def resolve_run(
     *,
     producer_id: str,
@@ -308,7 +313,7 @@ def resolve_run(
     if fw is None and framework_ref is not None:
         fw = str(framework_ref)
     if fw:
-        return {"ref": fw if OPAQUE_ID.fullmatch(fw) else hasher.native(fw), "link_source": "framework"}
+        return {"ref": framework_run_ref(hasher, fw), "link_source": "framework"}
     bucket = time.strftime(
         "%Y%m%dT%H%MZ", time.gmtime(int(now()) // UNATTRIBUTED_BUCKET_S * UNATTRIBUTED_BUCKET_S)
     )

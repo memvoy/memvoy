@@ -331,6 +331,8 @@ class Producer:
         self._orphan: SpillFile | None = None  # adopted file of a dead process, being uploaded
         self._next_replay = 0.0
         self._next_scan = 0.0
+        self._scans = 0  # orphan scans done; with _scan_found, tells replay_orphans() when none is left
+        self._scan_found = False
         self._probe = False  # a retryable failure happened: try again once the backoff ends
         self.dropped_total = 0
         self.last_status: int | None = None
@@ -414,6 +416,26 @@ class Producer:
         try:
             with self._done:
                 return self._done.wait_for(self._all_accepted, max(0.0, end - time.monotonic()))
+        finally:
+            with self._lock:
+                self._hurry -= 1
+
+    def replay_orphans(self, timeout: float) -> bool:
+        """Look for orphan spill files at once and replay them (at the usual replay rate) for up to
+        `timeout` s: `memvoy-hook flush`. True when a scan after the call found none left."""
+        end = time.monotonic() + max(0.0, timeout)
+        scans = self._scans
+        with self._lock:
+            self._hurry += 1
+        self._next_scan = 0.0
+        try:
+            while True:
+                if self._scans > scans and not self._scan_found and self._orphan is None:
+                    return True
+                if time.monotonic() >= end or self._thread is None or not self._thread.is_alive():
+                    return False
+                self._wake.set()
+                time.sleep(0.02)
         finally:
             with self._lock:
                 self._hurry -= 1
@@ -644,6 +666,8 @@ class Producer:
                     self._orphan = find_orphan(self._settings.spill_dir, own, self._destination())
             except OSError as exc:
                 logger.warning("memvoy: orphan spill scan failed (%s)", type(exc).__name__)
+            self._scan_found = self._orphan is not None
+            self._scans += 1
             if self._orphan is not None and not self._orphan.pending:
                 self._finished(self._orphan, self._orphan.size)
         return self._orphan
