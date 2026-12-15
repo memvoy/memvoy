@@ -1,0 +1,20 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/reconcile.done.json",
+  "title": "reconcile.done (design 5.10, 10.5)",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "reconcile.done"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "scope": {"$ref": "../defs.json#/$defs/scope"},
+    "started_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "ended_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "seen": {"type": "integer", "minimum": 0},
+    "absent": {"type": "integer", "minimum": 0},
+    "status": {"enum": ["ok", "error"]},
+    "error_class": {"$ref": "../defs.json#/$defs/class_name"}
+  },
+  "required": ["kind", "store", "started_at", "ended_at", "seen", "absent", "status"],
+  "unevaluatedProperties": false
+}

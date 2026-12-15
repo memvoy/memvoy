@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/producer.close.json",
+  "title": "producer.close (design 5.8): built by the server from a batch 'close' object",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "producer.close"},
+    "producer_ulid": {"$ref": "../defs.json#/$defs/ulid"},
+    "final_seq": {"$ref": "../defs.json#/$defs/seq"}
+  },
+  "required": ["kind", "producer_ulid", "final_seq"],
+  "additionalProperties": false
+}

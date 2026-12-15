@@ -1,0 +1,7 @@
+{
+  "schema_version": 1,
+  "producer": {"id": "01JF3Q8M2N4P6R8T0V2X4Z6B8D", "kind": "sdk", "agent": "support", "sdk": "memvoy-python/1.0.0", "host_hash": "k1:R0CuY0ewFywBJU_1W65a_1GZ9ERuf21kPUAYWz9HUUU", "started_at": "2026-12-12T15:00:00.000000Z", "max_buffer_events": 10000},
+  "batch": {"seq_from": 17, "seq_to": 20, "highest_seq_assigned": 20, "dropped": [], "sent_at": "2026-12-12T15:02:14.120000Z", "priority": "live"},
+  "events": [{"kind": "producer.batch", "producer_ulid": "01JF3Q8M2N4P6R8T0V2X4Z6B8D", "seq_from": 17, "seq_to": 19, "highest_seq_assigned": 19, "count": 3, "duplicates": 0, "dropped": [], "sent_at": "2026-12-12T15:02:14.120000Z", "received_at": "2026-12-12T15:02:14.131250Z", "token_id": "01JF2ZK0A1B2C3D4E5F6G7H8J9", "seq": 1, "ts": "2026-12-12T15:02:14.120000Z"}],
+  "close": {"final_seq": 20}
+}

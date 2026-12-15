@@ -1,0 +1,10 @@
+{
+  "seq": 3,
+  "kind": "write.expect",
+  "ts": "2026-12-15T10:01:05.000000Z",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "native_id": {"v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90", "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"},
+  "expected_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q",
+  "op": "restore"
+}
