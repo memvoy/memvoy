@@ -17,9 +17,9 @@ The exit status is 1 when a check fails. The three checks:
    its caller CPU time: time spent off CPU, waiting for the GIL or a lock. The check is the p99 wait
    in the "busy" phase minus the p99 wait in the "idle" phase. In the busy phase the sender runs at
    full rate (flush interval 1 ms) with a backlog of 8 KB events to fingerprint: before each call,
-   two more unmeasured events are added and the caller pauses 1 ms, in which the sender takes the
-   GIL. So nearly every call meets a busy sender (back to back, a fast call meets one too rarely to
-   reach the p99, and on a fast box the sender empties its queue during a pause without fillers).
+   unmeasured events top the queue up to 8 and the caller pauses 1 ms, in which the sender takes the
+   GIL. So nearly every call meets a busy sender (`met_busy_sender` reports the share). Back to back,
+   a fast call would meet one too rarely to reach the p99.
    No other thread runs, so the difference is what the sender causes. The wall-time difference is
    reported too (`sender_wall_ms_p99`, not a check): it adds the caller CPU that GIL handoffs cost.
 3. The sender keeps up with >= 50 events/s of 8 KB text next to a CPU-bound agent thread ("rate"
@@ -49,8 +49,8 @@ RATE = 50  # events per second
 INPUT_BYTES = 8 * 1024
 IDLE_BLOCK = 400  # calls measured while the sender sleeps (under the batch size of 500)
 GAP_S = 0.001  # busy phase: pause before each measured call (untimed); the sender takes the GIL
-FILLERS = 2  # busy phase: unmeasured 8 KB events added before each measured call, so a backlog stays
-BUSY_CALLS = 500  # per mode: with the fillers, 1,500 events of 8 KB, under the sender's 16 M char cap
+BACKLOG = 8  # busy phase: unmeasured 8 KB events kept queued ahead of each measured call
+BUSY_CALLS = 500  # per mode
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
 PHASE_ENV = {
     "idle": {"MEMVOY_FLUSH_MS": "60000", "MEMVOY_BATCH_EVENTS": "500"},
@@ -243,11 +243,13 @@ def phase(name: str, calls: int, seconds: float) -> dict[str, Any]:
     sync_run = (lambda f, n, s=0, b=None: measure(f, n, s, b), sdk, raw)
     async_run = (lambda f, n, s=0, b=None: measure_async(f, n, s, b), asdk, araw)
     fillers = iter(range(10**6, 10**7))
+    met_busy: list[bool] = []
 
     def keep_busy() -> None:
-        for _ in range(FILLERS):
+        while producer.status()["queued"] < BACKLOG:
             sdk(next(fillers))
         time.sleep(GAP_S)
+        met_busy.append(producer.status()["queued"] > 0)
 
     for mode, (runner, run_sdk, run_raw) in (("sync", sync_run), ("asyncio", async_run)):
         runner(run_sdk, 50, 1)  # warm up
@@ -270,6 +272,9 @@ def phase(name: str, calls: int, seconds: float) -> dict[str, Any]:
             "base_cpu": p99(base_cpu),
             "base_wall": p99(base_wall),
         }
+        if name == "busy":  # the share of measured calls that found events still waiting for the sender
+            out[mode]["met_busy_sender"] = round(sum(met_busy) / max(1, len(met_busy)), 3)
+            met_busy.clear()
         flush()
     return out
 
