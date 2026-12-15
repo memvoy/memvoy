@@ -449,3 +449,22 @@ func TestKeyFile(t *testing.T) {
 		t.Fatal("MarshalKey accepted a short key")
 	}
 }
+
+func TestParseSegmentFile(t *testing.T) {
+	first, last, err := ParseSegmentFile("00000000000001200000-00000000000001234567.jsonl.zst")
+	if err != nil || first != 1200000 || last != 1234567 {
+		t.Fatalf("got %d, %d, %v", first, last, err)
+	}
+	for _, bad := range []string{
+		"00000000000000000008-00000000000000000007.jsonl.zst",
+		"00000000000000000001-00000000000000000002.jsonl",
+		"1-2.jsonl.zst",
+		"00000000000000000001.jsonl.zst",
+		"latest.jsonl.zst",
+		"segments/00000000000000000001-00000000000000000002.jsonl.zst",
+	} {
+		if _, _, err := ParseSegmentFile(bad); !errors.Is(err, ErrName) {
+			t.Errorf("accepted %q", bad)
+		}
+	}
+}

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/memvoy/memvoy/go/internal/testledger"
+	"github.com/memvoy/memvoy/go/ledger"
+	"github.com/memvoy/memvoy/go/ledger/anchor"
 )
 
 func write(t *testing.T, name string, b []byte) string {
@@ -161,5 +163,104 @@ func TestCLIAcknowledgedRestoreAndRotation(t *testing.T) {
 	code, out, _ = runCLI(t, nil, append(append(append([]string{}, args...), "--allow-unsigned-tail"), export)...)
 	if code != exitOK || strings.Contains(out, "OK ") || !strings.Contains(out, "ACKNOWLEDGED_RESTORE entries=20 signed_through=15") {
 		t.Fatalf("tail allowed: code=%d stdout=%q", code, out)
+	}
+}
+
+func writeSegment(t *testing.T, dir string, b *testledger.Builder, first, last int) {
+	t.Helper()
+	var buf bytes.Buffer
+	w, err := anchor.NewSegmentWriter(&buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range bytes.SplitAfter(b.Lines(first, last+1), []byte("\n")) {
+		if len(line) == 0 {
+			continue
+		}
+		l, err := ledger.UnmarshalExportLine(bytes.TrimSuffix(line, []byte("\n")))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Write(l); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	name := fmt.Sprintf("%020d-%020d.jsonl.zst", first, last)
+	if err := os.WriteFile(filepath.Join(dir, name), buf.Bytes(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCLIFromCheckpointAndSegments(t *testing.T) {
+	k, err := testledger.NewKey("memvoy-ledger-a", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t0 := time.Date(2026, 12, 12, 16, 0, 0, 0, time.UTC)
+	b := testledger.NewBuilder()
+	if err := b.Fill(20); err != nil {
+		t.Fatal(err)
+	}
+	cp20, err := b.Sign(k, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rg20 := anchor.MarshalRange(b.Range())
+	if err := b.Fill(20); err != nil {
+		t.Fatal(err)
+	}
+	cp40, err := b.Sign(k, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	segs := t.TempDir()
+	writeSegment(t, segs, b, 20, 29)
+	writeSegment(t, segs, b, 30, 39)
+	if err := os.WriteFile(filepath.Join(segs, "README.txt"), []byte("ignored"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gap := t.TempDir()
+	writeSegment(t, gap, b, 20, 29)
+	writeSegment(t, gap, b, 31, 39)
+	badName := t.TempDir()
+	writeSegment(t, badName, b, 20, 39)
+	if err := os.WriteFile(filepath.Join(badName, "latest.jsonl.zst"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	export := write(t, "export.jsonl", b.Export())
+	from := []string{"--key", k.VerifierKey, "--origin", testledger.Origin,
+		"--from-checkpoint", write(t, "20.note", cp20), "--range", write(t, "20.range", rg20)}
+	cp40f := write(t, "40.note", cp40)
+	with := func(extra ...string) []string { return append(append([]string{}, from...), extra...) }
+	tests := []struct {
+		name   string
+		args   []string
+		code   int
+		stdout string
+		stderr string
+	}{
+		{"segments from checkpoint", with("--checkpoint", cp40f, "--segments", segs), exitOK, "OK entries=40 signed_through=40 ", ""},
+		{"export from checkpoint", with("--checkpoint", cp40f, export), exitOK, "OK entries=40 signed_through=40 ", ""},
+		{"from checkpoint, tail unsigned", with("--segments", segs), exitIncomplete, "UNSIGNED entries=20..39", "unsigned_tail"},
+		{"forged range", append(append([]string{}, from[:len(from)-1]...), write(t, "bad.range", anchor.MarshalRange(ledger.CompactRange{})), "--segments", segs), exitFailed, "FAIL checkpoint tree_size=20: range sidecar", "range_invalid"},
+		{"segment gap", with("--segments", gap), exitFailed, "FAIL entry seq=30", "missing_entry"},
+		{"range without from-checkpoint", []string{"--range", write(t, "x.range", rg20), export}, exitUsage, "", "usage_error"},
+		{"from-checkpoint without range", []string{"--key", k.VerifierKey, "--origin", testledger.Origin, "--from-checkpoint", write(t, "y.note", cp20), export}, exitUsage, "", "usage_error"},
+		{"from-checkpoint without key", []string{"--origin", testledger.Origin, "--from-checkpoint", write(t, "z.note", cp20), "--range", write(t, "z.range", rg20), export}, exitUsage, "", "usage_error"},
+		{"segments and an export", with("--segments", segs, export), exitUsage, "", "usage:"},
+		{"segments dir missing", with("--segments", filepath.Join(t.TempDir(), "none")), exitUsage, "", "io_error"},
+		{"segments dir empty", with("--segments", t.TempDir()), exitUsage, "", "io_error"},
+		{"segment file misnamed", with("--segments", badName), exitUsage, "", "io_error"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, out, errs := runCLI(t, nil, tt.args...)
+			if code != tt.code || !strings.Contains(out, tt.stdout) || !strings.Contains(errs, tt.stderr) {
+				t.Fatalf("code=%d stdout=%q stderr=%q", code, out, errs)
+			}
+		})
 	}
 }

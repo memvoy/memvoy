@@ -3,7 +3,14 @@
 // checkpoints that cover it (design §7.8).
 //
 //	memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]...
-//	              [--allow-unsigned-tail] EXPORT.jsonl|-
+//	              [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail]
+//	              EXPORT.jsonl|- | --segments DIR
+//
+// --from-checkpoint and --range start verification at an anchored
+// checkpoint (<size>.note and its <size>.range sidecar) instead of seq 0;
+// --key must then name the keys valid at that checkpoint. --segments reads
+// the anchored segment objects (<first>-<last>.jsonl.zst) in DIR instead of
+// an export.
 //
 // Results go to stdout; on failure a stable code goes to stderr. Exit status:
 // 0 verified and every entry covered by a signed checkpoint, 1 verification
@@ -24,8 +31,11 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"path/filepath"
+	"sort"
 	"strings"
 
+	"github.com/memvoy/memvoy/go/ledger/anchor"
 	"github.com/memvoy/memvoy/go/ledger/verify"
 	"golang.org/x/mod/sumdb/note"
 )
@@ -59,36 +69,49 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fs.Var(&checkpoints, "checkpoint", "signed checkpoint note file, repeatable")
 	origin := fs.String("origin", "", "log origin the checkpoints must name: memvoy.local/<install>/<tenant>")
 	allowTail := fs.Bool("allow-unsigned-tail", false, "exit 0 even if entries after the last checkpoint are unsigned")
+	fromCP := fs.String("from-checkpoint", "", "start at this anchored checkpoint note instead of seq 0 (needs --range)")
+	rangeFile := fs.String("range", "", "the .range sidecar of --from-checkpoint")
+	segDir := fs.String("segments", "", "read the anchored segments (<first>-<last>.jsonl.zst) in this directory instead of an export")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--allow-unsigned-tail] EXPORT.jsonl|-")
+		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail] EXPORT.jsonl|- | --segments DIR")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if fs.NArg() != 1 {
+	if (*segDir == "" && fs.NArg() != 1) || (*segDir != "" && fs.NArg() != 0) {
 		fs.Usage()
 		return exitUsage
 	}
-	opts, err := options(keys, checkpoints, *origin)
+	opts, err := options(keys, checkpoints, *origin, *fromCP, *rangeFile)
 	opts.AllowUnsignedTail = *allowTail
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "usage_error")
 		return exitUsage
 	}
 
-	in := stdin
-	if path := fs.Arg(0); path != "-" {
-		f, err := os.Open(path)
+	var src verify.Source
+	switch {
+	case *segDir != "":
+		segs, err := segments(*segDir)
+		if err != nil {
+			_, _ = fmt.Fprintln(stderr, "io_error")
+			return exitUsage
+		}
+		src = verify.Segments(segs)
+	case fs.Arg(0) == "-":
+		src = verify.ExportSource(stdin)
+	default:
+		f, err := os.Open(fs.Arg(0))
 		if err != nil {
 			_, _ = fmt.Fprintln(stderr, "io_error")
 			return exitUsage
 		}
 		defer f.Close()
-		in = f
+		src = verify.ExportSource(f)
 	}
 
-	res, err := verify.Export(ctx, in, opts)
+	res, err := verify.Run(ctx, src, opts)
 	var fail *verify.Failure
 	switch {
 	case errors.As(err, &fail):
@@ -143,13 +166,28 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitOK
 }
 
-func options(keys, files []string, origin string) (verify.Options, error) {
+func options(keys, files []string, origin, fromCP, rangeFile string) (verify.Options, error) {
 	opts := verify.Options{Origin: origin}
-	if len(files) > 0 && (len(keys) == 0 || origin == "") {
+	signed := len(files) > 0 || fromCP != ""
+	if (fromCP == "") != (rangeFile == "") {
+		return opts, errors.New("--from-checkpoint and --range go together")
+	}
+	if signed && (len(keys) == 0 || origin == "") {
 		return opts, errors.New("checkpoints need --key and --origin")
 	}
-	if len(files) == 0 && (len(keys) > 0 || origin != "") {
-		return opts, errors.New("--key and --origin need --checkpoint")
+	if !signed && (len(keys) > 0 || origin != "") {
+		return opts, errors.New("--key and --origin need --checkpoint or --from-checkpoint")
+	}
+	if fromCP != "" {
+		cp, err := os.ReadFile(fromCP)
+		if err != nil {
+			return opts, fmt.Errorf("read start checkpoint: %w", err)
+		}
+		rg, err := os.ReadFile(rangeFile)
+		if err != nil {
+			return opts, fmt.Errorf("read range: %w", err)
+		}
+		opts.From = &verify.Start{Checkpoint: cp, Range: rg}
 	}
 	var vs []note.Verifier
 	for _, k := range keys {
@@ -170,4 +208,33 @@ func options(keys, files []string, origin string) (verify.Options, error) {
 		opts.Checkpoints = append(opts.Checkpoints, b)
 	}
 	return opts, nil
+}
+
+// segments lists the segment objects in dir, ordered by first seq. Other
+// files are ignored; a *.jsonl.zst file with any other name is an error.
+// Run checks that the segments are contiguous.
+func segments(dir string) ([]verify.Segment, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	var segs []verify.Segment
+	for _, e := range entries {
+		if e.IsDir() || !strings.HasSuffix(e.Name(), ".jsonl.zst") {
+			continue
+		}
+		first, last, err := anchor.ParseSegmentFile(e.Name())
+		if err != nil {
+			return nil, err
+		}
+		path := filepath.Join(dir, e.Name())
+		segs = append(segs, verify.Segment{First: first, Last: last, Open: func(context.Context) (io.ReadCloser, error) {
+			return os.Open(path)
+		}})
+	}
+	if len(segs) == 0 {
+		return nil, errors.New("no segment objects")
+	}
+	sort.Slice(segs, func(i, j int) bool { return segs[i].First < segs[j].First })
+	return segs, nil
 }
