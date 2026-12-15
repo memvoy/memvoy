@@ -722,6 +722,17 @@
    "ref": "qdrant:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
   },
   {
+   "name": "qdrant-client",
+   "provider": "qdrant",
+   "config": {
+    "client": "<client object>",
+    "path": "/tmp/qdrant",
+    "collection_name": "mem0"
+   },
+   "endpoint": "default",
+   "ref": "qdrant:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+  },
+  {
    "name": "other-provider",
    "provider": "chroma",
    "config": {
