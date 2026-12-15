@@ -3,11 +3,15 @@ response"). Responses follow design 8.1: 202, 400, 401, 413, 429, 503, plus netw
 
 from __future__ import annotations
 
+import contextlib
 import http.server
 import json
 import logging
 import random
+import socket
+import ssl
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +20,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 from memvoy import _config, _producer
+from memvoy._errors import InvalidEventError, RequestDeadlineError
 
 ROOT = Path(__file__).resolve().parents[2]
 SCHEMAS = ROOT / "schemas" / "v1"
@@ -239,10 +244,13 @@ def test_heartbeat_when_idle(collector, started):
     BATCH.validate(hb)
 
 
-def test_unserializable_event_leaves_no_seq_hole(collector):
+def test_unserializable_or_malformed_event_leaves_no_seq_hole(collector):
     p = make(collector)
     with pytest.raises(TypeError):
         p.capture({"kind": "run.start", "bad": object()})
+    for bad in ({}, dict(event(), seq=5)):
+        with pytest.raises(InvalidEventError):
+            p.capture(bad)
     p.capture(event())
     assert p._queue[0][0] == 0
 
@@ -301,9 +309,129 @@ def test_process_producer_is_lazy_and_single(collector, monkeypatch):
     p = _producer.get(s)
     try:
         assert p is not None and _producer.get(s) is p
-        assert p._producer_header["agent"] == "unknown"  # no agent configured (design 9.2)
         p.capture(event())
         collector.wait_for(lambda bs: len(bs) == 1)
+        assert collector.batches[0]["producer"]["agent"] == "unknown"  # none configured (design 9.2)
     finally:
         assert p is not None
         p.stop()
+
+
+def test_long_outage_keeps_drop_bookkeeping_flat(collector, started):
+    """Review #38-1: caller-side drops are kept as ranges, merged during retries too."""
+    collector.script.extend([(503, {"Retry-After": "0"}, b"")] * 100_000)
+    p = started(make(collector, queue_events=5, batch_events=5))
+    for i in range(50_000):
+        p.capture(event(i))
+    collector.wait_for(lambda bs: len(bs) >= 3)
+    with p._lock:
+        assert len(p._caller_dropped) <= 1
+    assert len(p._dropped_ranges) <= 1
+    assert p.status()["dropped"] == 50_000 - 5
+
+
+def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
+    """Review #38-2: get()/capture() only build cheap state; the sender thread builds the transport."""
+    threads: list[str] = []
+    real_ctx, real_host = ssl.create_default_context, socket.gethostname
+
+    def ctx(*args, **kwargs):
+        threads.append(threading.current_thread().name)
+        return real_ctx(*args, **kwargs)
+
+    def host():
+        threads.append(threading.current_thread().name)
+        return real_host()
+
+    monkeypatch.setattr(ssl, "create_default_context", ctx)
+    monkeypatch.setattr(socket, "gethostname", host)
+    monkeypatch.setattr(_producer, "_producer", None)
+    closed = socket.socket()
+    closed.bind(("127.0.0.1", 0))
+    port = closed.getsockname()[1]
+    closed.close()
+    env = {"MEMVOY_ENDPOINT": f"https://127.0.0.1:{port}", "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    p = _producer.get(_config.resolve(env, {"flush_ms": 10}))
+    assert p is not None
+    try:
+        p.capture(event())
+        assert threads == []
+        eventually(lambda: len(threads) >= 2)
+        assert set(threads) == {"memvoy-sender"}
+    finally:
+        p.stop()
+
+
+class DripServer:
+    """Answers every request with one byte every 50 ms, forever (each read succeeds, the total never ends)."""
+
+    def __init__(self) -> None:
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen()
+        self.url = f"http://127.0.0.1:{self.sock.getsockname()[1]}"
+        self.stop = threading.Event()
+        threading.Thread(target=self._serve, daemon=True).start()
+
+    def _serve(self) -> None:
+        while not self.stop.is_set():
+            try:
+                conn, _ = self.sock.accept()
+            except OSError:
+                return
+            threading.Thread(target=self._drip, args=(conn,), daemon=True).start()
+
+    def _drip(self, conn: socket.socket) -> None:
+        conn.recv(65536)
+        with contextlib.suppress(OSError):  # the client hangs up when its deadline fires
+            for b in b"HTTP/1.1 202 Accepted\r\nX-Slow: " + b"a" * 10_000:
+                if self.stop.wait(0.05):
+                    break
+                conn.sendall(bytes([b]))
+        conn.close()
+
+    def close(self) -> None:
+        self.stop.set()
+        self.sock.close()
+
+
+def test_whole_request_deadline_with_drip_server():
+    """Review #38-3: a server that keeps every read alive still cannot hold a request past 5 s."""
+    drip = DripServer()
+    try:
+        env = {"MEMVOY_ENDPOINT": drip.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+        s = _config.resolve(env, {})
+        transport = _producer.HttpTransport(s, deadline_s=0.3)
+        t0 = time.monotonic()
+        with pytest.raises(RequestDeadlineError):
+            transport.post(b"x")
+        assert time.monotonic() - t0 < 2.0
+        p = _producer.Producer(s, transport=transport, backoff_base_s=0.01, rng=random.Random(3))
+        p.capture(event())
+        p.start()
+        try:
+            eventually(lambda: p.status()["last_error_class"] == "RequestDeadlineError")
+            assert p.status()["in_flight"] == 1  # kept for retry, not dropped
+        finally:
+            p.stop()
+    finally:
+        drip.close()
+
+
+def test_ack_subtracts_interval_wise():
+    """Review #38-4: ranges merged after sending still lose exactly the acknowledged part."""
+    assert _producer.subtract([[0, 5]], [[0, 2]]) == [[3, 5]]
+    assert _producer.subtract([[0, 9]], [[2, 3], [6, 6]]) == [[0, 1], [4, 5], [7, 9]]
+    assert _producer.subtract([[0, 2], [7, 8]], [[0, 8]]) == []
+    assert _producer.subtract([[4, 4]], [[0, 2]]) == [[4, 4]]
+
+
+def test_ack_after_merge_does_not_resend_acked_ranges(collector):
+    p = make(collector)
+    p._dropped_ranges = [[0, 1]]
+    batch = _producer._Batch([])
+    p._body(batch)  # this send reports [0, 1]
+    p._add_dropped([2])  # a new drop merges while the batch is in flight -> [0, 2]
+    assert p._dropped_ranges == [[0, 2]]
+    p._acknowledged(batch)
+    assert p._dropped_ranges == [[2, 2]]

@@ -27,6 +27,7 @@ import threading
 import time
 from collections import deque
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 from urllib.parse import urlsplit
@@ -35,6 +36,7 @@ import orjson
 import zstandard
 
 from ._config import Settings
+from ._errors import InvalidEventError, RequestDeadlineError
 from ._ulid import new_ulid
 from ._version import SDK_NAME
 
@@ -44,6 +46,7 @@ SCHEMA_VERSION = 1
 HEARTBEAT_S = 30.0
 CONNECT_TIMEOUT_S = 2.0
 IO_TIMEOUT_S = 5.0
+REQUEST_DEADLINE_S = 5.0  # whole request, connect to last response byte (design 9.8 "5 s total")
 BACKOFF_BASE_S = 0.5
 BACKOFF_CAP_S = 60.0
 SCHEMA_RETRY_S = 3600.0
@@ -109,7 +112,9 @@ class Response:
 class HttpTransport:
     """One keep-alive connection to the collector, used only by the sender thread."""
 
-    def __init__(self, settings: Settings) -> None:
+    def __init__(self, settings: Settings, deadline_s: float = REQUEST_DEADLINE_S) -> None:
+        """Cheap: parses the endpoint only. The TLS context (which reads CA files) is built on the
+        first connect, on the sender thread (P5)."""
         assert settings.endpoint is not None and settings.token is not None
         parts = urlsplit(settings.endpoint)
         self._https = parts.scheme == "https"
@@ -122,12 +127,16 @@ class HttpTransport:
             "Content-Encoding": "zstd",
             "User-Agent": SDK_NAME,
         }
-        self._ssl = ssl.create_default_context(cafile=settings.tls_ca) if self._https else None
+        self._tls_ca = settings.tls_ca
+        self._ssl: ssl.SSLContext | None = None
+        self._deadline_s = deadline_s
         self._conn: http.client.HTTPConnection | None = None
 
     def _connect(self) -> http.client.HTTPConnection:
         conn: http.client.HTTPConnection
         if self._https:
+            if self._ssl is None:
+                self._ssl = ssl.create_default_context(cafile=self._tls_ca)
             conn = http.client.HTTPSConnection(
                 self._host, self._port, timeout=CONNECT_TIMEOUT_S, context=self._ssl
             )
@@ -139,19 +148,43 @@ class HttpTransport:
         return conn
 
     def post(self, body: bytes) -> Response:
+        """One request under a whole-request deadline: a watchdog timer shuts the socket down when it
+        expires, and the request then fails with RequestDeadlineError (a TimeoutError)."""
+        expired = threading.Event()
+
+        def expire() -> None:
+            expired.set()
+            conn = self._conn
+            sock = conn.sock if conn is not None else None
+            if sock is not None:
+                with suppress(OSError):  # already closed by the sender thread
+                    sock.shutdown(socket.SHUT_RDWR)
+
+        timer = threading.Timer(self._deadline_s, expire)
+        timer.daemon = True
+        timer.start()
         try:
             if self._conn is None:
                 self._conn = self._connect()
+            if expired.is_set():
+                raise RequestDeadlineError("request deadline exceeded")
             self._conn.request("POST", self._path, body=body, headers=self._headers)
             resp = self._conn.getresponse()
             data = resp.read(MAX_RESPONSE_BYTES)
             result = Response(resp.status, resp.getheader("Retry-After"), data)
-            if resp.will_close or not resp.isclosed():
-                self.close()  # server closes, or an oversized body we did not read fully
+            if resp.will_close or not resp.isclosed() or expired.is_set():
+                self.close()  # server closes, an oversized body we did not read, or a shut socket
             return result
+        except (OSError, http.client.HTTPException):
+            self.close()
+            if expired.is_set():
+                raise RequestDeadlineError("request deadline exceeded") from None
+            raise
         except BaseException:
             self.close()
             raise
+        finally:
+            timer.cancel()
 
     def close(self) -> None:
         if self._conn is not None:
@@ -186,28 +219,21 @@ class Producer:
         self._capacity = settings.queue_events
         self._batch_events = settings.batch_events
         self._flush_s = settings.flush_ms / 1000.0
-        self._transport = transport or HttpTransport(settings)
+        self._transport = transport  # built on the sender thread at the first send (P5)
         self._clock = clock
         self._rng = rng or random.Random()
         self._heartbeat_s = heartbeat_s
         self._backoff_base_s = backoff_base_s
         self._schema_retry_s = schema_retry_s
         self._compressor = zstandard.ZstdCompressor(level=3)
-        self._producer_header = {
-            "id": self.id,
-            "kind": "sdk",
-            "agent": settings.agent or "unknown",
-            "sdk": SDK_NAME,
-            "host_hash": settings.hasher.host(_hostname()),
-            "started_at": _utc_now(clock),
-            "max_buffer_events": settings.queue_events,
-        }
+        self._started_at = _utc_now(clock)
+        self._producer_header: dict[str, object] | None = None  # built on the sender thread
         # Shared with caller threads; guarded by _lock (held for a few hundred ns, never during I/O).
         self._lock = threading.Lock()
         self._queue: deque[tuple[int, bytes]] = deque()
         self._next_seq = 0
         self._in_flight = 0  # events taken by the sender and not yet acknowledged or discarded
-        self._dropped_seqs: list[int] = []
+        self._caller_dropped: list[list[int]] = []  # ranges, so a long outage costs O(1) memory
         # Sender-thread state.
         self._retry: deque[_Batch] = deque()
         self._dropped_ranges: list[list[int]] = []  # known drops not yet acknowledged by a 202
@@ -228,12 +254,20 @@ class Producer:
 
         Serialization happens before a seq is taken, so an event that cannot be serialized leaves no
         hole in the numbering. Raises only for such an event (the hook boundary catches it)."""
+        if "seq" in event:
+            raise InvalidEventError("event must not carry seq")
         body = orjson.dumps(event)
+        if len(body) <= 2 or not body.startswith(b'{"'):
+            raise InvalidEventError("event must be a non-empty object")
         with self._lock:
             seq = self._next_seq
             self._next_seq = seq + 1
             if len(self._queue) + self._in_flight >= self._capacity:
-                self._dropped_seqs.append(seq)
+                dropped = self._caller_dropped
+                if dropped and dropped[-1][1] == seq - 1:
+                    dropped[-1][1] = seq
+                else:
+                    dropped.append([seq, seq])
                 self.dropped_total += 1
                 return
             self._queue.append((seq, b'{"seq":%d,' % seq + body[1:]))
@@ -253,7 +287,8 @@ class Producer:
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
-        self._transport.close()
+        if self._transport is not None:
+            self._transport.close()
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -280,6 +315,7 @@ class Producer:
 
     def _step(self) -> None:
         if self._retry:
+            self._collect_dropped()  # keep caller-side drops merged during a long outage
             delay = self._next_attempt - time.monotonic()
             if delay > 0:
                 self._stop.wait(delay)
@@ -305,12 +341,27 @@ class Producer:
 
     def _collect_dropped(self) -> None:
         with self._lock:
-            seqs, self._dropped_seqs = self._dropped_seqs, []
-        if seqs:
-            self._add_dropped(seqs)
+            ranges, self._caller_dropped = self._caller_dropped, []
+        if ranges:
+            self._dropped_ranges = _merge(self._dropped_ranges + ranges)
 
     def _add_dropped(self, seqs: list[int]) -> None:
         self._dropped_ranges = _merge(self._dropped_ranges + to_ranges(seqs))
+
+    def _header(self) -> dict[str, object]:
+        if self._producer_header is None:
+            hasher = self._settings.hasher
+            assert hasher is not None
+            self._producer_header = {
+                "id": self.id,
+                "kind": "sdk",
+                "agent": self._settings.agent or "unknown",
+                "sdk": SDK_NAME,
+                "host_hash": hasher.host(socket.gethostname()),
+                "started_at": self._started_at,
+                "max_buffer_events": self._capacity,
+            }
+        return self._producer_header
 
     def _body(self, batch: _Batch) -> bytes:
         with self._lock:
@@ -319,7 +370,7 @@ class Producer:
         batch.reported = [list(r) for r in self._dropped_ranges[:MAX_DROPPED_RANGES]]
         envelope = {
             "schema_version": SCHEMA_VERSION,
-            "producer": self._producer_header,
+            "producer": self._header(),
             "batch": {
                 "seq_from": min(seqs) if seqs else highest,
                 "seq_to": max(seqs) if seqs else highest,
@@ -336,6 +387,8 @@ class Producer:
 
     def _send(self, batch: _Batch) -> None:
         self._last_send = time.monotonic()
+        if self._transport is None:
+            self._transport = HttpTransport(self._settings)
         try:
             resp = self._transport.post(self._compressor.compress(self._body(batch)))
         except (OSError, http.client.HTTPException) as exc:
@@ -368,8 +421,7 @@ class Producer:
         with self._lock:
             self._in_flight -= len(batch.events)
         if batch.reported:
-            acked = {tuple(r) for r in batch.reported}
-            self._dropped_ranges = [r for r in self._dropped_ranges if tuple(r) not in acked]
+            self._dropped_ranges = subtract(self._dropped_ranges, batch.reported)
         if self._attempt:
             logger.info("memvoy: collector reachable again")
         self._attempt = 0
@@ -394,6 +446,26 @@ class Producer:
         self._attempt += 1
 
 
+def subtract(ranges: list[list[int]], acked: list[list[int]]) -> list[list[int]]:
+    """Seq ranges minus acknowledged ranges, interval-wise (ranges may have merged since sending)."""
+    out: list[list[int]] = []
+    for a, b in ranges:
+        pieces = [[a, b]]
+        for x, y in acked:
+            nxt: list[list[int]] = []
+            for p, q in pieces:
+                if y < p or x > q:
+                    nxt.append([p, q])
+                    continue
+                if p < x:
+                    nxt.append([p, x - 1])
+                if y < q:
+                    nxt.append([y + 1, q])
+            pieces = nxt
+        out.extend(pieces)
+    return out
+
+
 def _merge(ranges: list[list[int]]) -> list[list[int]]:
     out: list[list[int]] = []
     for a, b in sorted(ranges):
@@ -402,10 +474,6 @@ def _merge(ranges: list[list[int]]) -> list[list[int]]:
         else:
             out.append([a, b])
     return out
-
-
-def _hostname() -> str:
-    return socket.gethostname()
 
 
 _create_lock = threading.Lock()
