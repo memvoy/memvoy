@@ -852,6 +852,14 @@ STORE_REF_CASES = [
     ("libpq-unquoted-escape", PG, dsn(r"host=db.example.com dbname=my\ db"), None),
     ("libpq-unterminated-quote", PG, dsn("host=db.example.com password='CANARY"), None),
     ("libpq-trailing-backslash", PG, dsn("host=db.example.com password=CANARY\\"), None),
+    (
+        "libpq-unterminated-quote-after-space",
+        PG,
+        dsn("host=db.example.com dbname=agents password= 'CANARY=1"),
+        None,
+    ),
+    ("libpq-empty-value-then-key", PG, dsn("host=db.example.com dbname= user=agents"), None),
+    ("libpq-quote-then-key", PG, dsn("host='db.example.com'dbname=agents"), None),
     ("libpq-no-eq", PG, dsn("host=db.example.com CANARY"), None),
     ("libpq-dbname-default-user", PG, dsn("host=db.example.com user=Alice"), None),
     ("libpq-hostaddr", PG, dsn("hostaddr=192.0.2.7 dbname=agents"), None),
@@ -876,6 +884,9 @@ STORE_REF_CASES = [
     ("qdrant-url-no-scheme-no-port", QD, pg(url="a.example.com"), None),
     ("qdrant-url-bad-scheme", QD, pg(url="1http://a.example.com"), None),
     ("qdrant-url-no-host", QD, pg(url="http://:6333"), None),
+    ("qdrant-url-user-bad-utf8", QD, pg(url="http://%ff@q.example.com"), None),
+    ("qdrant-url-user-bad-pct", QD, pg(url="http://u%zz:CANARY@q.example.com:6334"), None),
+    ("qdrant-url-user-ok", QD, pg(url="http://u%41:CANARY%zz@q.example.com:6334"), None),
     ("qdrant-url-ipv6", QD, pg(url="http://[::1]:6334"), None),
     ("qdrant-host", QD, pg(host="qdrant", port=6333), None),
     ("qdrant-host-port-string", QD, pg(host="qdrant", port="06334"), None),
@@ -932,7 +943,8 @@ _HOSTPORT = re.compile(
     r"\[(?P<v6>[0-9A-Fa-f:.]+)\](?::(?P<p6>.*))?|(?P<h>(?!\[)[^:]*)(?::(?P<p>[^:]*))?", re.S
 )
 _LIBPQ_ITEM = re.compile(
-    rf"[{_SP}]*(?P<k>[^={_SP}]+)[{_SP}]*=[{_SP}]*(?P<v>'(?:[^'\\]|\\.)*'|(?!')(?:[^{_SP}\\]|\\.)*)", re.S
+    rf"[{_SP}]*(?P<k>[^={_SP}]+)[{_SP}]*=[{_SP}]*(?P<v>'(?:[^'\\]|\\.)*'|(?![{_SP}'])(?:[^{_SP}\\]|\\.)*)",
+    re.S,
 )
 
 
@@ -1106,8 +1118,15 @@ def ref_endpoint(provider, cfg):
     fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant}.get(ref_provider(provider))
     if fn is None:
         return "default"
+    for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
+        if isinstance(cfg.get(k), str) and not _is_unicode(cfg[k]):
+            return "unparsed"
     ep = fn(cfg)
     return "unparsed" if ep is None else ep
+
+
+def _is_unicode(s):
+    return not re.search("[\ud800-\udfff]", s)
 
 
 _REF_SHAPE = r"[a-z0-9_]{1,32}(?::k[1-9][0-9]{0,3}:[A-Za-z0-9_\-]{42}[AEIMQUYcgkosw048]){2}"
@@ -1132,6 +1151,8 @@ def ref_store_ref(provider, cfg, override, root, kid, tenant):
     coll = cfg.get("collection_name")
     if _absent(coll) or not isinstance(coll, str):
         coll = "mem0"
+    elif not _is_unicode(coll):
+        coll = "unparsed"
     if override is not None:
         forced = ref_override(override, coll)
         if forced is not None:

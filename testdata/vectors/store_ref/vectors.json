@@ -396,6 +396,36 @@
    "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
+   "name": "libpq-unterminated-quote-after-space",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com dbname=agents password= 'CANARY=1"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-empty-value-then-key",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host=db.example.com dbname= user=agents"
+   },
+   "endpoint": "unparsed",
+   "ref": "pgvector:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "libpq-quote-then-key",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "memories",
+    "connection_string": "host='db.example.com'dbname=agents"
+   },
+   "endpoint": "db.example.com:5432/agents",
+   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
    "name": "libpq-no-eq",
    "provider": "pgvector",
    "config": {
@@ -649,6 +679,36 @@
    },
    "endpoint": "unparsed",
    "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-user-bad-utf8",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "http://%ff@q.example.com"
+   },
+   "endpoint": "unparsed",
+   "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-user-bad-pct",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "http://u%zz:CANARY@q.example.com:6334"
+   },
+   "endpoint": "unparsed",
+   "ref": "qdrant:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
+  },
+  {
+   "name": "qdrant-url-user-ok",
+   "provider": "qdrant",
+   "config": {
+    "collection_name": "memories",
+    "url": "http://u%41:CANARY%zz@q.example.com:6334"
+   },
+   "endpoint": "q.example.com:6334",
+   "ref": "qdrant:k1:QVBzrvWEamV2iPnNmFIjnRkD_g1WfhdRXCnyOgmYxbs:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "qdrant-url-ipv6",

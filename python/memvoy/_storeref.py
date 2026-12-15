@@ -38,6 +38,7 @@ _UPPER_ASCII = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
 
+_TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path")
 PG_DEFAULT_PORT = "5432"
 QDRANT_DEFAULT_PORT = "6333"
 DEFAULT_COLLECTION = "mem0"
@@ -134,9 +135,17 @@ def _host(host: str) -> str:
     return f"[{host}]" if ":" in host else host
 
 
+def _check_utf8(text: str) -> None:
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError:  # lone surrogate
+        raise _Unparsed from None
+
+
 def _pct_decode(text: str) -> str:
     """Strict percent-decoding: every % starts a two-hex-digit escape and the bytes are UTF-8."""
     if "%" not in text:
+        _check_utf8(text)
         return text
     out = bytearray()
     i = 0
@@ -155,16 +164,18 @@ def _pct_decode(text: str) -> str:
         raise _Unparsed from None
 
 
-def _authority(rest: str) -> tuple[str, str | None, str | None, str]:
+def _authority(rest: str) -> tuple[str | None, str | None, str | None, str]:
     """Split `[userinfo@]host[:port]<tail>`: authority ends at the first / ? #, userinfo at its last @.
-    Returns (userinfo, host or None, port text or None, tail); the caller checks the port. An @ in
+    Returns (user or None, host or None, port text or None, tail); the user (before the first : of
+    the userinfo) is strictly percent-decoded, the password never read; the caller checks the port. An @ in
     the tail means an unencoded / ? or # inside a password, so the whole string is unparsed."""
     found = [i for i in (rest.find(c) for c in "/?#") if i >= 0]
     end = min(found, default=len(rest))
     auth, tail = rest[:end], rest[end:]
     if "@" in tail:
         raise _Unparsed
-    userinfo, _, hostport = auth.rpartition("@")
+    userinfo, at, hostport = auth.rpartition("@")
+    user = _pct_decode(userinfo.partition(":")[0]) if at else None
     if hostport.startswith("["):
         close = hostport.find("]")
         host, after = hostport[1:close], hostport[close + 1 :]
@@ -177,7 +188,7 @@ def _authority(rest: str) -> tuple[str, str | None, str | None, str]:
             raise _Unparsed
         host = _pct_decode(host)
         port = port_text if colon else None
-    return userinfo, host or None, port, tail
+    return user or None, host or None, port, tail
 
 
 # --- pgvector ------------------------------------------------------------------------------------
@@ -187,12 +198,10 @@ def _pg_uri(dsn: str) -> dict[str, str]:
     if "#" in dsn:
         raise _Unparsed
     rest = dsn.split("://", 1)[1]
-    userinfo, host, port, tail = _authority(rest)
+    user, host, port, tail = _authority(rest)
     out: dict[str, str] = {}
-    if userinfo:
-        user = _pct_decode(userinfo.partition(":")[0])
-        if user:
-            out["user"] = user
+    if user is not None:
+        out["user"] = user
     if host is not None:
         out["host"] = host
     if port is not None:
@@ -324,13 +333,18 @@ def provider_name(provider: object) -> str:
 def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
+        if provider in ("pgvector", "qdrant"):
+            for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
+                value = _field(config, name)
+                if isinstance(value, str):
+                    _check_utf8(value)
         if provider == "pgvector":
             text = _pg_endpoint(config)
         elif provider == "qdrant":
             text = _qdrant_endpoint(config)
         else:
             return DEFAULT
-        text.encode("utf-8")  # lone surrogates cannot be hashed
+        _check_utf8(text)
         return text
     except Exception:  # noqa: BLE001 - _Unparsed, or anything unexpected: never raise, never echo
         _warn_unparsed()
