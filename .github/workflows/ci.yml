@@ -31,10 +31,9 @@ jobs:
       - run: python -m pytest -q
 
   bench:
-    # P1 (design 9.9). Report only until the reference runner (B13) exists: shared runners are noisy.
-    name: bench_sdk_overhead (P1, report only)
+    # P1 (design 9.9): fails the PR. GitHub's ubuntu-latest stands in for the reference runner (B13).
+    name: bench_sdk_overhead (P1)
     runs-on: ubuntu-latest
-    continue-on-error: true
     defaults:
       run:
         working-directory: python
