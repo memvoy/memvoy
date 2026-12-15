@@ -40,7 +40,7 @@ import zstandard
 
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
-from ._spill import MB, SpillFile, encode_frame, find_orphan
+from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
 from ._ulid import new_ulid
 from ._version import SDK_NAME
 
@@ -393,7 +393,7 @@ class Producer:
             self._next_scan = now + ORPHAN_SCAN_S
             try:
                 own = None if self._spill is None else self._spill.path
-                self._orphan = find_orphan(self._settings.spill_dir, own)
+                self._orphan = find_orphan(self._settings.spill_dir, own, self._destination())
             except OSError as exc:
                 logger.warning("memvoy: orphan spill scan failed (%s)", type(exc).__name__)
             if self._orphan is not None and not self._orphan.pending:
@@ -428,7 +428,7 @@ class Producer:
             return
         try:
             if self._spill is None:
-                self._spill = SpillFile.create(self._settings.spill_dir, self._header())
+                self._spill = SpillFile.create(self._settings.spill_dir, self._header(), self._destination())
             with self._lock:
                 highest = self._next_seq - 1
             frame = encode_frame(self._compressor, batch.events, highest, self._dropped_ranges)
@@ -460,6 +460,10 @@ class Producer:
 
     def _add_dropped(self, seqs: list[int]) -> None:
         self._dropped_ranges = _merge(self._dropped_ranges + to_ranges(seqs))
+
+    def _destination(self) -> str:
+        assert self._settings.token is not None
+        return destination(self._settings.token)
 
     def _header(self) -> dict[str, object]:
         if self._producer_header is None:

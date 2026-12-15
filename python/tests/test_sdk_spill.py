@@ -23,6 +23,8 @@ from memvoy._errors import SpillCorruptError
 pytestmark = pytest.mark.skipif(_spill.fcntl is None, reason="spill files need fcntl")
 
 OUTAGE = (503, {"Retry-After": "0"}, b"")
+ORPHAN_ID = "01ORPHAN0000000000000000AA"
+MINE_ID = "01ZMINE00000000000000000AA"
 
 
 @pytest.fixture
@@ -96,7 +98,7 @@ def test_spill_file_is_private_metadata_with_producer_header(tmp_path):
     raw = path.read_bytes()
     assert TOKEN.encode() not in raw and KEY.encode() not in raw
     header, [frame] = frames(path)
-    assert header == p._header()
+    assert header == {"destination": p._destination(), "producer": p._header()}
     assert [e["seq"] for e in frame["events"]] == [0, 1, 2] and frame["highest_seq_assigned"] == 2
     assert p.status()["in_flight"] == 0
     assert p.status()["spill_bytes"] == len(raw) - raw.index(b"\n") - 1
@@ -185,7 +187,7 @@ def test_kill_9_orphan_is_uploaded_under_the_old_producer_id(collector, tmp_path
         orphan = spill_dir / (old_id + ".spill")
         assert orphan.exists()
         # While its owner lives, nobody adopts the file.
-        assert _spill.find_orphan(str(spill_dir), None) is None
+        assert _spill.find_orphan(str(spill_dir), None, _spill.destination(TOKEN)) is None
     finally:
         proc.send_signal(signal.SIGKILL)
         proc.wait()
@@ -206,9 +208,9 @@ def test_kill_9_orphan_is_uploaded_under_the_old_producer_id(collector, tmp_path
         p.stop()
 
 
-def write_orphan(spill_dir: Path, header: bytes, body: bytes) -> Path:
+def write_orphan(spill_dir: Path, header: bytes, body: bytes, name: str = ORPHAN_ID) -> Path:
     spill_dir.mkdir(mode=0o700, exist_ok=True)
-    path = spill_dir / "01ORPHAN0000000000000000AA.spill"
+    path = spill_dir / (name + ".spill")
     path.write_bytes(header + body)
     return path
 
@@ -220,7 +222,8 @@ def test_torn_last_frame_is_ignored_and_file_deleted(collector, tmp_path):
     zc = zstandard.ZstdCompressor()
     good = _spill.encode_frame(zc, [(0, b'{"seq":0,"kind":"run.start"}')], 3, [[1, 2]])
     torn = _spill.encode_frame(zc, [(3, b'{"seq":3,"kind":"run.start"}')], 3, [])
-    path = write_orphan(spill_dir, json.dumps(producer).encode() + b"\n", good + torn[:-3])
+    header = {"destination": donor._destination(), "producer": producer}
+    path = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", good + torn[:-3])
     p = make(collector.url, spill_dir)
     p.start()
     try:
@@ -233,7 +236,16 @@ def test_torn_last_frame_is_ignored_and_file_deleted(collector, tmp_path):
         p.stop()
 
 
-@pytest.mark.parametrize("header", [b"not json\n", b'{"kind":"sdk"}\n', b""], ids=["junk", "no-id", "empty"])
+BAD_HEADERS = [
+    b"not json\n",
+    b'{"destination":"x","producer":{"kind":"sdk"}}\n',
+    b'{"producer":{"id":"01ORPHAN0000000000000000AA"}}\n',
+    b'{"id":"01ORPHAN0000000000000000AA","kind":"sdk"}\n',
+    b"",
+]
+
+
+@pytest.mark.parametrize("header", BAD_HEADERS, ids=["junk", "no-id", "no-dest", "bare-producer", "empty"])
 def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, header):
     spill_dir = tmp_path / "spill"
     path = write_orphan(spill_dir, header, b"\x00\x00\x00\x05abcde")
@@ -244,6 +256,36 @@ def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, he
     try:
         eventually(lambda: not path.exists() and not stale.exists())
         assert collector.batches == []
+    finally:
+        p.stop()
+
+
+def test_orphan_of_another_token_is_left_for_its_owner(collector, tmp_path):
+    """Two services share the spill directory with different tokens: neither uploads the other's
+    events (the collector would reject them, or file them under the wrong token)."""
+    spill_dir = tmp_path / "spill"
+    p = make(collector.url, spill_dir)
+    zc = zstandard.ZstdCompressor()
+    frame = _spill.encode_frame(zc, [(0, json.dumps(dict(event(0), seq=0)).encode())], 0, [])
+    other = _spill.destination("mv_ingest_other")
+
+    def write(name: str, dest: str) -> Path:
+        header = {"destination": dest, "producer": dict(p._header(), id=name)}
+        return write_orphan(spill_dir, json.dumps(header).encode() + b"\n", frame, name)
+
+    foreign = write("01OTHER00000000000000000AA", other)
+    mine = write(MINE_ID, p._destination())  # sorted after the foreign file
+    assert _spill.destination(TOKEN) == p._destination() != other and TOKEN not in p._destination()
+    p.start()
+    try:
+        collector.wait_for(lambda bs: any(b["producer"]["id"] == MINE_ID for b in bs))
+        eventually(lambda: not mine.exists())
+        assert {b["producer"]["id"] for b in collector.batches if b["events"]} == {MINE_ID}
+        assert foreign.read_bytes().endswith(frame)  # untouched, still there
+        # It is unlocked again: its owner's next process can adopt it.
+        found = _spill.find_orphan(str(spill_dir), None, other)
+        assert found is not None and found.producer["id"] == "01OTHER00000000000000000AA" and found.pending
+        found.close(unlink=False)
     finally:
         p.stop()
 

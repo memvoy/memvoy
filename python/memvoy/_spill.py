@@ -1,10 +1,16 @@
 """Spill files (design 9.8; criterion 5).
 
-`<spill_dir>/<producer_id>.spill`: a JSON header line (the batch `producer` object), then frames
+`<spill_dir>/<producer_id>.spill`: a JSON header line `{"destination": D, "producer": P}`, then frames
 `[u32 big-endian length][zstd payload]`. A payload is the JSON object
 `{"highest_seq_assigned": H, "dropped": [[from, to], ...], "events": [...]}`: the events of one batch
 plus what the producer knew when it wrote them, so a crashed producer's file can still be uploaded with
 exact numbering. Metadata only: the events are the same allowlisted events the sender posts.
+
+`P` is the batch `producer` object. `D` is `destination()`: a one-way fingerprint of the ingest token
+(never the token itself; not the endpoint, so a moved collector URL does not strand files). Several
+services on one host can share the spill directory with different tokens; a process adopts only orphans
+with its own destination, so events are never uploaded under another token, where the collector would
+reject them (lost) or bind them to the wrong tenant.
 
 The owning process holds an exclusive `flock` on its file for its whole life. A file whose lock can be
 taken belongs to a dead process: the next SDK process on the host adopts it, uploads it under the
@@ -17,6 +23,8 @@ the events are reported as dropped.
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import os
 import stat
 import struct
@@ -87,6 +95,13 @@ def _is_range(r: object) -> bool:
     return isinstance(r, list) and len(r) == 2 and all(type(x) is int for x in r) and r[0] <= r[1]
 
 
+def destination(token: str) -> str:
+    """Which ingest token a spill file belongs to. The token has high entropy, so a truncated
+    domain-separated SHA-256 of it is safe to keep in a 0600 file and cannot be used to authenticate."""
+    digest = hashlib.sha256(b"memvoy-spill-destination-v1\0" + token.encode())
+    return base64.urlsafe_b64encode(digest.digest()[:16]).rstrip(b"=").decode()
+
+
 def ensure_dir(path: str) -> None:
     """Create the spill directory 0700, or check that an existing one is ours and tighten it."""
     os.makedirs(path, mode=0o700, exist_ok=True)
@@ -129,10 +144,13 @@ def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
 class SpillFile:
     """A spill file this process holds the lock on: its own, or an adopted orphan. Sender thread only."""
 
-    def __init__(self, fd: int, path: str, producer: dict[str, object], header_len: int, size: int):
+    def __init__(
+        self, fd: int, path: str, producer: dict[str, object], header_len: int, size: int, dest: str | None
+    ):
         self.fd = fd
         self.path = path
         self.producer = producer
+        self.destination = dest  # None: header unreadable
         self.header_len = header_len
         self.size = size
         self.offset = header_len  # first frame not yet acknowledged
@@ -146,7 +164,7 @@ class SpillFile:
         return self.size - self.header_len
 
     @classmethod
-    def create(cls, directory: str, producer: dict[str, object]) -> SpillFile:
+    def create(cls, directory: str, producer: dict[str, object], dest: str) -> SpillFile:
         ensure_dir(directory)
         path = os.path.join(directory, str(producer["id"]) + SUFFIX)
         tmp = path[: -len(SUFFIX)] + TMP_SUFFIX
@@ -154,7 +172,7 @@ class SpillFile:
         try:
             if not _try_lock(fd):
                 raise OSError("spill file is locked")
-            header = orjson.dumps(producer) + b"\n"
+            header = orjson.dumps({"destination": dest, "producer": producer}) + b"\n"
             _pwrite_all(fd, header, 0)
             os.rename(tmp, path)
         except BaseException:
@@ -162,7 +180,7 @@ class SpillFile:
             with suppress(OSError):
                 os.unlink(tmp)
             raise
-        return cls(fd, path, producer, len(header), len(header))
+        return cls(fd, path, producer, len(header), len(header), dest)
 
     @classmethod
     def adopt(cls, path: str) -> SpillFile | None:
@@ -182,16 +200,23 @@ class SpillFile:
             os.close(fd)
             raise
         end = head.find(b"\n")
-        producer: object = None
+        doc: object = None
         if end > 0:
             try:
-                producer = orjson.loads(head[:end])
+                doc = orjson.loads(head[:end])
             except orjson.JSONDecodeError:
-                producer = None
-        spill = cls(fd, path, producer if isinstance(producer, dict) else {}, end + 1, size)
-        if not isinstance(producer, dict) or not isinstance(producer.get("id"), str):
+                doc = None
+        producer = doc.get("producer") if isinstance(doc, dict) else None
+        dest = doc.get("destination") if isinstance(doc, dict) else None
+        if (
+            not isinstance(producer, dict)
+            or not isinstance(producer.get("id"), str)
+            or not isinstance(dest, str)
+        ):
+            spill = cls(fd, path, {}, end + 1, size, None)
             spill.offset = spill.size  # nothing trustworthy to upload
-        return spill
+            return spill
+        return cls(fd, path, producer, end + 1, size, dest)
 
     def append(self, frame: bytes, max_bytes: int, directory: str) -> None:
         """Append one frame, or raise SpillFullError / OSError leaving the file as it was."""
@@ -243,9 +268,10 @@ class SpillFile:
             os.close(self.fd)  # releases the flock
 
 
-def find_orphan(directory: str, own: str | None) -> SpillFile | None:
-    """The first spill file in `directory` whose lock can be taken. Stale `.spill.tmp` files (a crash
-    between create and rename, header at most) are deleted on the way."""
+def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
+    """The first spill file in `directory` whose lock can be taken and whose destination is `dest`.
+    Files of another destination are left for a process with that token. Stale
+    `.spill.tmp` files (a crash between create and rename, header at most) are deleted on the way."""
     try:
         names = sorted(os.listdir(directory))
     except (FileNotFoundError, NotADirectoryError):
@@ -260,6 +286,9 @@ def find_orphan(directory: str, own: str | None) -> SpillFile | None:
                 stale.close(unlink=True)
         elif name.endswith(SUFFIX):
             found = SpillFile.adopt(path)
-            if found is not None:
-                return found
+            if found is None:
+                continue
+            if found.destination is None or found.destination == dest:
+                return found  # an unreadable header comes back with nothing pending: the caller deletes it
+            found.close(unlink=False)
     return None
