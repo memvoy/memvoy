@@ -3,14 +3,23 @@ package ledger
 import (
 	"bytes"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 )
 
+// last returns the LastEntry for a head built by appendN.
+func last(h *Head) *LastEntry {
+	if h.NextSeq == 0 {
+		return nil
+	}
+	return &LastEntry{Seq: h.NextSeq - 1, EntryHash: append([]byte{}, h.Hash[:]...)}
+}
+
 func TestHeadStateRoundTrip(t *testing.T) {
 	for _, n := range []int{0, 1, 2, 3, 7, 8, 50} {
 		h, _, _, _ := appendN(t, n)
-		r, err := RestoreHead(h.State())
+		r, err := RestoreHead(h.State(), last(h))
 		if err != nil {
 			t.Fatalf("n=%d: %v", n, err)
 		}
@@ -24,7 +33,7 @@ func TestHeadStateRoundTrip(t *testing.T) {
 func TestRestoredHeadContinuesIdentically(t *testing.T) {
 	full, es, hs, ps := appendN(t, 20)
 	part, _, _, _ := appendN(t, 9)
-	r, err := RestoreHead(part.State())
+	r, err := RestoreHead(part.State(), last(part))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -74,32 +83,46 @@ func TestStateIsACopy(t *testing.T) {
 	}
 }
 
+func TestEmptyStateRangeIsNotNil(t *testing.T) {
+	s := NewHead(tenant).State()
+	if s.CompactRange == nil || len(s.CompactRange) != 0 {
+		t.Fatalf("empty chain range = %#v, want non-nil empty slice (NOT NULL column)", s.CompactRange)
+	}
+	if _, err := RestoreHead(s, nil); err != nil {
+		t.Fatalf("empty head rejected: %v", err)
+	}
+}
+
 func TestRestoreHeadRejects(t *testing.T) {
-	good, _, _, _ := appendN(t, 5) // 5 = 0b101: two range hashes, last one is the last leaf
+	odd, _, _, _ := appendN(t, 5)   // 0b101: last range hash is the last leaf
+	even, _, hs, _ := appendN(t, 6) // 0b110: last range hash is a subtree root
 	tests := []struct {
 		name   string
-		mutate func(*HeadState)
+		h      *Head
+		mutate func(*HeadState, **LastEntry)
+		reason string
 	}{
-		{"bad tenant", func(s *HeadState) { s.Tenant = "acme" }},
-		{"short head hash", func(s *HeadState) { s.HeadHash = s.HeadHash[:31] }},
-		{"range too long", func(s *HeadState) { s.CompactRange = append(s.CompactRange, make([]byte, 32)) }},
-		{"range too short", func(s *HeadState) { s.CompactRange = s.CompactRange[:1] }},
-		{"short range hash", func(s *HeadState) { s.CompactRange[0] = s.CompactRange[0][:16] }},
-		{"odd size, head is not last leaf", func(s *HeadState) { s.HeadHash[0] ^= 1 }},
-		{"size above 2^53-1", func(s *HeadState) { s.NextSeq = MaxSafeInteger + 1 }},
-		{"empty chain with head", func(s *HeadState) { s.NextSeq, s.CompactRange = 0, nil }},
+		{"bad tenant", odd, func(s *HeadState, _ **LastEntry) { s.Tenant = "acme" }, "tenant"},
+		{"short head hash", odd, func(s *HeadState, _ **LastEntry) { s.HeadHash = s.HeadHash[:31] }, "head hash length"},
+		{"range too long", odd, func(s *HeadState, _ **LastEntry) { s.CompactRange = append(s.CompactRange, make([]byte, 32)) }, "range length"},
+		{"range too short", odd, func(s *HeadState, _ **LastEntry) { s.CompactRange = s.CompactRange[:1] }, "range length"},
+		{"short range hash", odd, func(s *HeadState, _ **LastEntry) { s.CompactRange[0] = s.CompactRange[0][:16] }, "range hash length"},
+		{"size above 2^53-1", odd, func(s *HeadState, _ **LastEntry) { s.NextSeq = MaxSafeInteger + 1 }, "next_seq out of range"},
+		{"empty chain with head", odd, func(s *HeadState, l **LastEntry) { s.NextSeq, s.CompactRange, *l = 0, [][]byte{}, nil }, "empty chain with a head"},
+		{"zero head", odd, func(s *HeadState, _ **LastEntry) { s.HeadHash = make([]byte, 32) }, "zero head on a non-empty chain"},
+		{"no last entry", odd, func(_ *HeadState, l **LastEntry) { *l = nil }, "no last entry for a non-empty chain"},
+		{"last seq off by one", odd, func(_ *HeadState, l **LastEntry) { (*l).Seq-- }, "last entry seq"},
+		{"wrong head at even size", even, func(s *HeadState, l **LastEntry) { s.HeadHash = append([]byte{}, hs[4][:]...) }, "head hash differs from last entry"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			s := good.State()
-			tt.mutate(&s)
-			if _, err := RestoreHead(s); !errors.Is(err, ErrHeadState) {
-				t.Fatalf("err = %v, want ErrHeadState", err)
+			s, l := tt.h.State(), last(tt.h)
+			tt.mutate(&s, &l)
+			_, err := RestoreHead(s, l)
+			if !errors.Is(err, ErrHeadState) || !strings.Contains(err.Error(), tt.reason) {
+				t.Fatalf("err = %v, want ErrHeadState with reason %q", err, tt.reason)
 			}
 		})
-	}
-	if _, err := RestoreHead(NewHead(tenant).State()); err != nil {
-		t.Fatalf("empty head rejected: %v", err)
 	}
 }
 
