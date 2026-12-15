@@ -1,0 +1,37 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/producer.batch.json",
+  "title": "producer.batch as ledgered: the design 5.8 header plus the producer envelope, so sdk_producer rebuilds from the ledger (specs/m02-ledger-formats.md)",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "producer.batch"},
+    "producer_ulid": {"$ref": "../defs.json#/$defs/ulid"},
+    "producer": {
+      "description": "From the batch envelope; id equals producer_ulid",
+      "type": "object",
+      "properties": {
+        "id": {"$ref": "../defs.json#/$defs/ulid"},
+        "kind": {"enum": ["sdk", "connector", "executor"]},
+        "agent": {"$ref": "../defs.json#/$defs/agent_name"},
+        "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
+        "host_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
+        "started_at": {"$ref": "../defs.json#/$defs/timestamp"},
+        "max_buffer_events": {"$ref": "../defs.json#/$defs/uint53"}
+      },
+      "required": ["id", "kind", "sdk", "host_hash", "started_at", "max_buffer_events"],
+      "additionalProperties": false
+    },
+    "seq_from": {"$ref": "../defs.json#/$defs/seq"},
+    "seq_to": {"$ref": "../defs.json#/$defs/seq"},
+    "highest_seq_assigned": {"$ref": "../defs.json#/$defs/seq"},
+    "count": {"$ref": "../defs.json#/$defs/uint53"},
+    "duplicates": {"$ref": "../defs.json#/$defs/uint53"},
+    "dropped": {"$ref": "../defs.json#/$defs/seq_ranges"},
+    "sent_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "received_at": {"$ref": "../defs.json#/$defs/timestamp"},
+    "token_id": {"$ref": "../defs.json#/$defs/ulid"}
+  },
+  "required": ["kind", "producer_ulid", "producer", "seq_from", "seq_to", "highest_seq_assigned", "count",
+               "duplicates", "dropped", "sent_at", "received_at", "token_id"],
+  "additionalProperties": false
+}

@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/write.expect.json",
+  "title": "write.expect as ledgered (derived from events/write.expect.json; native values are native_id ULIDs)",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "write.expect"},
+    "command_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "native_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "expected_content_hash": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]},
+    "op": {"enum": ["restore", "erase", "merge", "relink"]}
+  },
+  "required": ["kind", "seq", "ts", "command_id", "store", "native_id", "expected_content_hash", "op"],
+  "unevaluatedProperties": false
+}

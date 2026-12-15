@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/view-grant.json",
+  "title": "View grant body (design 12.2). Token = base64url(JCS(body)) '.' base64url(Ed25519 sig over 'memvoy-view-grant-v1\\n' || JCS(body)). Never stored or logged.",
+  "type": "object",
+  "properties": {
+    "v": {"const": 1},
+    "tenant": {"$ref": "defs.json#/$defs/uuid"},
+    "aud": {"type": "string", "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "sub": {"$ref": "defs.json#/$defs/ulid"},
+    "role": {"$ref": "defs.json#/$defs/key_name"},
+    "purpose": {"enum": ["memory_content", "source_content", "hash_check"]},
+    "target": {
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "store_id": {"$ref": "defs.json#/$defs/ulid"},
+            "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
+            "version_id": {"$ref": "defs.json#/$defs/ulid"},
+            "native_version_ref": {"oneOf": [{"$ref": "defs.json#/$defs/ref_token"}, {"type": "null"}]},
+            "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+          },
+          "required": ["store_id", "native_id", "version_id", "connector_id"],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "source_id": {"$ref": "defs.json#/$defs/ulid"},
+            "external_ref": {"description": "Same value as sources[].ref.v (plaintext; grants are never stored or logged)", "type": "string", "minLength": 1, "maxLength": 1024},
+            "resolver_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+          },
+          "required": ["source_id", "external_ref", "resolver_id"],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "expect": {
+      "type": "object",
+      "properties": {
+        "version_hash": {"$ref": "defs.json#/$defs/keyed_hash"},
+        "read_hash": {"$ref": "defs.json#/$defs/keyed_hash"}
+      },
+      "additionalProperties": false
+    },
+    "iat": {"$ref": "defs.json#/$defs/timestamp"},
+    "exp": {"$ref": "defs.json#/$defs/timestamp"},
+    "nonce": {"$ref": "defs.json#/$defs/nonce16"},
+    "request_id": {"$ref": "defs.json#/$defs/ulid"}
+  },
+  "required": ["v", "tenant", "aud", "sub", "role", "purpose", "target", "iat", "exp", "nonce", "request_id"],
+  "additionalProperties": false
+}

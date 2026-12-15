@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/events/audit.json",
+  "title": "audit.<action> (design 5.12): server-generated; the action is the kind suffix",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "enum": [
+        "audit.view_content",
+        "audit.view_source",
+        "audit.login",
+        "audit.logout",
+        "audit.role_grant",
+        "audit.role_revoke",
+        "audit.token_create",
+        "audit.token_revoke",
+        "audit.connector_create",
+        "audit.connector_update",
+        "audit.resolver_register",
+        "audit.verify_run",
+        "audit.export",
+        "audit.config_change"
+      ]
+    },
+    "actor": {
+      "type": "object",
+      "properties": {"type": {"enum": ["user", "system", "agent"]}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
+      "required": ["type", "id"],
+      "additionalProperties": false
+    },
+    "target": {
+      "type": "object",
+      "properties": {"type": {"$ref": "../defs.json#/$defs/key_name"}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
+      "required": ["type", "id"],
+      "additionalProperties": false
+    },
+    "result": {"enum": ["ok", "denied", "error"]},
+    "match": {"enum": ["exact", "changed_since_read", "unavailable"]},
+    "request_id": {"$ref": "../defs.json#/$defs/ulid"}
+  },
+  "required": ["kind", "actor", "result", "request_id"],
+  "additionalProperties": false
+}
