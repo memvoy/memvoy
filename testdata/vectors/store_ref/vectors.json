@@ -1,0 +1,200 @@
+{
+ "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):collection, with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent. Python SDK and connectors.",
+ "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
+ "cases": [
+  {
+   "name": "pgvector-fields",
+   "provider": "pgvector",
+   "config": {
+    "host": "DB.Example.com",
+    "port": 5433,
+    "dbname": "agents",
+    "collection_name": "memories"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+  },
+  {
+   "name": "pgvector-defaults",
+   "provider": "pgvector",
+   "config": {
+    "collection_name": "mem0"
+   },
+   "endpoint": "localhost:5432/postgres",
+   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:mem0"
+  },
+  {
+   "name": "pgvector-url",
+   "provider": "pgvector",
+   "config": {
+    "connection_string": "postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require",
+    "collection_name": "memories"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+  },
+  {
+   "name": "pgvector-url-default-port",
+   "provider": "pgvector",
+   "config": {
+    "connection_string": "postgres://db.example.com/agents",
+    "collection_name": "memories"
+   },
+   "endpoint": "db.example.com:5432/agents",
+   "ref": "pgvector:k1:-L8lFZ6MAmzOnzObgWXVhZ-r6qRdU4-MzCF1iq_g4z0:memories"
+  },
+  {
+   "name": "pgvector-libpq",
+   "provider": "pgvector",
+   "config": {
+    "connection_string": "host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw",
+    "collection_name": "memories"
+   },
+   "endpoint": "db.example.com:5433/agents",
+   "ref": "pgvector:k1:6vaSSV7XSpa9aWR2s_u55N4ealFTD3hU7vkgudaYCBg:memories"
+  },
+  {
+   "name": "pgvector-ipv6",
+   "provider": "pgvector",
+   "config": {
+    "host": "::1",
+    "port": 5432,
+    "dbname": "agents",
+    "collection_name": "memories"
+   },
+   "endpoint": "[::1]:5432/agents",
+   "ref": "pgvector:k1:kkFI2QB1CICV1Z5Q3Ei8_-QHuMfoXThrRDML56H7kGU:memories"
+  },
+  {
+   "name": "pgvector-pool",
+   "provider": "pgvector",
+   "config": {
+    "connection_pool": "<pool object>",
+    "collection_name": "memories"
+   },
+   "endpoint": "default",
+   "ref": "pgvector:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+  },
+  {
+   "name": "qdrant-url",
+   "provider": "qdrant",
+   "config": {
+    "url": "https://Qdrant.Example.com:6334/api?x=1",
+    "collection_name": "memories"
+   },
+   "endpoint": "qdrant.example.com:6334",
+   "ref": "qdrant:k1:5Hg8Ui2s1-oXRJlPVHv9RV54Ece5Jv4ZLLck6AXbkFU:memories"
+  },
+  {
+   "name": "qdrant-url-default-port",
+   "provider": "qdrant",
+   "config": {
+    "url": "http://qdrant",
+    "collection_name": "memories"
+   },
+   "endpoint": "qdrant:6333",
+   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:memories"
+  },
+  {
+   "name": "qdrant-host",
+   "provider": "qdrant",
+   "config": {
+    "host": "qdrant",
+    "port": 6333,
+    "collection_name": "memories"
+   },
+   "endpoint": "qdrant:6333",
+   "ref": "qdrant:k1:RWjCBj2jVDTNKTytU8_4cHxYnylfYuPleF-1f83v5-I:memories"
+  },
+  {
+   "name": "qdrant-path",
+   "provider": "qdrant",
+   "config": {
+    "path": "/tmp/qdrant",
+    "collection_name": "mem0"
+   },
+   "endpoint": "path:/tmp/qdrant",
+   "ref": "qdrant:k1:SyTggVb_RyZGpqK8aT97RFFvZ1xep1uq1Xbc76tnGjU:mem0"
+  },
+  {
+   "name": "other-provider",
+   "provider": "chroma",
+   "config": {
+    "host": "chroma",
+    "collection_name": "memories"
+   },
+   "endpoint": "default",
+   "ref": "chroma:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+  },
+  {
+   "name": "provider-not-a-token",
+   "provider": "My Store!",
+   "config": {
+    "collection_name": "memories"
+   },
+   "endpoint": "default",
+   "ref": "other:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:memories"
+  },
+  {
+   "name": "collection-with-space",
+   "provider": "pgvector",
+   "config": {
+    "host": "db",
+    "collection_name": "CANARY team memories"
+   },
+   "endpoint": "db:5432/postgres",
+   "ref": "pgvector:k1:RQoKWAooY8y3I8dua76WBp5wmLOZkfcN14ZiivNOjKc:k1:ZJo9JwMCj61y7Kpti4oHxM-0IcfnG0mOYYdow7A6duI"
+  },
+  {
+   "name": "collection-missing",
+   "provider": "pgvector",
+   "config": {
+    "host": "db"
+   },
+   "endpoint": "db:5432/postgres",
+   "ref": "pgvector:k1:RQoKWAooY8y3I8dua76WBp5wmLOZkfcN14ZiivNOjKc:mem0"
+  },
+  {
+   "name": "override-single",
+   "provider": "pgvector",
+   "config": {
+    "host": "localhost",
+    "collection_name": "memories"
+   },
+   "override": "pgvector:prod-db:memories",
+   "endpoint": "localhost:5432/postgres",
+   "ref": "pgvector:prod-db:memories"
+  },
+  {
+   "name": "override-by-collection",
+   "provider": "pgvector",
+   "config": {
+    "host": "localhost",
+    "collection_name": "memories"
+   },
+   "override": "other=x:1,memories=pgvector:prod-db:memories",
+   "endpoint": "localhost:5432/postgres",
+   "ref": "pgvector:prod-db:memories"
+  },
+  {
+   "name": "override-other-collection",
+   "provider": "pgvector",
+   "config": {
+    "host": "localhost",
+    "collection_name": "memories"
+   },
+   "override": "other=x:1",
+   "endpoint": "localhost:5432/postgres",
+   "ref": "pgvector:k1:WynqnEI74SIpJsWSw2GPDMDDxdDGk_mOnFGEiUMHVhI:memories"
+  }
+ ],
+ "invalid_overrides": [
+  "has space",
+  "a=b=c",
+  "a=",
+  "=x",
+  "a=x,a=y",
+  "x,y",
+  "a=ok,b"
+ ]
+}

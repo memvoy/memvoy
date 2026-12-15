@@ -7,10 +7,12 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from . import _config
+from . import _config, _storeref
+from ._errors import InvalidStoreRefError
+from ._keys import Hasher, parse_hash_key
 from ._version import __version__
 
-__all__ = ["__version__", "configure"]
+__all__ = ["__version__", "configure", "store_ref"]
 
 
 def configure(
@@ -30,6 +32,7 @@ def configure(
     shutdown_ms: int | None = None,
     handle_sigterm: bool | None = None,
     tls_ca: str | None = None,
+    store_ref: str | None = None,
     disabled: bool | None = None,
 ) -> None:
     """Override MEMVOY_* environment settings (design 9.1). Arguments left as None keep the env value.
@@ -54,9 +57,37 @@ def configure(
             "shutdown_ms": shutdown_ms,
             "handle_sigterm": handle_sigterm,
             "tls_ca": tls_ca,
+            "store_ref": store_ref,
             "disabled": disabled,
         }
     )
+
+
+def store_ref(
+    provider: str, config: object, *, hmac_key: str | None = None, override: str | None = None
+) -> str | None:
+    """The `store.ref` of a Mem0 vector store, exactly as the SDK and the connectors send it.
+
+    `provider` and `config` are Mem0's `vector_store.provider` and `vector_store.config` (object or
+    dict). `hmac_key` and `override` default to MEMVOY_HMAC_KEY and MEMVOY_STORE_REF. Returns None
+    when no hash key is configured. Raises ValueError for a malformed explicit key or override.
+    Set the override when the agent and a connector reach the same database under different
+    hostnames (rules: testdata/vectors/README.md).
+    """
+    settings = _config.current()
+    if hmac_key is not None:
+        hasher = Hasher(parse_hash_key(hmac_key))
+    elif settings.hasher is not None:
+        hasher = settings.hasher
+    else:
+        return None
+    if override is not None:
+        parsed = _storeref.parse_override(override)
+        if parsed is None:
+            raise InvalidStoreRefError("malformed store ref override")
+    else:
+        parsed = settings.store_ref
+    return _storeref.store_ref(provider, config, hasher, parsed)
 
 
 _config.load()

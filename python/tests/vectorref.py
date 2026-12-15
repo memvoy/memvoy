@@ -18,6 +18,7 @@ import json
 import pathlib
 import re
 import sys
+import urllib.parse
 
 import rfc8785
 import unicodedata2
@@ -789,6 +790,152 @@ def gen_signatures() -> dict:
     }
 
 
+# ---- store.ref (design 5.5, DECISIONS 2026-12-15) ------------------------------------------------
+STORE_REF_CASES = [
+    (
+        "pgvector-fields",
+        "pgvector",
+        {"host": "DB.Example.com", "port": 5433, "dbname": "agents", "collection_name": "memories"},
+        None,
+    ),
+    ("pgvector-defaults", "pgvector", {"collection_name": "mem0"}, None),
+    (
+        "pgvector-url",
+        "pgvector",
+        {
+            "connection_string": "postgresql://u:CANARY-pw@db.example.com:5433/agents?sslmode=require",
+            "collection_name": "memories",
+        },
+        None,
+    ),
+    (
+        "pgvector-url-default-port",
+        "pgvector",
+        {"connection_string": "postgres://db.example.com/agents", "collection_name": "memories"},
+        None,
+    ),
+    (
+        "pgvector-libpq",
+        "pgvector",
+        {
+            "connection_string": "host=db.example.com port=5433 dbname=agents user=u password=CANARY-pw",
+            "collection_name": "memories",
+        },
+        None,
+    ),
+    (
+        "pgvector-ipv6",
+        "pgvector",
+        {"host": "::1", "port": 5432, "dbname": "agents", "collection_name": "memories"},
+        None,
+    ),
+    ("pgvector-pool", "pgvector", {"connection_pool": "<pool object>", "collection_name": "memories"}, None),
+    (
+        "qdrant-url",
+        "qdrant",
+        {"url": "https://Qdrant.Example.com:6334/api?x=1", "collection_name": "memories"},
+        None,
+    ),
+    ("qdrant-url-default-port", "qdrant", {"url": "http://qdrant", "collection_name": "memories"}, None),
+    ("qdrant-host", "qdrant", {"host": "qdrant", "port": 6333, "collection_name": "memories"}, None),
+    ("qdrant-path", "qdrant", {"path": "/tmp/qdrant", "collection_name": "mem0"}, None),
+    ("other-provider", "chroma", {"host": "chroma", "collection_name": "memories"}, None),
+    ("provider-not-a-token", "My Store!", {"collection_name": "memories"}, None),
+    ("collection-with-space", "pgvector", {"host": "db", "collection_name": "CANARY team memories"}, None),
+    ("collection-missing", "pgvector", {"host": "db"}, None),
+    (
+        "override-single",
+        "pgvector",
+        {"host": "localhost", "collection_name": "memories"},
+        "pgvector:prod-db:memories",
+    ),
+    (
+        "override-by-collection",
+        "pgvector",
+        {"host": "localhost", "collection_name": "memories"},
+        "other=x:1,memories=pgvector:prod-db:memories",
+    ),
+    (
+        "override-other-collection",
+        "pgvector",
+        {"host": "localhost", "collection_name": "memories"},
+        "other=x:1",
+    ),
+]
+STORE_REF_BAD_OVERRIDES = ["has space", "a=b=c", "a=", "=x", "a=x,a=y", "x,y", "a=ok,b"]
+
+
+def _ref_endpoint(provider: str, cfg: dict) -> str:
+    def hp(host, port):
+        host = host.lower()
+        return ("[" + host + "]" if ":" in host else host) + ":" + str(port)
+
+    if provider == "pgvector":
+        dsn = cfg.get("connection_string")
+        if dsn and "://" in dsn:
+            u = urllib.parse.urlsplit(dsn)
+            return hp(u.hostname or "localhost", u.port or 5432) + "/" + (u.path[1:] or "postgres")
+        if dsn:
+            kv = dict(x.split("=", 1) for x in dsn.split() if "=" in x)
+            return hp(kv.get("host", "localhost"), kv.get("port", 5432)) + "/" + kv.get("dbname", "postgres")
+        if cfg.get("connection_pool") is not None:
+            return "default"
+        return (
+            hp(cfg.get("host") or "localhost", cfg.get("port") or 5432)
+            + "/"
+            + (cfg.get("dbname") or "postgres")
+        )
+    if provider == "qdrant":
+        if cfg.get("url"):
+            u = urllib.parse.urlsplit(cfg["url"])
+            return hp(u.hostname, u.port or 6333)
+        if cfg.get("host"):
+            return hp(cfg["host"], cfg.get("port") or 6333)
+        return "path:" + cfg["path"] if cfg.get("path") else "default"
+    return "default"
+
+
+def ref_store_ref(provider: str, cfg: dict, override: str | None, root: bytes, kid: int, tenant: str) -> str:
+    coll = cfg.get("collection_name") or "mem0"
+    if override:
+        if "=" in override:
+            pairs = dict(x.split("=", 1) for x in override.split(","))
+            if coll in pairs:
+                return pairs[coll]
+        else:
+            return override
+    prov = provider.lower()
+    if not re.fullmatch(r"[a-z0-9_]{1,32}", prov):
+        prov = "other"
+    host_hash = keyed_hash(
+        purpose_key(root, "host", tenant), kid, normalize_host(_ref_endpoint(prov, cfg)).encode()
+    )
+    if not re.fullmatch(r"[\x21-\x7e]{1,128}", coll):
+        coll = keyed_hash(purpose_key(root, "native", tenant), kid, coll.encode())
+    return f"{prov}:{host_hash}:{coll}"
+
+
+def gen_store_ref() -> dict:
+    key_string = gen_keys()["hmac_key"]
+    tenant, kid, root = parse_mvk1(key_string)
+    cases = []
+    for name, provider, cfg, override in STORE_REF_CASES:
+        case = {"name": name, "provider": provider, "config": cfg}
+        if override is not None:
+            case["override"] = override
+        case["endpoint"] = _ref_endpoint(
+            provider.lower() if re.fullmatch(r"[a-z0-9_]{1,32}", provider.lower()) else "other", cfg
+        )
+        case["ref"] = ref_store_ref(provider, cfg, override, root, kid, tenant)
+        cases.append(case)
+    return {
+        "description": "Design 5.5 store.ref (DECISIONS 2026-12-15): provider:host-hash(endpoint):collection, with the MEMVOY_STORE_REF override. 'endpoint' is the plain string that is hashed and never sent. Python SDK and connectors.",
+        "hmac_key": key_string,
+        "cases": cases,
+        "invalid_overrides": STORE_REF_BAD_OVERRIDES,
+    }
+
+
 GROUPS = {
     "jcs": gen_jcs,
     "keys": gen_keys,
@@ -797,6 +944,7 @@ GROUPS = {
     "merkle": gen_merkle,
     "note": gen_note,
     "signatures": gen_signatures,
+    "store_ref": gen_store_ref,
 }
 
 

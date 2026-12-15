@@ -14,6 +14,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `entry/` | Salted payload hash, entry hash, chain links, edge values (§7.2) | Go, Python |
 | `merkle/` | RFC 6962 root and compact range for tree sizes 0-33 (§7.5, PC-11) | Go (plus `x/mod/sumdb/tlog`), Python |
 | `note/` | C2SP checkpoint body signed as a C2SP signed note (Ed25519) (§7.5) | Go (`x/mod/sumdb/note`), Python |
+| `store_ref/` | Mem0 `store.ref` natural key and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 
 ## Rules
@@ -55,6 +56,23 @@ engine's `\s` or `\d`.
 - *Fingerprint* = HMAC-SHA256(K_sentence, UTF-8 of the normalized piece), first 16 bytes.
 - Pin Unicode 15.1.0 regardless of the runtime (Python: `unicodedata2==15.1.0` for NFKC and the vendored
   case-fold table, not `str.casefold`).
+
+**Store ref (§5.5, DECISIONS 2026-12-15).** `store.ref = provider ":" host_hash(endpoint) ":" collection`.
+- *provider*: Mem0 `vector_store.provider`, lowercased; `other` unless it matches `[a-z0-9_]{1,32}`.
+- *endpoint* (plain, never sent; `host` is lowercased and an IPv6 literal is bracketed):
+  `pgvector`: `connection_string` if set (URL form: host, port, path without its leading `/`; libpq
+  `key=value` form: `host`, `port`, `dbname`), else the `host`, `port`, `dbname` fields; then
+  `<host>:<port>/<dbname>` with defaults `localhost`, `5432`, `postgres`. A `connection_pool` object
+  without a connection string gives `default`. `qdrant`: `url` → `<host>:<port>` (port 6333 if absent;
+  scheme, path and query dropped), else `host` + `port` (6333), else `path:<path>`, else `default`.
+  Any other provider: `default`.
+- *host_hash*: the `host` keyed hash of the endpoint (one trailing dot dropped, ASCII-lowercased).
+- *collection*: `collection_name` (default `mem0`) when it matches `[\x21-\x7E]{1,128}`, else its `native`
+  keyed hash. User names and passwords in a connection string are never used.
+- *Override* (`MEMVOY_STORE_REF`, and the same option in connector config; set it when the agent and the
+  connector reach the database under different hostnames): either one ref (`[\x21-\x7E]{1,256}`, no `,`
+  or `=`) for every store, or `collection=ref` pairs separated by commas (no duplicates, no empty side).
+  A collection without a pair uses the computed ref. `invalid_overrides` must be rejected.
 
 **Entries (§7.2).** `payload_hash = SHA-256(0x02 ‖ salt ‖ JCS(payload))`,
 `entry_hash = SHA-256(0x00 ‖ JCS(entry_object))`, `prev_hash` of seq 0 = 64 zeros, `at` is UTC with exactly six
