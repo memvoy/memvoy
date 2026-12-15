@@ -459,6 +459,31 @@ def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
         p.stop()
 
 
+@pytest.mark.parametrize("events", [range(0, 10), range(0)], ids=["event_frame", "drops_only_frame"])
+def test_orphan_drops_past_the_range_cap_are_all_reported(collector, tmp_path, events):
+    """Review #48 round 3 (board d94d96ed): a dead producer's 2500 disjoint drop ranges go out at most
+    1000 per batch (schema maxItems); the ranges past 1000 wait for a later batch instead of being lost."""
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    ranges = [[s, s] for s in range(10, 5010, 2)]  # 2500 disjoint ranges
+    frame = _spill.encode_frame(zstandard.ZstdCompressor(), [seq_event(s) for s in events], 5010, ranges)
+    path = own_orphan(spill_dir, donor, [frame])
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
+        for b in mine:
+            assert b["_status"] == 202
+            body = {k: v for k, v in b.items() if k != "_status"}
+            body["producer"] = dict(b["producer"], id="01JZZZZZZZZZZZZZZZZZZZZZZZ")  # ORPHAN_ID is no ULID
+            BATCH.validate(body)
+        assert dropped_seqs(mine) == set(range(10, 5010, 2))
+        assert uploaded(collector, ORPHAN_ID) == list(events)
+    finally:
+        p.stop()
+
+
 def test_spill_replays_while_live_traffic_continues(collector, tmp_path):
     """Replay shares the line with steady live traffic: 500 spilled events at the 200 events/s cap
     take about 2.5 s even though no flush ever finds the live queue empty."""
