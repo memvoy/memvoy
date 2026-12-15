@@ -316,6 +316,25 @@ func TestRedactionAttestationRules(t *testing.T) {
 	}
 }
 
+func TestRedactAttestation(t *testing.T) {
+	const h = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+	const cmd = "01JF2Q0H8ZK4M1T2W3X4Y5Z6A7"
+	for doc, want := range map[string]string{
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + h + `","command_id":"` + cmd + `"}`:                      h + " " + cmd,
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + h + `","command_id":"` + cmd + `","reason_code":"gdpr"}`: h + " " + cmd,
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + h + `","command_id":"` + cmd + `","reason_code":1}`:      "",
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + strings.ToUpper(h) + `","command_id":"` + cmd + `"}`:     "",
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + h + `","command_id":"81JF2Q0H8ZK4M1T2W3X4Y5Z6A7"}`:       "",
+		`{"kind":"ledger.redact","payload_hash_redacted":"` + h + `"}`:                                                 "",
+		`[]`: "",
+	} {
+		got, ok := verify.RedactAttestation([]byte(doc))
+		if got != want || ok != (want != "") {
+			t.Errorf("%s: got %q %v, want %q", doc, got, ok, want)
+		}
+	}
+}
+
 func TestOriginMustBeWellFormed(t *testing.T) {
 	l := gen(t, 5, []int{5}, nil)
 	for _, origin := range []string{"x/" + testledger.Tenant, "memvoy.local/01jf2q0h8zk4m1t2w3x4y5z6a7/" + testledger.Tenant, testledger.Origin + "/"} {
