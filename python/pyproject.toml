@@ -11,7 +11,7 @@ requires-python = ">=3.10"
 dependencies = []
 
 [project.optional-dependencies]
-dev = ["pytest>=8", "jsonschema>=4.23", "ruff>=0.6"]
+dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1"]
 
 [tool.setuptools]
 packages = ["memvoy", "memvoy_connectors"]
@@ -21,7 +21,12 @@ line-length = 110
 target-version = "py310"
 
 [tool.ruff.lint]
-select = ["E", "F", "W", "I", "B", "UP"]
+select = ["E", "F", "W", "I", "B", "UP", "G", "LOG", "T20", "BLE", "S110", "S112"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+strict = true
+files = ["memvoy", "memvoy_connectors"]
+python_version = "3.10"
