@@ -73,10 +73,10 @@ def langgraph(monkeypatch):
 
 def test_agent_chain_each_level(otel):
     assert _context.resolve_agent(None, None) == ("unknown", "unknown")
-    assert _context.resolve_agent(None, "from-env") == ("from-env", "config")
+    assert _context.resolve_agent(None, "from-env") == ("from-env", "env")
     otel.service = "billing-svc"
     assert _context.resolve_agent(None, "from-env") == ("billing-svc", "otel")
-    assert _context.resolve_agent("mem0-agent", "from-env") == ("mem0-agent", "call")
+    assert _context.resolve_agent("mem0-agent", "from-env") == ("mem0-agent", "store_arg")
     with memvoy.agent("support"):
         assert _context.resolve_agent("mem0-agent", "from-env") == ("support", "context")
     assert _context.resolve_agent(None, None) == ("billing-svc", "otel")

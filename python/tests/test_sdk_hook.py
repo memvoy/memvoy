@@ -131,6 +131,7 @@ def test_session_start_sends_run_start_and_one_file_load_per_loaded_file(repo, f
     assert (
         run_start["run"] == {"ref": SID, "link_source": "framework"} and run_start["agent"] == "claude-code"
     )
+    assert {e.get("agent_source") for e in got} == {"store_arg"}  # the hook names Claude Code itself
     reads = events(fake, "memory.read")
     store = {"kind": "git", "ref": repo_store_ref(ORIGIN, HASHER)}
     assert all(e["store"] == store and e["op"] == "file_load" and e["run"]["ref"] == SID for e in reads)
@@ -333,6 +334,16 @@ def test_store_ref_override_applies_only_as_a_files_pair(repo, fake, monkeypatch
         _events._seen_runs.clear()
         start(repo)
         assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {want}
+
+
+def test_memvoy_agent_names_the_hooks_agent_with_the_producers_source(repo, fake, monkeypatch):
+    monkeypatch.setenv("MEMVOY_AGENT", "docs-bot")
+    _config.reset_for_tests()
+    _config.load()
+    start(repo)
+    got = events(fake)
+    valid(got)
+    assert {(e["agent"], e.get("agent_source")) for e in got} == {("docs-bot", None)}  # absent: env
 
 
 # --- what Claude Code loads at start (#52 review) ------------------------------------------------
