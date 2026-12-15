@@ -478,3 +478,191 @@ def test_session_start_prunes_session_files_idle_for_30_days(repo, fake):
     kept = {p.name for p in directory.iterdir()}
     assert kept == {"busy.json", "fresh.json", "torn-fresh.json", f"{SID}.json", "notes.txt"}
     assert not stale.exists() and not torn.exists()
+
+
+# --- commit-msg and flush (#31 part c) -----------------------------------------------------------
+
+MSG = "Fix the build\n\nLonger text.\n"
+
+
+@pytest.fixture
+def commit(repo, fake, monkeypatch):
+    """Runs `memvoy-hook commit-msg` in the repository as Claude Code's Bash tool would; returns the
+    message file's text afterwards."""
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    monkeypatch.delenv("CLAUDE_CODE_SESSION_ID", raising=False)
+
+    def run(message: str = MSG, sid: str | None = SID) -> str:
+        if sid is not None:
+            monkeypatch.setenv("CLAUDE_CODE_SESSION_ID", sid)
+        path = repo / ".git" / "COMMIT_EDITMSG"
+        path.write_text(message)
+        assert _hook.main(["commit-msg", ".git/COMMIT_EDITMSG"]) == 0
+        return path.read_text()
+
+    return run
+
+
+def trailers(message: str) -> list[str]:
+    return [line for line in message.splitlines() if line.startswith("Memvoy-Run:")]
+
+
+def age(repo: Path, sid: str, seconds: float) -> None:
+    path = Path(_hook.session_file(_config.current(), str(repo), sid))
+    state = json.loads(path.read_text())
+    state["updated"] = time.time() - seconds
+    path.write_text(json.dumps(state))
+
+
+def test_commit_gets_the_session_run_ref(repo, commit, capsys):
+    start(repo)
+    assert commit() == MSG + f"\nMemvoy-Run: {SID}\n"
+    assert capsys.readouterr() == ("", "")
+
+
+def test_session_id_without_a_session_file_for_this_repo_adds_no_trailer(tmp_path, repo, commit):
+    other = tmp_path / "other"  # the same session, tracked in another repository only
+    other.mkdir()
+    git(other, "init", "-q")
+    start(other)
+    start(repo, sid="1f0e8a3c-0000-4000-8000-000000000001")  # the only other session here
+    assert trailers(commit()) == []
+
+
+def test_session_file_older_than_12_hours_adds_no_trailer(repo, commit):
+    start(repo)
+    age(repo, SID, _hook.RUN_WINDOW_S + 60)
+    assert trailers(commit()) == []
+    age(repo, SID, _hook.RUN_WINDOW_S - 60)
+    assert trailers(commit()) == [f"Memvoy-Run: {SID}"]
+
+
+def test_without_a_session_id_exactly_one_active_session_is_used(repo, commit):
+    old = "1f0e8a3c-0000-4000-8000-000000000002"
+    start(repo, sid=old)
+    age(repo, old, _hook.RUN_WINDOW_S + 60)
+    start(repo)
+    assert trailers(commit(sid=None)) == [f"Memvoy-Run: {SID}"]
+
+
+def test_without_a_session_id_two_active_sessions_add_no_trailer(repo, commit):
+    start(repo)
+    start(repo, sid="1f0e8a3c-0000-4000-8000-000000000003")
+    assert trailers(commit(sid=None)) == []
+    assert trailers(commit()) == [f"Memvoy-Run: {SID}"]  # with the id it is exact
+
+
+def test_outside_claude_code_no_trailer(repo, commit, monkeypatch):
+    start(repo)
+    monkeypatch.setenv("CLAUDECODE", "0")
+    assert trailers(commit()) == []
+    assert trailers(commit(sid=None)) == []
+
+
+def test_a_busy_or_torn_session_file_makes_the_count_unknown(repo, commit):
+    start(repo)
+    other = Path(_hook.session_file(_config.current(), str(repo), "1f0e8a3c-0000-4000-8000-000000000004"))
+    other.write_text('{"v":1,"upd')  # torn, written just now: maybe a second active session
+    assert trailers(commit(sid=None)) == []
+    os.utime(other, (time.time() - _hook.RUN_WINDOW_S - 60,) * 2)
+    assert trailers(commit(sid=None)) == [f"Memvoy-Run: {SID}"]
+    import fcntl
+
+    other.write_text(json.dumps({"v": 1, "session_id": "x", "updated": time.time() - 2 * _hook.RUN_WINDOW_S}))
+    os.utime(other, (time.time() - 2 * _hook.RUN_WINDOW_S,) * 2)
+    with open(other) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)  # a hook is writing it: that session is active again
+        assert trailers(commit(sid=None)) == []
+    assert trailers(commit(sid=None)) == [f"Memvoy-Run: {SID}"]
+    with open(_hook.session_file(_config.current(), str(repo), SID)) as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        assert trailers(commit()) == []
+
+
+def test_a_non_opaque_session_id_becomes_its_native_hash(repo, commit):
+    start(repo, sid="my session")
+    assert trailers(commit(sid="my session")) == [f"Memvoy-Run: {HASHER.native('my session')}"]
+
+
+@pytest.mark.parametrize(
+    "message",
+    [
+        "",
+        "\n\n",
+        "# Please enter the commit message\n#\n",
+        "\n# comment\n# ------------------------ >8 ------------------------\ndiff --git a/x b/x\n+y\n",
+    ],
+)
+def test_an_empty_message_stays_empty_so_git_aborts(repo, commit, message):
+    start(repo)
+    assert commit(message) == message
+
+
+def test_amend_replaces_an_earlier_trailer(repo, commit):
+    start(repo)
+    old = MSG + "\nMemvoy-Run: 01JFZ0000000000000000000AB\n"
+    assert trailers(commit(old)) == [f"Memvoy-Run: {SID}"]
+
+
+def test_commit_msg_does_nothing_when_memvoy_is_disabled(repo, commit, monkeypatch):
+    start(repo)
+    monkeypatch.delenv("MEMVOY_ENDPOINT")
+    _config.reset_for_tests()
+    _config.load()
+    assert trailers(commit()) == []
+
+
+@pytest.mark.parametrize(
+    "args", [["commit-msg"], ["commit-msg", "/nonexistent/MSG"], ["commit-msg", "a", "b"]]
+)
+def test_commit_msg_bad_arguments_exit_zero_silently(repo, fake, capsys, args, monkeypatch):
+    monkeypatch.chdir(repo)
+    monkeypatch.setenv("CLAUDECODE", "1")
+    start(repo)
+    assert _hook.main(args) == 0
+    assert capsys.readouterr() == ("", "")
+
+
+def test_git_commit_runs_the_installed_hook(repo, tmp_path):
+    env = _subprocess_env(tmp_path, "http://127.0.0.1:9")
+    payload = json.dumps({"session_id": SID, "cwd": str(repo), "source": "startup"})
+    cmd = [sys.executable, "-m", "memvoy.git._hook"]
+    subprocess.run([*cmd, "session-start"], input=payload.encode(), env=env, timeout=30, check=True)
+    hook_file = repo / ".git" / "hooks" / "commit-msg"
+    hook_file.write_text(
+        f'#!/bin/sh\n"{sys.executable}" -m memvoy.git._hook commit-msg "$1" || true\nexit 0\n'
+    )
+    hook_file.chmod(0o755)
+    env.update(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=SID)
+    (repo / "README.md").write_text("# Readme\nMore.\n")
+    run = subprocess.run(
+        ["git", "-C", str(repo), "commit", "-qam", "Update readme"], env=env, capture_output=True, timeout=30
+    )
+    assert run.returncode == 0 and run.stdout == b""
+    assert git(repo, "log", "-1", "--format=%(trailers:key=Memvoy-Run,valueonly)").strip() == SID
+
+
+def test_cli_flush_replays_what_earlier_hooks_spilled(repo, tmp_path):
+    payload = json.dumps({"session_id": SID, "cwd": str(repo), "source": "startup"})
+    cmd = [sys.executable, "-m", "memvoy.git._hook"]
+    down = _subprocess_env(tmp_path, "http://127.0.0.1:9")
+    subprocess.run([*cmd, "session-start"], input=payload.encode(), env=down, timeout=30, check=True)
+    spill = tmp_path / "spill"
+    assert list(spill.glob("*.spill"))
+    collector = Collector()
+    try:
+        done = subprocess.run(
+            [*cmd, "flush"],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            env=_subprocess_env(tmp_path, collector.url),
+            timeout=60,
+        )
+        assert done.returncode == 0 and done.stdout == b"" and done.stderr == b""
+        kinds = [e["kind"] for b in collector.batches for e in b["events"]]
+        assert kinds[:2] == ["run.start", "memory.read"]
+        assert all(b["batch"]["priority"] == "spill" for b in collector.batches if b["events"])
+        assert list(spill.glob("*.spill")) == []
+    finally:
+        collector.server.shutdown()

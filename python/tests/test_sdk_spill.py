@@ -13,6 +13,7 @@ import subprocess
 import sys
 import textwrap
 import threading
+import time
 from pathlib import Path
 
 import pytest
@@ -558,3 +559,54 @@ def test_deferred_text_never_reaches_a_spill_file(collector, tmp_path):
         assert "7f3a9c" not in json.dumps(collector.batches)
     finally:
         p.stop()
+
+
+def closed_port_url() -> str:
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return f"http://127.0.0.1:{s.getsockname()[1]}"
+
+
+def leave_orphan(spill_dir: Path, n: int) -> str:
+    """A producer that could not send and stopped: its spill file is left as an orphan."""
+    dead = make(closed_port_url(), spill_dir)
+    dead.start()
+    for i in range(n):
+        dead.capture(event(i))
+    dead.shutdown(0.0)
+    return dead.id
+
+
+def test_replay_orphans_rescans_at_once_and_says_when_none_is_left(collector, tmp_path):
+    """memvoy-hook flush (#31 part c): an orphan left after the start-up scan is replayed now."""
+    spill_dir = tmp_path / "spill"
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: p._scans >= 1)  # the start-up scan found nothing; the next is 300 s away
+        old_ids = [leave_orphan(spill_dir, 3) for _ in range(3)]
+        assert len(list(spill_dir.glob("*.spill"))) == 3
+        began = time.monotonic()
+        assert p.replay_orphans(10.0) is True
+        assert list(spill_dir.glob("*.spill")) == []  # every orphan, not just the first one found
+        assert time.monotonic() - began < 5
+        for old_id in old_ids:
+            mine = [b for b in collector.batches if b["producer"]["id"] == old_id and b["_status"] == 202]
+            assert sorted(e["seq"] for b in mine for e in b["events"]) == [0, 1, 2]
+        assert p.replay_orphans(10.0) is True  # nothing left: a fresh scan says so
+    finally:
+        p.stop()
+
+
+def test_replay_orphans_gives_up_at_its_timeout(tmp_path):
+    spill_dir = tmp_path / "spill"
+    leave_orphan(spill_dir, 3)
+    p = make(closed_port_url(), spill_dir)
+    p.start()
+    try:
+        began = time.monotonic()
+        assert p.replay_orphans(0.5) is False
+        assert time.monotonic() - began < 2
+    finally:
+        p.stop()
+    assert list(spill_dir.glob("*.spill"))  # still there for the next process

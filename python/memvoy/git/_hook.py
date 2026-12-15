@@ -2,6 +2,8 @@
 
     memvoy-hook session-start   # SessionStart: one memory.read op=file_load per file Claude Code loads
     memvoy-hook post-tool-use   # PostToolUse on Edit|Write|MultiEdit: memory.write op=file_edit
+    memvoy-hook commit-msg F    # git commit-msg hook: adds "Memvoy-Run: <run ref>" to message file F
+    memvoy-hook flush           # replays spill files left by earlier hook runs for up to 10 s
 
 Each run is a short producer: capture, send for up to 0.3 s, spill the rest for the next process.
 A hook never breaks the session: it prints nothing (SessionStart stdout would enter Claude's
@@ -12,7 +14,28 @@ Install (`pip install memvoy[git]`, then the project's `.claude/settings.json`):
     {"hooks": {
       "SessionStart": [{"hooks": [{"type": "command", "command": "memvoy-hook session-start"}]}],
       "PostToolUse": [{"matcher": "Edit|Write|MultiEdit",
-                       "hooks": [{"type": "command", "command": "memvoy-hook post-tool-use"}]}]}}
+                       "hooks": [{"type": "command", "command": "memvoy-hook post-tool-use"}]}],
+      "Stop": [{"hooks": [{"type": "command", "command": "memvoy-hook flush", "async": true}]}]}}
+
+flush runs in the background (`async`): SessionEnd hooks share a 1.5 s budget, too short for it. It
+also suits a cron job. The MEMVOY_* variables belong in the settings' "env" block, so git commands run
+by Claude Code see them too.
+
+commit-msg links a commit Claude Code makes to the session's run (C24). Install it per repository:
+
+    cat > .git/hooks/commit-msg <<'EOF'
+    #!/bin/sh
+    memvoy-hook commit-msg "$1" || true
+    exit 0
+    EOF
+    chmod +x .git/hooks/commit-msg
+
+It adds a trailer only when CLAUDECODE=1 (set in Claude Code's Bash tool, and in some IDE
+terminals) and the session is known exactly: CLAUDE_CODE_SESSION_ID names it and its session file
+for this repository was updated within 12 h, or, without that variable (older Claude Code), exactly
+one session file of the repository was. Otherwise there is no trailer: never a wrong exact link. A
+Memvoy-Run trailer already in the message (an amend) is replaced. An empty message stays empty, so
+git still aborts the commit. It never blocks a commit: no output, exit 0, git calls of up to 2 s.
 
 The store is the repository: `git:` + the origin remote's host hash + `files` (memvoy.git). Set
 MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another URL; a single ref
@@ -49,7 +72,7 @@ from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from typing import IO
 
-from .. import _config, _events, _producer, _storeref
+from .. import _config, _context, _events, _producer, _storeref
 from .._config import Settings
 from .._errors import NotUtf8Error
 from .._keys import Hasher
@@ -63,6 +86,11 @@ except ImportError:  # pragma: no cover - Windows: edits are not serialized
 logger = logging.getLogger(__name__)
 
 SEND_BUDGET_S = 0.3  # design 9.3: synchronous send, else spill
+FLUSH_BUDGET_S = 10.0  # memvoy-hook flush: orphan replay
+RUN_WINDOW_S = 12 * 3600  # commit-msg: a session file updated this recently is an active session
+TRAILER = "Memvoy-Run"
+_LOCK_TRIES = 20  # commit-msg waits up to ~0.2 s for a hook holding a session file
+_SCISSORS = re.compile(r"^\S -{24} >8 -{24}$", re.M)  # git commit -v: the diff below is not message
 GIT_TIMEOUT_S = 2.0
 MAX_STDIN = 32 << 20  # a Write payload carries the whole file
 MAX_FILE = 4 << 20  # larger memory files are skipped
@@ -78,11 +106,11 @@ _SAFE_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 # --- repository ----------------------------------------------------------------------------------
 
 
-def _git(cwd: str, *args: str) -> bytes | None:
+def _git(cwd: str, *args: str, stdin: bytes | None = None) -> bytes | None:
     try:
         done = subprocess.run(
             ["git", "-C", cwd, *args],
-            stdin=subprocess.DEVNULL,
+            input=stdin if stdin is not None else b"",
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=GIT_TIMEOUT_S,
@@ -363,6 +391,123 @@ def post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]
 COMMANDS = {"session-start": session_start, "post-tool-use": post_tool_use}
 
 
+# --- commit-msg and flush ------------------------------------------------------------------------
+
+_BUSY = object()
+
+
+def _session_state(path: str) -> object:
+    """A session file's state (dict) under a shared lock; _BUSY when a hook keeps it locked; None
+    when it is missing or unreadable."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+    except OSError:
+        return None
+    with os.fdopen(fd, "rb") as f:
+        if fcntl is not None:
+            for _ in range(_LOCK_TRIES):
+                try:
+                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    break
+                except OSError:
+                    time.sleep(0.01)
+            else:
+                return _BUSY
+        try:
+            state = json.loads(f.read(MAX_FILE))
+        except (OSError, ValueError):
+            return None
+    return state if isinstance(state, dict) else None
+
+
+def _active_session(state: object, now: float) -> str | None:
+    if not isinstance(state, dict):
+        return None
+    sid, updated = state.get("session_id"), state.get("updated")
+    recent = (
+        isinstance(updated, (int, float)) and not isinstance(updated, bool) and now - updated < RUN_WINDOW_S
+    )
+    return sid if recent and isinstance(sid, str) and sid else None
+
+
+def commit_session(settings: Settings, root: str, env: dict[str, str], now: float) -> str | None:
+    """The Claude Code session a commit belongs to, or None when it is not known exactly."""
+    if env.get("CLAUDECODE") != "1":
+        return None
+    sid = env.get("CLAUDE_CODE_SESSION_ID")
+    if sid:  # exact even with parallel sessions; no session file here: not a tracked session
+        found = _active_session(_session_state(session_file(settings, root, sid)), now)
+        return sid if found == sid else None
+    directory = session_dir(settings, root)
+    try:
+        names = sorted(n for n in os.listdir(directory) if n.endswith(".json"))
+    except OSError:
+        return None
+    if len(names) > MAX_PRUNE:
+        return None
+    active: set[str] = set()
+    for name in names:
+        path = os.path.join(directory, name)
+        state = _session_state(path)
+        if state is _BUSY:
+            return None  # a hook is writing it: that session is active right now
+        if state is None:  # torn or foreign: active if written recently, so the count is unknown
+            try:
+                if now - os.stat(path).st_mtime < RUN_WINDOW_S:
+                    return None
+            except OSError:
+                pass
+            continue
+        found = _active_session(state, now)
+        if found is not None:
+            active.add(found)
+    return active.pop() if len(active) == 1 else None
+
+
+def _has_message(root: str, data: bytes) -> bool:
+    """False for a message git would reject as empty (comments and blank lines only)."""
+    text = data.decode("utf-8", "surrogateescape")
+    scissors = _SCISSORS.search(text)
+    if scissors is not None:
+        text = text[: scissors.start()]
+    out = _git(root, "stripspace", "--strip-comments", stdin=text.encode("utf-8", "surrogateescape"))
+    return bool(out and out.strip())
+
+
+def commit_msg(settings: Settings, hasher: Hasher, msg_file: str) -> None:
+    root = repo_root(os.getcwd())
+    if root is None:
+        return
+    sid = commit_session(settings, root, dict(os.environ), time.time())
+    if sid is None:
+        return
+    path = os.path.abspath(msg_file)
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_STDIN + 1)
+    except OSError:
+        return
+    if len(data) > MAX_STDIN or not _has_message(root, data):
+        return  # an empty message stays empty, so git still aborts the commit
+    ref = _context.framework_run_ref(hasher, sid)  # the run ref session-start emitted
+    _git(
+        root,
+        "interpret-trailers",
+        "--in-place",
+        "--if-exists",
+        "replace",
+        "--trailer",
+        f"{TRAILER}: {ref}",
+        path,
+    )
+
+
+def flush(settings: Settings) -> None:
+    producer = _producer.get(settings)
+    if producer is not None:
+        producer.replay_orphans(FLUSH_BUDGET_S)
+
+
 def _payload(stream: IO[bytes]) -> dict[str, object] | None:
     raw = stream.read(MAX_STDIN + 1)
     if len(raw) > MAX_STDIN:
@@ -387,10 +532,25 @@ def _quiet() -> None:
         log.propagate = False
 
 
-def run(command: str, stream: IO[bytes]) -> None:
+def run(args: Sequence[str], stream: IO[bytes]) -> None:
+    command = args[0] if args else ""
     fn = COMMANDS.get(command)
     settings = _config.current()
-    if fn is None or not settings.enabled or settings.hasher is None:
+    if not settings.enabled or settings.hasher is None:
+        return
+    if command == "commit-msg":  # no producer: commit-msg sends nothing
+        if len(args) == 2:
+            commit_msg(settings, settings.hasher, args[1])
+        return
+    if command == "flush":
+        try:
+            flush(settings)
+        finally:
+            producer = _producer.current()
+            if producer is not None:
+                producer.shutdown(SEND_BUDGET_S)
+        return
+    if fn is None:
         return
     payload = _payload(stream)
     if payload is None:
@@ -408,7 +568,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     _quiet()
     args = list(sys.argv[1:] if argv is None else argv)
     try:
-        run(args[0] if args else "", sys.stdin.buffer)
+        run(args, sys.stdin.buffer)
     except Exception as exc:  # noqa: BLE001 - hook boundary: never fail the Claude Code session
         logger.debug("memvoy-hook: failed (%s)", _events.error_class(exc))
     return 0
