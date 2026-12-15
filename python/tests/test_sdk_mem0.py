@@ -441,3 +441,22 @@ def test_reranked_only_with_a_configured_reranker(producer, fake_mem0):
     m.reranker = object()
     m.search("q", filters={"user_id": USER}, rerank=True)
     assert [e["reranked"] for e in producer.events if e["kind"] == "memory.read"] == [False, True]
+
+
+def test_sender_side_hashing_never_yields_the_gil_voluntarily(monkeypatch):
+    """Review #45 round 3: a sleep(0) per text or per few sentences hands a CPU-bound agent thread a
+    whole switch interval each time (2-3x slower hashing, so more drops at the deferred cap). CPython
+    already bounds a waiting caller's GIL wait at one switch interval."""
+    import time
+
+    def no_sleep(seconds: float) -> None:
+        raise AssertionError("sender-side hashing must not sleep")
+
+    monkeypatch.setattr(time, "sleep", no_sleep)
+    jobs = _events.TextJobs(_keys.Hasher(_keys.parse_hash_key(KEY)))
+    long_text = " ".join(f"Sentence number {i} about green tea and mornings." for i in range(400))
+    outs: list[dict[str, object]] = [{}, {}]
+    jobs.add(long_text, outs[0])
+    jobs.add("Short text, but a sentence long enough.", outs[1])
+    jobs({})
+    assert all("content_hash" in o and "fps" in o for o in outs) and len(outs[0]["fps"]) == 256

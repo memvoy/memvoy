@@ -12,7 +12,6 @@ from __future__ import annotations
 import logging
 import re
 import threading
-import time
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -51,10 +50,13 @@ class TextJobs:
             self.size += len(text)
 
     def __call__(self, event: dict[str, object]) -> None:
+        # No voluntary GIL releases here: CPython already hands a waiting caller thread the GIL after
+        # one switch interval (5 ms). A release more often than that gives a CPU-bound agent thread a
+        # whole switch interval each time (measured: 2-3x slower hashing at a 1-2.5 ms pace), and
+        # slower hashing means more events dropped at the deferred-text cap (review #45 round 3).
         for out, key, text in self.items:
-            time.sleep(0)  # sender thread: let a waiting caller thread take the GIL between texts
             out[key] = self.hasher.content(text)
-            fps = self.hasher.fingerprints(text, pause_every=16)
+            fps = self.hasher.fingerprints(text)
             if fps:
                 out["fps"] = fps
 

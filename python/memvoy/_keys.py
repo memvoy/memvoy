@@ -11,7 +11,6 @@ import base64
 import hashlib
 import hmac
 import re
-import time
 
 from . import _jcs, _text
 from ._errors import HashInputError, InvalidHashKeyError
@@ -138,18 +137,14 @@ class Hasher:
         """Fingerprint of one already-normalized sentence (16 bytes)."""
         return self._hash("sentence", _utf8(normalized), FINGERPRINT_BYTES)
 
-    def fingerprints(self, text: str, pause_every: int = 0) -> list[str]:
+    def fingerprints(self, text: str) -> list[str]:
         """Sentence fingerprints: split, normalize, keep >= 12 code points, de-duplicate, cap at 256.
-        The text is split lazily, so a long one stops being scanned at the 256th fingerprint.
-        `pause_every` > 0 (sender thread only) releases the GIL after that many pieces, so a caller
-        thread is not held up for the whole text."""
+        The text is split lazily, so a long one stops being scanned at the 256th fingerprint."""
         if not isinstance(text, str):
             raise HashInputError("expected str")
         fps: list[str] = []
         seen: set[str] = set()
-        for i, piece in enumerate(_text.iter_split(text), 1):
-            if pause_every and i % pause_every == 0:
-                time.sleep(0)
+        for piece in _text.iter_split(text):
             normalized = _text.normalize(piece)
             if len(normalized) < _text.MIN_CHARS:
                 continue
