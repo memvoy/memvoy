@@ -237,7 +237,7 @@ def test_paged_changes_with_equal_timestamps_read_every_row_once(harness, monkey
     rows: list[int] = []
     c2 = harness.connector(throttle=rows.append)
     assert sorted(str(o.native_value) for o in snapshot(c2)) == sorted(ids)
-    assert rows == [5, 2, 2, 1]  # discover, then pages
+    assert rows == [1, 2, 2, 1]  # discover (one scope), then pages
     rows.clear()
     assert sorted(str(o.native_value) for o in c2.snapshot_all()) == sorted(ids)
     assert rows == [2, 2, 1]  # one keyset pass over the table, no discover
@@ -380,3 +380,11 @@ def test_poll_lag_is_checked(harness):
     for bad in (-1, 3601, "10", True):
         with pytest.raises(ValueError, match="^poll_lag_s must be an integer from 0 to 3600$"):
             harness.connector(poll_lag_s=bad).start_cursor()
+
+
+def test_discover_charges_the_throttle_per_scope_not_per_row(harness):
+    for i in range(6):
+        harness.write(f"Throttle {i}.", {"user_id": "alpha" if i < 4 else "beta"})
+    rows: list[int] = []
+    scopes = harness.connector(throttle=rows.append).discover()
+    assert sorted(s.est_count or 0 for s in scopes) == [2, 4] and rows == [2]  # K scopes, not N rows

@@ -192,7 +192,8 @@ class Mem0PgvectorConnector(Connector):
         table and a snapshot of every scope reads each memory once."""
         keys = ", ".join(f"payload->>'{k}'" for k in SCOPE_KEYS)
         rows = self._query(f"SELECT {keys}, count(*) FROM {{table}} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
-        self.throttle(sum(int(row[3]) for row in rows))  # the GROUP BY read every row
+        if rows:  # one row per scope; the aggregate itself is one statement under statement_timeout
+            self.throttle(len(rows))
         return [
             ScopeInfo({k: v for k, v in zip(SCOPE_KEYS, row[:3], strict=True) if v is not None}, int(row[3]))
             for row in rows
