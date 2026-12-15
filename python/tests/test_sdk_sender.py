@@ -10,6 +10,7 @@ import logging
 import random
 import socket
 import ssl
+import sys
 import threading
 import time
 from pathlib import Path
@@ -102,8 +103,20 @@ def collector():
     c.server.shutdown()
 
 
+@pytest.fixture(autouse=True)
+def spill_dir(tmp_path, monkeypatch):
+    """Every producer in these tests spills under tmp_path, never into the real cache directory."""
+    d = tmp_path / "spill"
+    monkeypatch.setattr(sys.modules[__name__], "SPILL_DIR", str(d))
+    return d
+
+
+SPILL_DIR = ""
+
+
 def make(collector: Collector, **settings) -> _producer.Producer:
     env = {"MEMVOY_ENDPOINT": collector.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = SPILL_DIR
     s = _config.resolve(env, dict({"agent": "support", "flush_ms": 10}, **settings))
     assert s.enabled
     knobs = {"heartbeat_s": 60.0, "backoff_base_s": 0.01, "schema_retry_s": 0.05}
@@ -305,6 +318,7 @@ def test_process_producer_is_lazy_and_single(collector, monkeypatch):
     disabled = _config.resolve({}, {})
     assert _producer.get(disabled) is None and _producer._producer is None
     env = {"MEMVOY_ENDPOINT": collector.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = SPILL_DIR
     s = _config.resolve(env, {"flush_ms": 10})
     p = _producer.get(s)
     try:
@@ -317,8 +331,10 @@ def test_process_producer_is_lazy_and_single(collector, monkeypatch):
         p.stop()
 
 
-def test_long_outage_keeps_drop_bookkeeping_flat(collector, started):
-    """Review #38-1: caller-side drops are kept as ranges, merged during retries too."""
+def test_long_outage_keeps_drop_bookkeeping_flat(collector, started, spill_dir):
+    """Review #38-1: caller-side drops are kept as ranges, merged during retries too (spill unwritable,
+    so every event of the outage is dropped)."""
+    spill_dir.write_bytes(b"")  # a file where the directory should be
     collector.script.extend([(503, {"Retry-After": "0"}, b"")] * 100_000)
     p = started(make(collector, queue_events=5, batch_events=5))
     for i in range(50_000):
@@ -326,8 +342,8 @@ def test_long_outage_keeps_drop_bookkeeping_flat(collector, started):
     collector.wait_for(lambda bs: len(bs) >= 3)
     with p._lock:
         assert len(p._caller_dropped) <= 1
+    eventually(lambda: p.status()["dropped"] == 50_000)
     assert len(p._dropped_ranges) <= 1
-    assert p.status()["dropped"] == 50_000 - 5
 
 
 def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
@@ -351,6 +367,7 @@ def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
     port = closed.getsockname()[1]
     closed.close()
     env = {"MEMVOY_ENDPOINT": f"https://127.0.0.1:{port}", "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = SPILL_DIR
     p = _producer.get(_config.resolve(env, {"flush_ms": 10}))
     assert p is not None
     try:
@@ -403,6 +420,7 @@ def test_whole_request_deadline_with_drip_server():
     drip = DripServer()
     try:
         env = {"MEMVOY_ENDPOINT": drip.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+        env["MEMVOY_SPILL_DIR"] = SPILL_DIR
         s = _config.resolve(env, {})
         transport = _producer.HttpTransport(s, deadline_s=0.3)
         t0 = time.monotonic()
@@ -414,7 +432,8 @@ def test_whole_request_deadline_with_drip_server():
         p.start()
         try:
             eventually(lambda: p.status()["last_error_class"] == "RequestDeadlineError")
-            assert p.status()["in_flight"] == 1  # kept for retry, not dropped
+            eventually(lambda: p.status()["spill_bytes"] > 0)  # kept for retry, not dropped
+            assert p.status()["dropped"] == 0 and p.status()["in_flight"] == 0
         finally:
             p.stop()
     finally:
@@ -434,6 +453,7 @@ def test_reply_cut_by_deadline_is_retried_not_trusted(prefix):
     drip = DripServer(prefix)
     try:
         env = {"MEMVOY_ENDPOINT": drip.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+        env["MEMVOY_SPILL_DIR"] = SPILL_DIR
         transport = _producer.HttpTransport(_config.resolve(env, {}), deadline_s=0.3)
         with pytest.raises(RequestDeadlineError):
             transport.post(b"x")

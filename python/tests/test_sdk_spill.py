@@ -1,0 +1,256 @@
+"""Spill files, orphan pickup and dropped ranges (issue #25, design 9.8, criterion 5)."""
+
+from __future__ import annotations
+
+import json
+import os
+import random
+import signal
+import socket
+import stat
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+import pytest
+import zstandard
+from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually
+
+from memvoy import _config, _producer, _spill
+from memvoy._errors import SpillCorruptError
+
+pytestmark = pytest.mark.skipif(_spill.fcntl is None, reason="spill files need fcntl")
+
+OUTAGE = (503, {"Retry-After": "0"}, b"")
+
+
+@pytest.fixture
+def collector():
+    c = Collector()
+    yield c
+    c.server.shutdown()
+
+
+def settings(url: str, spill_dir: Path, **extra: object) -> _config.Settings:
+    env = {"MEMVOY_ENDPOINT": url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = str(spill_dir)
+    return _config.resolve(env, dict({"agent": "support", "flush_ms": 10}, **extra))
+
+
+def make(url: str, spill_dir: Path, **extra: object) -> _producer.Producer:
+    p = _producer.Producer(settings(url, spill_dir, **extra), rng=random.Random(5), backoff_base_s=0.01)
+    p._heartbeat_s = 60.0
+    return p
+
+
+def event(i: int) -> dict[str, object]:
+    return {"kind": "run.start", "ts": "2026-12-12T15:02:11.204113Z", "agent": "support",
+            "run": {"ref": f"run-{i}", "link_source": "explicit"}, "framework": "none"}  # fmt: skip
+
+
+def frames(path: Path) -> tuple[dict, list[dict]]:
+    raw = path.read_bytes()
+    head, rest = raw.split(b"\n", 1)
+    out, pos = [], 0
+    while pos < len(rest):
+        n = int.from_bytes(rest[pos : pos + 4], "big")
+        out.append(json.loads(zstandard.ZstdDecompressor().decompress(rest[pos + 4 : pos + 4 + n])))
+        pos += 4 + n
+    return json.loads(head), out
+
+
+def dropped_seqs(batches: list[dict]) -> set[int]:
+    return {s for b in batches for a, z in b["batch"]["dropped"] for s in range(a, z + 1)}
+
+
+def test_outage_spills_then_replays_as_spill_priority(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    collector.script.extend([OUTAGE] * 5)
+    p = make(collector.url, spill_dir, batch_events=4)
+    p.start()
+    try:
+        for i in range(10):
+            p.capture(event(i))
+        eventually(lambda: sorted(collector.accepted_seqs()) == list(range(10)))
+        assert any(b["batch"]["priority"] == "spill" for b in collector.batches if b["_status"] == 202)
+        for b in collector.batches:
+            b.pop("_status")
+            BATCH.validate(b)
+            assert b["producer"]["id"] == p.id
+        eventually(lambda: p.status()["spill_bytes"] == 0)  # cut back to its header once replayed
+        assert p.status()["dropped"] == 0 and p.status()["in_flight"] == 0
+    finally:
+        p.stop()
+    assert list(spill_dir.iterdir()) == []  # an empty own file is deleted on stop
+
+
+def test_spill_file_is_private_metadata_with_producer_header(tmp_path):
+    spill_dir = tmp_path / "spill"
+    p = make("http://127.0.0.1:9", spill_dir)
+    for i in range(3):
+        p.capture(event(i))
+    p._spill_batch(_producer._Batch(p._take()))
+    path = spill_dir / (p.id + ".spill")
+    assert stat.S_IMODE(spill_dir.stat().st_mode) == 0o700 and stat.S_IMODE(path.stat().st_mode) == 0o600
+    raw = path.read_bytes()
+    assert TOKEN.encode() not in raw and KEY.encode() not in raw
+    header, [frame] = frames(path)
+    assert header == p._header()
+    assert [e["seq"] for e in frame["events"]] == [0, 1, 2] and frame["highest_seq_assigned"] == 2
+    assert p.status()["in_flight"] == 0
+    assert p.status()["spill_bytes"] == len(raw) - raw.index(b"\n") - 1
+    p.stop()
+    assert path.exists()  # still holds events: left for the next process
+
+
+def test_existing_loose_directory_is_tightened(tmp_path):
+    spill_dir = tmp_path / "spill"
+    spill_dir.mkdir(mode=0o755)
+    os.chmod(spill_dir, 0o755)
+    _spill.ensure_dir(str(spill_dir))
+    assert stat.S_IMODE(spill_dir.stat().st_mode) == 0o700
+
+
+def test_spill_full_reports_exact_dropped_ranges(collector, tmp_path, monkeypatch):
+    spill_dir = tmp_path / "spill"
+    monkeypatch.setattr(_spill, "DIR_CAP_BYTES", 900)  # room for the header and a few frames
+    collector.script.extend([OUTAGE] * 4)
+    p = make(collector.url, spill_dir, batch_events=2)
+    p.start()
+    try:
+        for i in range(60):
+            p.capture(event(i))
+        eventually(lambda: p.status()["dropped"] > 0)
+        eventually(lambda: set(collector.accepted_seqs()) | dropped_seqs(collector.batches) >= set(range(60)))
+        accepted, dropped = set(collector.accepted_seqs()), dropped_seqs(collector.batches)
+        assert accepted and dropped and not accepted & dropped
+        assert len(dropped) == p.status()["dropped"]
+    finally:
+        p.stop()
+
+
+def test_spill_unwritable_drops_with_exact_ranges(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    spill_dir.write_bytes(b"")  # a file where the directory should be
+    collector.script.append(OUTAGE)
+    p = make(collector.url, spill_dir, batch_events=5)
+    p.start()
+    try:
+        for i in range(5):
+            p.capture(event(i))
+        collector.wait_for(lambda bs: len(bs) == 2)  # the failed batch, then a probe once backoff ends
+        failed, probe = collector.batches
+        assert failed["_status"] == 503 and [e["seq"] for e in failed["events"]] == [0, 1, 2, 3, 4]
+        assert probe["_status"] == 202 and probe["events"] == [] and probe["batch"]["dropped"] == [[0, 4]]
+        assert p.status()["dropped"] == 5
+        p.capture(event(5))
+        collector.wait_for(lambda bs: len(bs) == 3)
+        assert collector.batches[2]["batch"]["dropped"] == []  # acknowledged by the probe's 202
+    finally:
+        p.stop()
+
+
+CRASHER = textwrap.dedent(
+    """
+    import json, os, sys, time
+    from memvoy import _config, _producer
+    env = {k: v for k, v in os.environ.items() if k.startswith("MEMVOY_")}
+    p = _producer.Producer(_config.resolve(env, {"agent": "support", "flush_ms": 10, "batch_events": 3}),
+                           backoff_base_s=0.01)
+    p.start()
+    for i in range(int(sys.argv[1])):
+        p.capture(json.loads(sys.argv[2]) | {"run": {"ref": "run-%d" % i, "link_source": "explicit"}})
+    while p.status()["queued"] or p.status()["in_flight"]:
+        time.sleep(0.01)
+    print(p.id, flush=True)
+    time.sleep(60)
+    """
+)
+
+
+def test_kill_9_orphan_is_uploaded_under_the_old_producer_id(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        down = f"http://127.0.0.1:{s.getsockname()[1]}"  # closed port: every send fails
+    env = dict(os.environ, MEMVOY_ENDPOINT=down, MEMVOY_TOKEN=TOKEN, MEMVOY_HMAC_KEY=KEY)
+    env["MEMVOY_SPILL_DIR"] = str(spill_dir)
+    proc = subprocess.Popen(
+        [sys.executable, "-c", CRASHER, "7", json.dumps(event(0))], env=env, stdout=subprocess.PIPE, text=True
+    )
+    try:
+        assert proc.stdout is not None
+        old_id = proc.stdout.readline().strip()
+        orphan = spill_dir / (old_id + ".spill")
+        assert orphan.exists()
+        # While its owner lives, nobody adopts the file.
+        assert _spill.find_orphan(str(spill_dir), None) is None
+    finally:
+        proc.send_signal(signal.SIGKILL)
+        proc.wait()
+
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs if b["producer"]["id"] == old_id) == 7)
+        eventually(lambda: not orphan.exists())
+        mine = [b for b in collector.batches if b["producer"]["id"] == old_id]
+        assert sorted(e["seq"] for b in mine for e in b["events"]) == list(range(7))
+        for b in mine:
+            assert b["batch"]["priority"] == "spill" and b["batch"]["highest_seq_assigned"] == 6
+            assert b["producer"]["agent"] == "support" and b.pop("_status") == 202
+            BATCH.validate(b)
+        assert p.id != old_id and p.status()["dropped"] == 0
+    finally:
+        p.stop()
+
+
+def write_orphan(spill_dir: Path, header: bytes, body: bytes) -> Path:
+    spill_dir.mkdir(mode=0o700, exist_ok=True)
+    path = spill_dir / "01ORPHAN0000000000000000AA.spill"
+    path.write_bytes(header + body)
+    return path
+
+
+def test_torn_last_frame_is_ignored_and_file_deleted(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    producer = dict(donor._header(), id="01ORPHAN0000000000000000AA")
+    zc = zstandard.ZstdCompressor()
+    good = _spill.encode_frame(zc, [(0, b'{"seq":0,"kind":"run.start"}')], 3, [[1, 2]])
+    torn = _spill.encode_frame(zc, [(3, b'{"seq":3,"kind":"run.start"}')], 3, [])
+    path = write_orphan(spill_dir, json.dumps(producer).encode() + b"\n", good + torn[:-3])
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        collector.wait_for(lambda bs: len(bs) == 1)
+        eventually(lambda: not path.exists())
+        b = collector.batches[0]
+        assert b["producer"]["id"] == producer["id"] and [e["seq"] for e in b["events"]] == [0]
+        assert b["batch"]["dropped"] == [[1, 2]] and b["batch"]["highest_seq_assigned"] == 3
+    finally:
+        p.stop()
+
+
+@pytest.mark.parametrize("header", [b"not json\n", b'{"kind":"sdk"}\n', b""], ids=["junk", "no-id", "empty"])
+def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, header):
+    spill_dir = tmp_path / "spill"
+    path = write_orphan(spill_dir, header, b"\x00\x00\x00\x05abcde")
+    stale = spill_dir / "01STALE00000000000000000AA.spill.tmp"
+    stale.write_bytes(b"{}\n")
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists() and not stale.exists())
+        assert collector.batches == []
+    finally:
+        p.stop()
+
+
+def test_frame_roundtrip():
+    events = [(4, b'{"seq":4,"kind":"run.start"}'), (5, b'{"seq":5,"kind":"run.end"}')]
+    frame = _spill.encode_frame(zstandard.ZstdCompressor(), events, 9, [[1, 3]])
+    assert _spill._decode_frame(frame[4:]) == (events, 9, [[1, 3]])
+    with pytest.raises(SpillCorruptError):
+        _spill._decode_frame(b"garbage")

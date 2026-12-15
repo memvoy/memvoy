@@ -1,0 +1,265 @@
+"""Spill files (design 9.8; criterion 5).
+
+`<spill_dir>/<producer_id>.spill`: a JSON header line (the batch `producer` object), then frames
+`[u32 big-endian length][zstd payload]`. A payload is the JSON object
+`{"highest_seq_assigned": H, "dropped": [[from, to], ...], "events": [...]}`: the events of one batch
+plus what the producer knew when it wrote them, so a crashed producer's file can still be uploaded with
+exact numbering. Metadata only: the events are the same allowlisted events the sender posts.
+
+The owning process holds an exclusive `flock` on its file for its whole life. A file whose lock can be
+taken belongs to a dead process: the next SDK process on the host adopts it, uploads it under the
+original producer id and deletes it. Files are created as `<id>.spill.tmp`, locked, given their header
+and only then renamed, so a scanner never sees an unlocked file that is still being created.
+
+Directory mode 0700, file mode 0600. Not available without `fcntl` (Windows): spilling then fails and
+the events are reported as dropped.
+"""
+
+from __future__ import annotations
+
+import os
+import stat
+import struct
+from collections.abc import Sequence
+from contextlib import suppress
+from dataclasses import dataclass
+
+import orjson
+import zstandard
+
+from ._errors import SpillCorruptError, SpillFullError
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows
+    fcntl = None  # type: ignore[assignment]
+
+MB = 1024 * 1024
+DIR_CAP_BYTES = 1024 * MB  # design 9.1: total directory cap
+SUFFIX = ".spill"
+TMP_SUFFIX = ".spill.tmp"
+MAX_HEADER_BYTES = 64 * 1024
+MAX_FRAME_BYTES = 64 * MB
+_LEN = struct.Struct(">I")
+_FLAGS = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+
+
+@dataclass
+class Chunk:
+    """Events read from one or more consecutive frames, ending at file offset `end`."""
+
+    events: list[tuple[int, bytes]]
+    highest: int
+    dropped: list[list[int]]
+    end: int
+
+
+def encode_frame(
+    compressor: zstandard.ZstdCompressor,
+    events: Sequence[tuple[int, bytes]],
+    highest: int,
+    dropped: list[list[int]],
+) -> bytes:
+    payload = b'{"highest_seq_assigned":%d,"dropped":%s,"events":[%s]}' % (
+        highest,
+        orjson.dumps(dropped),
+        b",".join(e for _, e in events),
+    )
+    data = compressor.compress(payload)
+    return _LEN.pack(len(data)) + data
+
+
+def _decode_frame(data: bytes) -> tuple[list[tuple[int, bytes]], int, list[list[int]]]:
+    try:
+        doc = orjson.loads(zstandard.ZstdDecompressor().decompress(data, max_output_size=MAX_FRAME_BYTES))
+        events = [(e["seq"], orjson.dumps(e)) for e in doc["events"]]
+        highest, dropped = doc["highest_seq_assigned"], doc["dropped"]
+    except (zstandard.ZstdError, orjson.JSONDecodeError, KeyError, TypeError) as exc:
+        raise SpillCorruptError("bad spill frame") from exc
+    ok = isinstance(highest, int) and all(type(s) is int for s, _ in events)
+    ok = ok and isinstance(dropped, list) and all(_is_range(r) for r in dropped)
+    if not ok:
+        raise SpillCorruptError("bad spill frame")
+    return events, highest, dropped
+
+
+def _is_range(r: object) -> bool:
+    return isinstance(r, list) and len(r) == 2 and all(type(x) is int for x in r) and r[0] <= r[1]
+
+
+def ensure_dir(path: str) -> None:
+    """Create the spill directory 0700, or check that an existing one is ours and tighten it."""
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    st = os.lstat(path)
+    if not stat.S_ISDIR(st.st_mode) or (hasattr(os, "getuid") and st.st_uid != os.getuid()):
+        raise PermissionError("spill directory is not a directory owned by this user")
+    if st.st_mode & 0o077:
+        os.chmod(path, 0o700)
+
+
+def dir_bytes(path: str) -> int:
+    total = 0
+    with os.scandir(path) as it:
+        for entry in it:
+            if entry.name.endswith((SUFFIX, TMP_SUFFIX)):
+                try:
+                    total += entry.stat(follow_symlinks=False).st_size
+                except FileNotFoundError:
+                    pass
+    return total
+
+
+def _try_lock(fd: int) -> bool:
+    if fcntl is None:  # pragma: no cover - Windows
+        raise OSError("spill files need fcntl")
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    return True
+
+
+def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
+    view = memoryview(data)
+    while view:
+        n = os.pwrite(fd, view, offset)
+        view, offset = view[n:], offset + n
+
+
+class SpillFile:
+    """A spill file this process holds the lock on: its own, or an adopted orphan. Sender thread only."""
+
+    def __init__(self, fd: int, path: str, producer: dict[str, object], header_len: int, size: int):
+        self.fd = fd
+        self.path = path
+        self.producer = producer
+        self.header_len = header_len
+        self.size = size
+        self.offset = header_len  # first frame not yet acknowledged
+
+    @property
+    def pending(self) -> bool:
+        return self.offset < self.size
+
+    @property
+    def spilled_bytes(self) -> int:
+        return self.size - self.header_len
+
+    @classmethod
+    def create(cls, directory: str, producer: dict[str, object]) -> SpillFile:
+        ensure_dir(directory)
+        path = os.path.join(directory, str(producer["id"]) + SUFFIX)
+        tmp = path[: -len(SUFFIX)] + TMP_SUFFIX
+        fd = os.open(tmp, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            if not _try_lock(fd):
+                raise OSError("spill file is locked")
+            header = orjson.dumps(producer) + b"\n"
+            _pwrite_all(fd, header, 0)
+            os.rename(tmp, path)
+        except BaseException:
+            os.close(fd)
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
+        return cls(fd, path, producer, len(header), len(header))
+
+    @classmethod
+    def adopt(cls, path: str) -> SpillFile | None:
+        """Lock and open a file left by a dead process. None when its owner is alive or it is gone. A
+        file with a bad header comes back with nothing pending, so the caller just deletes it."""
+        try:
+            fd = os.open(path, _FLAGS)
+        except (FileNotFoundError, IsADirectoryError):
+            return None
+        try:
+            if not _try_lock(fd) or os.fstat(fd).st_nlink == 0:
+                os.close(fd)
+                return None  # alive, or deleted by whoever held it before us
+            size = os.fstat(fd).st_size
+            head = os.pread(fd, MAX_HEADER_BYTES, 0)
+        except BaseException:
+            os.close(fd)
+            raise
+        end = head.find(b"\n")
+        producer: object = None
+        if end > 0:
+            try:
+                producer = orjson.loads(head[:end])
+            except orjson.JSONDecodeError:
+                producer = None
+        spill = cls(fd, path, producer if isinstance(producer, dict) else {}, end + 1, size)
+        if not isinstance(producer, dict) or not isinstance(producer.get("id"), str):
+            spill.offset = spill.size  # nothing trustworthy to upload
+        return spill
+
+    def append(self, frame: bytes, max_bytes: int, directory: str) -> None:
+        """Append one frame, or raise SpillFullError / OSError leaving the file as it was."""
+        if self.size + len(frame) > max_bytes or dir_bytes(directory) + len(frame) > DIR_CAP_BYTES:
+            raise SpillFullError("spill full")
+        try:
+            _pwrite_all(self.fd, frame, self.size)
+        except BaseException:
+            with suppress(OSError):
+                os.ftruncate(self.fd, self.size)
+            raise
+        self.size += len(frame)
+
+    def read(self, max_events: int) -> Chunk | None:
+        """Read whole frames from `offset` until at least `max_events` events or the end. None when no
+        complete frame is left (a crash can leave a torn last frame; it is ignored)."""
+        events: list[tuple[int, bytes]] = []
+        highest, dropped, pos = -1, [], self.offset
+        while pos + _LEN.size <= self.size and len(events) < max_events:
+            (n,) = _LEN.unpack(os.pread(self.fd, _LEN.size, pos))
+            if n > MAX_FRAME_BYTES:
+                raise SpillCorruptError("bad spill frame")
+            if pos + _LEN.size + n > self.size:
+                break  # torn frame at the end
+            data = os.pread(self.fd, n, pos + _LEN.size)
+            if len(data) != n:
+                break
+            more, h, d = _decode_frame(data)
+            events.extend(more)
+            highest, dropped, pos = max(highest, h), d, pos + _LEN.size + n
+        if pos == self.offset:
+            return None
+        return Chunk(events, highest, dropped, pos)
+
+    def advance(self, end: int) -> None:
+        """Frames up to `end` are delivered (or deliberately discarded)."""
+        self.offset = max(self.offset, end)
+
+    def reset(self) -> None:
+        """Own file caught up: cut it back to its header so a long life does not grow it."""
+        os.ftruncate(self.fd, self.header_len)
+        self.size = self.offset = self.header_len
+
+    def close(self, unlink: bool) -> None:
+        if unlink:
+            with suppress(OSError):
+                os.unlink(self.path)
+        with suppress(OSError):
+            os.close(self.fd)  # releases the flock
+
+
+def find_orphan(directory: str, own: str | None) -> SpillFile | None:
+    """The first spill file in `directory` whose lock can be taken. Stale `.spill.tmp` files (a crash
+    between create and rename, header at most) are deleted on the way."""
+    try:
+        names = sorted(os.listdir(directory))
+    except (FileNotFoundError, NotADirectoryError):
+        return None
+    for name in names:
+        path = os.path.join(directory, name)
+        if path == own:
+            continue
+        if name.endswith(TMP_SUFFIX):
+            stale = SpillFile.adopt(path)
+            if stale is not None:
+                stale.close(unlink=True)
+        elif name.endswith(SUFFIX):
+            found = SpillFile.adopt(path)
+            if found is not None:
+                return found
+    return None
