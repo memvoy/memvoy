@@ -7,6 +7,7 @@ import contextlib
 import http.server
 import json
 import logging
+import os
 import random
 import socket
 import ssl
@@ -37,7 +38,7 @@ BATCH = Draft202012Validator(
 )
 
 
-DROPPED_PAST_HIGHEST: list[dict] = []  # checked after every test (conftest.py)
+DROPPED_PAST_HIGHEST: list[tuple[str, dict]] = []  # (test that made the collector, header); conftest.py
 
 
 class Collector:
@@ -51,6 +52,7 @@ class Collector:
         self.body_delays: list[float] = []  # per request: seconds between the reply headers and body
         self.cond = threading.Condition()
         collector = self
+        self.test = os.environ.get("PYTEST_CURRENT_TEST", "?").rsplit(" ", 1)[0]
 
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
@@ -71,7 +73,9 @@ class Collector:
                     batch["_status"] = status
                     head = batch.get("batch", {})
                     if any(r[1] > head.get("highest_seq_assigned", -1) for r in head.get("dropped", [])):
-                        DROPPED_PAST_HIGHEST.append(head)  # the collector refuses such a header whole
+                        DROPPED_PAST_HIGHEST.append(
+                            (collector.test, head)
+                        )  # the collector refuses such a header whole
                     collector.batches.append(batch)
                     collector.cond.notify_all()
                 self.send_response(status)
@@ -560,7 +564,8 @@ def test_collector_flags_dropped_past_highest():
             body = zstandard.ZstdCompressor().compress(json.dumps(batch).encode())
             req = urllib.request.Request(collector.url + "/v1/ingest", body, method="POST")
             urllib.request.urlopen(req, timeout=5).read()
-        assert DROPPED_PAST_HIGHEST == [{"highest_seq_assigned": 2, "dropped": [[0, 5]]}]
+        assert [h for _, h in DROPPED_PAST_HIGHEST] == [{"highest_seq_assigned": 2, "dropped": [[0, 5]]}]
+        assert DROPPED_PAST_HIGHEST[0][0].endswith("::test_collector_flags_dropped_past_highest")
     finally:
         DROPPED_PAST_HIGHEST.clear()
         collector.server.shutdown()
