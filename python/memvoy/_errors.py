@@ -1,0 +1,15 @@
+"""Exception classes raised inside the SDK. Messages are constant strings (CONVENTIONS P3, M3)."""
+
+from __future__ import annotations
+
+
+class MemvoyError(Exception):
+    """Base class for SDK errors. Never raised into the caller's store call."""
+
+
+class InvalidHashKeyError(MemvoyError):
+    """MEMVOY_HMAC_KEY (or an old key) is not a well-formed mvk1 string."""
+
+
+class HashInputError(MemvoyError):
+    """A value cannot be hashed (lone surrogate, non-JSON number, nesting too deep, wrong type)."""
