@@ -98,7 +98,7 @@ func ParseKey(b []byte, name string) (ed25519.PublicKey, error) {
 	if !ok {
 		return nil, ErrKeyFile
 	}
-	parts := strings.Split(string(vkey), "+")
+	parts := strings.SplitN(string(vkey), "+", 3)
 	if len(parts) != 3 || parts[0] != name {
 		return nil, ErrKeyFile
 	}

@@ -57,6 +57,38 @@ func NewFileSigner(name string, seed []byte) (Signer, error) {
 	return &fileSigner{name: name, priv: ed25519.NewKeyFromSeed(seed)}, nil
 }
 
+// ErrSignerKey: a checkpoint key file is not a valid signed-note Ed25519
+// private key. The message never includes the key material.
+var ErrSignerKey = errors.New("ledger: invalid checkpoint signer key")
+
+// ParseSignerKey returns a Signer for a checkpoint key file's contents: a
+// signed-note private key as written by note.GenerateKey
+// ("PRIVATE+KEY+<name>+<keyid>+<base64(0x01‖seed)>"), Ed25519 only.
+// Surrounding white space (a trailing newline) is ignored. The key id must
+// match the name and key, and the name must pass ValidKeyName. Every failure
+// is ErrSignerKey, so the key file never reaches a log.
+func ParseSignerKey(skey string) (Signer, error) {
+	skey = strings.TrimSpace(skey)
+	// note.NewSigner checks the format, the algorithm and the key id.
+	if _, err := note.NewSigner(skey); err != nil {
+		return nil, ErrSignerKey
+	}
+	parts := strings.SplitN(skey, "+", 5)
+	if len(parts) != 5 || parts[0] != "PRIVATE" || parts[1] != "KEY" {
+		return nil, ErrSignerKey
+	}
+	raw, err := base64.StdEncoding.DecodeString(parts[4])
+	if err != nil || len(raw) != 1+ed25519.SeedSize || raw[0] != 0x01 {
+		return nil, ErrSignerKey
+	}
+	s, err := NewFileSigner(parts[2], raw[1:])
+	clear(raw)
+	if err != nil {
+		return nil, ErrSignerKey
+	}
+	return s, nil
+}
+
 func (s *fileSigner) KeyName() string              { return s.name }
 func (s *fileSigner) PublicKey() ed25519.PublicKey { return s.priv.Public().(ed25519.PublicKey) }
 func (s *fileSigner) Sign(ctx context.Context, msg []byte) ([]byte, error) {
@@ -148,7 +180,7 @@ func parseVerifierKey(vkey string) (note.Verifier, ed25519.PublicKey, error) {
 	if err != nil {
 		return nil, nil, ErrTrustedKey
 	}
-	parts := strings.Split(vkey, "+")
+	parts := strings.SplitN(vkey, "+", 3)
 	if len(parts) != 3 {
 		return nil, nil, ErrTrustedKey
 	}

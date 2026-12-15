@@ -25,3 +25,11 @@ class InvalidEventError(MemvoyError):
 
 class RequestDeadlineError(MemvoyError, TimeoutError):
     """A collector request exceeded its whole-request deadline (design 9.8)."""
+
+
+class SpillFullError(MemvoyError):
+    """A spill write would pass MEMVOY_SPILL_MAX_MB or the 1,024 MB directory cap (design 9.8)."""
+
+
+class SpillCorruptError(MemvoyError, ValueError):
+    """A spill file has a bad header or frame; the rest of it cannot be trusted."""

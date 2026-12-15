@@ -9,10 +9,13 @@ batch envelope (5.1), compresses with zstd and POSTs to /v1/ingest. Responses:
   400       discard the events and report their seqs as dropped; `unsupported_schema_version` keeps
             the batch and retries hourly
   413       split the batch in two and resend; a single event that is still too large is dropped
-  401, 429, 503, other statuses, network errors: keep the batch and retry with full-jitter backoff,
-            honouring Retry-After
-An empty batch (heartbeat) goes out when nothing was sent for `heartbeat_s`. Spill files (#25), fork,
-atexit and flush (#26) build on this class.
+  401, 429, 503, other statuses, network errors: write the batch to the spill file and back off with
+            full jitter, honouring Retry-After; while backing off, the queue goes to the spill file
+A spill file that is full or unwritable drops the events and reports their seqs in `batch.dropped`.
+When the collector is healthy and the live queue is empty, the spill is replayed at <= 200 events/s with
+priority `spill`, then orphan spill files of dead processes are uploaded under their own producer id
+(scanned every 5 minutes). An empty batch (heartbeat) goes out when nothing was sent for `heartbeat_s`.
+Fork, atexit and flush (#26) build on this class.
 """
 
 from __future__ import annotations
@@ -36,7 +39,8 @@ import orjson
 import zstandard
 
 from ._config import Settings
-from ._errors import InvalidEventError, RequestDeadlineError
+from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
+from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
 from ._ulid import new_ulid
 from ._version import SDK_NAME
 
@@ -55,6 +59,8 @@ MAX_DROPPED_RANGES = 1000  # schemas/v1/defs.json seq_ranges maxItems
 MAX_RESPONSE_BYTES = 64 * 1024
 CONTENT_TYPE = "application/vnd.memvoy.batch+json"
 MAX_DEFERRED_CHARS = 16 * 1024 * 1024  # text waiting for sender-side hashing (str: 1-4 bytes a char)
+REPLAY_EVENTS_PER_S = 200.0
+ORPHAN_SCAN_S = 300.0
 
 
 def _utc_now(clock: Callable[[], float]) -> str:
@@ -152,11 +158,11 @@ class HttpTransport:
         """One request under a whole-request deadline: a watchdog timer shuts the socket down when it
         expires, and the request then fails with RequestDeadlineError (a TimeoutError)."""
         expired = threading.Event()
+        used: list[http.client.HTTPConnection] = []  # this request's connection, never a later one
 
         def expire() -> None:
             expired.set()
-            conn = self._conn
-            sock = conn.sock if conn is not None else None
+            sock = used[0].sock if used else None
             if sock is not None:
                 with suppress(OSError):  # already closed by the sender thread
                     sock.shutdown(socket.SHUT_RDWR)
@@ -167,6 +173,7 @@ class HttpTransport:
         try:
             if self._conn is None:
                 self._conn = self._connect()
+            used.append(self._conn)
             if expired.is_set():
                 raise RequestDeadlineError("request deadline exceeded")
             self._conn.request("POST", self._path, body=body, headers=self._headers)
@@ -190,6 +197,8 @@ class HttpTransport:
             raise
         finally:
             timer.cancel()
+            if expired.is_set():
+                self.close()  # the watchdog fired after the last check: the socket is shut down
 
     def close(self) -> None:
         if self._conn is not None:
@@ -211,6 +220,22 @@ class _Batch:
     events: list[tuple[int, bytes]]
     priority: str = "live"
     reported: list[list[int]] = field(default_factory=list)  # dropped ranges this send carried
+    counted: bool = True  # its events count in `_in_flight` (taken from the queue, not yet spilled)
+    source: SpillFile | None = None  # replayed from this file; delivered up to `end`
+    end: int = 0
+    orphan_dropped: list[list[int]] | None = None  # a dead producer's file: the drops it recorded
+    part_of: _Part | None = None  # a half of a replay batch split by 413
+
+
+@dataclass(eq=False)
+class _Part:
+    """The halves of a replay batch split by 413. The file moves past the whole batch only once every
+    half is delivered or deliberately discarded; a half that fails retryably leaves the frames in the
+    file to be read again (a resent half is a duplicate, which the collector ignores)."""
+
+    whole: _Batch
+    left: int = 2
+    delivered: bool = True
 
 
 class Producer:
@@ -258,6 +283,12 @@ class Producer:
         self._wake = threading.Event()
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
+        self._spill: SpillFile | None = None  # own spill file, created at the first spill
+        self._spill_failing = False
+        self._orphan: SpillFile | None = None  # adopted file of a dead process, being uploaded
+        self._next_replay = 0.0
+        self._next_scan = 0.0
+        self._probe = False  # a retryable failure happened: try again once the backoff ends
         self.dropped_total = 0
         self.last_status: int | None = None
         self.last_error_class: str | None = None
@@ -318,13 +349,22 @@ class Producer:
         self._thread.start()
 
     def stop(self, timeout: float = 1.0) -> None:
-        """Stop the sender without flushing (flush and close arrive with #26)."""
+        """Stop the sender without flushing (flush and close arrive with #26). An own spill file that
+        still holds events is unlocked and left for the next process; an empty one is deleted."""
         self._stop.set()
         self._wake.set()
         if self._thread is not None:
             self._thread.join(timeout)
+            if self._thread.is_alive():
+                return
         if self._transport is not None:
             self._transport.close()
+        if self._spill is not None:
+            self._spill.close(unlink=not self._spill.pending)
+            self._spill = None
+        if self._orphan is not None:
+            self._orphan.close(unlink=False)
+            self._orphan = None
 
     def status(self) -> dict[str, object]:
         with self._lock:
@@ -334,6 +374,7 @@ class Producer:
             "queued": queued,
             "in_flight": in_flight,
             "dropped": self.dropped_total,
+            "spill_bytes": spill.spilled_bytes if (spill := self._spill) is not None else 0,
             "last_status": self.last_status,
             "last_error_class": self.last_error_class,
         }
@@ -350,21 +391,137 @@ class Producer:
                 self._stop.wait(1.0)
 
     def _step(self) -> None:
-        if self._retry:
-            self._collect_dropped()  # keep caller-side drops merged during a long outage
-            delay = self._next_attempt - time.monotonic()
-            if delay > 0:
-                self._stop.wait(delay)
-                return
-            self._send(self._retry.popleft())
+        if self._retry and time.monotonic() >= self._next_attempt:
+            self._send(self._retry.popleft())  # halves of a 413
             return
         self._wake.wait(self._flush_s)
         self._wake.clear()
         events = self._take()
         self._collect_dropped()
-        idle = time.monotonic() - self._last_send >= self._heartbeat_s
-        if events or idle or (self._dropped_ranges and self._attempt == 0):
+        now = time.monotonic()
+        if now < self._next_attempt:  # backing off: what accumulates goes to the spill file
+            while self._retry:
+                self._spill_batch(self._retry.popleft())
+            if events:
+                self._spill_batch(_Batch(events))
+            return
+        if events:
             self._send(_Batch(events))
+            now = time.monotonic()
+            if now >= self._next_attempt and not self._retry and self._queue_empty():
+                self._replay(now)  # replay shares the line with steady live traffic (design 8.6)
+        elif not self._replay(now):
+            idle = now - self._last_send >= self._heartbeat_s
+            if idle or (self._dropped_ranges and (self._attempt == 0 or self._probe)):
+                self._send(_Batch([]))
+
+    def _replay(self, now: float) -> bool:
+        """Send the next chunk of the own spill file, else of an orphan file. False if none is due."""
+        if now < self._next_replay:
+            return False
+        own = self._spill
+        source = own if own is not None and own.pending else self._next_orphan(now)
+        if source is None:
+            return False
+        if source is not own and not source.pending:  # all read: only its rejected ranges are left
+            self._next_replay = now + 1.0 / REPLAY_EVENTS_PER_S
+            self._send(_Batch([], "spill", counted=False, source=source, end=source.size, orphan_dropped=[]))
+            return True
+        try:
+            chunk = source.read(self._batch_events)
+        except (OSError, SpillCorruptError) as exc:
+            logger.warning("memvoy: unreadable spill file skipped (%s)", type(exc).__name__)
+            chunk = None
+        if chunk is None:  # torn tail or bad frame length: what is left cannot be attributed to seqs
+            self._finished(source, source.size)
+            return False
+        if not chunk.events:  # only damaged frames, skipped
+            logger.warning("memvoy: damaged spill frame skipped")
+            self._finished(source, chunk.end)
+            return False
+        orphan_dropped = None
+        if source is not own:
+            source.highest = max(source.highest, chunk.highest)
+            orphan_dropped = chunk.dropped
+        self._next_replay = now + len(chunk.events) / REPLAY_EVENTS_PER_S
+        batch = _Batch(chunk.events, "spill", counted=False, source=source, end=chunk.end)
+        batch.orphan_dropped = orphan_dropped
+        self._send(batch)
+        return True
+
+    def _next_orphan(self, now: float) -> SpillFile | None:
+        if self._orphan is None and now >= self._next_scan:
+            self._next_scan = now + ORPHAN_SCAN_S
+            try:
+                own = None if self._spill is None else self._spill.path
+                self._orphan = find_orphan(self._settings.spill_dir, own, self._destination())
+            except OSError as exc:
+                logger.warning("memvoy: orphan spill scan failed (%s)", type(exc).__name__)
+            if self._orphan is not None and not self._orphan.pending:
+                self._finished(self._orphan, self._orphan.size)
+        return self._orphan
+
+    def _finished(self, source: SpillFile, end: int) -> None:
+        """Frames of `source` up to `end` are delivered or deliberately discarded."""
+        source.advance(end)
+        if source.pending:
+            return
+        if source is self._orphan:
+            if source.rejected:
+                return  # reported in one more (empty) batch first
+            source.close(unlink=True)
+            self._orphan = None
+            self._next_scan = 0.0  # look for the next orphan at once
+        elif source is self._spill:
+            try:
+                source.reset()
+            except OSError as exc:
+                logger.warning("memvoy: spill truncate failed (%s)", type(exc).__name__)
+
+    def _spill_batch(self, batch: _Batch) -> None:
+        """Move a live batch from memory to the spill file; drop it (exact seqs) if that fails."""
+        if batch.counted:
+            with self._lock:
+                self._in_flight -= len(batch.events)
+            batch.counted = False
+        if batch.source is not None:  # still in its file: read again later
+            self._settled(batch, False)
+            return
+        if not batch.events:
+            return
+        try:
+            if self._spill is None:
+                self._spill = SpillFile.create(self._settings.spill_dir, self._header(), self._destination())
+            with self._lock:
+                highest = self._next_seq - 1
+            frame = encode_frame(self._compressor, batch.events, highest, self._dropped_ranges)
+            max_bytes = self._settings.spill_max_mb * MB
+            self._spill.append(frame, max_bytes, self._settings.spill_dir)
+            self._spill_failing = False
+        except (OSError, SpillFullError) as exc:
+            if not self._spill_failing:
+                logger.warning("memvoy: spill failed (%s); dropping events", type(exc).__name__)
+                self._spill_failing = True
+            with self._lock:
+                self.dropped_total += len(batch.events)
+            self._add_dropped([s for s, _ in batch.events])
+
+    def _settled(self, batch: _Batch, delivered: bool) -> None:
+        """A batch is done with: delivered or deliberately discarded (True), or left for a retry
+        (False). For a replay batch the file moves past it once it and all its 413 siblings are done."""
+        while batch.part_of is not None:
+            part = batch.part_of
+            part.left -= 1
+            part.delivered = part.delivered and delivered
+            if part.left:
+                return
+            batch, delivered = part.whole, part.delivered
+        if delivered and batch.source is not None:
+            self._finished(batch.source, batch.end)
+
+    def _queue_empty(self) -> bool:
+        with self._lock:
+            return not self._queue
 
     def _take(self) -> list[tuple[int, bytes]]:
         with self._lock:
@@ -399,6 +556,10 @@ class Producer:
     def _add_dropped(self, seqs: list[int]) -> None:
         self._dropped_ranges = _merge(self._dropped_ranges + to_ranges(seqs))
 
+    def _destination(self) -> str:
+        assert self._settings.token is not None
+        return destination(self._settings.token)
+
     def _header(self) -> dict[str, object]:
         if self._producer_header is None:
             hasher = self._settings.hasher
@@ -415,18 +576,26 @@ class Producer:
         return self._producer_header
 
     def _body(self, batch: _Batch) -> bytes:
-        with self._lock:
-            highest = self._next_seq - 1
         seqs = [s for s, _ in batch.events]
-        batch.reported = [list(r) for r in self._dropped_ranges[:MAX_DROPPED_RANGES]]
+        if batch.orphan_dropped is not None:  # a dead producer's file: its own identity and bookkeeping
+            source = batch.source
+            assert source is not None
+            producer, highest = source.producer, max([source.highest, *seqs])
+            dropped = _merge(batch.orphan_dropped + source.rejected)[:MAX_DROPPED_RANGES]
+            batch.reported = [list(r) for r in dropped]
+        else:
+            with self._lock:
+                highest = self._next_seq - 1
+            producer = self._header()
+            batch.reported = dropped = [list(r) for r in self._dropped_ranges[:MAX_DROPPED_RANGES]]
         envelope = {
             "schema_version": SCHEMA_VERSION,
-            "producer": self._header(),
+            "producer": producer,
             "batch": {
                 "seq_from": min(seqs) if seqs else highest,
                 "seq_to": max(seqs) if seqs else highest,
                 "highest_seq_assigned": highest,
-                "dropped": batch.reported,
+                "dropped": dropped,
                 "sent_at": _utc_now(self._clock),
                 "priority": batch.priority,
             },
@@ -438,6 +607,7 @@ class Producer:
 
     def _send(self, batch: _Batch) -> None:
         self._last_send = time.monotonic()
+        self._probe = False
         if self._transport is None:
             self._transport = HttpTransport(self._settings)
         try:
@@ -450,17 +620,23 @@ class Producer:
         if resp.status == 202:
             self._acknowledged(batch)
         elif resp.status == 400 and error_code(resp.body) == "unsupported_schema_version":
-            self._retry.appendleft(batch)
-            self._next_attempt = time.monotonic() + self._schema_retry_s
             logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
+            self._retry_later(batch, None, delay=self._schema_retry_s)
         elif resp.status == 400:
             self._discard(batch)
             self._attempt += 1  # dropped ranges then wait for the next batch or heartbeat (no hot loop)
             logger.warning("memvoy: collector rejected a batch of %d events", len(batch.events))
         elif resp.status == 413 and len(batch.events) > 1:
             mid = len(batch.events) // 2
-            self._retry.appendleft(_Batch(batch.events[mid:], batch.priority))
-            self._retry.appendleft(_Batch(batch.events[:mid], batch.priority))
+            part = _Part(batch) if batch.source is not None else None
+            for half in (batch.events[mid:], batch.events[:mid]):
+                half_batch = _Batch(half, batch.priority, counted=batch.counted, source=batch.source)
+                half_batch.end, half_batch.orphan_dropped, half_batch.part_of = (
+                    batch.end,
+                    batch.orphan_dropped,
+                    part,
+                )
+                self._retry.appendleft(half_batch)
             self._next_attempt = 0.0
         elif resp.status == 413:
             self._discard(batch)
@@ -469,32 +645,54 @@ class Producer:
             self._retry_later(batch, parse_retry_after(resp.retry_after))
 
     def _acknowledged(self, batch: _Batch) -> None:
-        with self._lock:
-            self._in_flight -= len(batch.events)
-        if batch.reported:
+        if batch.counted:
+            with self._lock:
+                self._in_flight -= len(batch.events)
+        if batch.orphan_dropped is not None:
+            assert batch.source is not None
+            batch.source.rejected = subtract(batch.source.rejected, batch.reported)
+        elif batch.reported:
             self._dropped_ranges = subtract(self._dropped_ranges, batch.reported)
+        self._settled(batch, True)
         if self._attempt:
             logger.info("memvoy: collector reachable again")
         self._attempt = 0
 
     def _discard(self, batch: _Batch) -> None:
+        if batch.counted:
+            with self._lock:
+                self._in_flight -= len(batch.events)
+        if batch.orphan_dropped is not None:
+            # Rejected seqs of the dead producer: reported in its next batch (gap reason rejected_batch).
+            # A rejected batch with no events was that report itself: give it up rather than loop.
+            source = batch.source
+            assert source is not None
+            seqs = [s for s, _ in batch.events]
+            source.rejected = _merge(source.rejected + to_ranges(seqs)) if seqs else []
+            self._settled(batch, True)
+            return
+        self._settled(batch, True)
         with self._lock:
-            self._in_flight -= len(batch.events)
             self.dropped_total += len(batch.events)
         self._add_dropped([s for s, _ in batch.events])
 
-    def _retry_later(self, batch: _Batch, retry_after: float | None) -> None:
+    def _retry_later(self, batch: _Batch, retry_after: float | None, delay: float | None = None) -> None:
+        """Back off. A batch read from a spill file stays there; any other goes to the own spill."""
         if self._attempt == 0:
             logger.warning(
                 "memvoy: send failed (status %s, %s); retrying with backoff",
                 self.last_status,
                 self.last_error_class if self.last_status is None else "-",
             )
-        self._retry.appendleft(batch)
-        self._next_attempt = time.monotonic() + backoff_delay(
-            self._attempt, retry_after, self._rng, self._backoff_base_s
-        )
+        if batch.source is None:
+            self._spill_batch(batch)
+        else:
+            self._settled(batch, False)  # stays in its file
+        if delay is None:
+            delay = backoff_delay(self._attempt, retry_after, self._rng, self._backoff_base_s)
+        self._next_attempt = time.monotonic() + delay
         self._attempt += 1
+        self._probe = True
 
 
 def subtract(ranges: list[list[int]], acked: list[list[int]]) -> list[list[int]]:
