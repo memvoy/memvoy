@@ -7,12 +7,13 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from . import _config, _storeref
+from . import _config, _storeref, context
+from ._context import agent, run, source, wrap_executor
 from ._errors import InvalidStoreRefError
 from ._keys import Hasher, parse_hash_key
 from ._version import __version__
 
-__all__ = ["__version__", "configure", "store_ref"]
+__all__ = ["__version__", "agent", "configure", "context", "run", "source", "store_ref", "wrap_executor"]
 
 
 def configure(
