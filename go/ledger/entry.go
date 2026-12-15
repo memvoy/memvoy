@@ -58,7 +58,7 @@ func (e *Entry) Validate() error {
 		return errors.New("ledger: invalid tenant")
 	case e.Seq > MaxSafeInteger:
 		return errors.New("ledger: seq outside JCS integer range")
-	case e.SchemaVersion < 1 || e.SchemaVersion > MaxSafeInteger:
+	case e.SchemaVersion < 1 || int64(e.SchemaVersion) > MaxSafeInteger:
 		return errors.New("ledger: invalid schema_version")
 	case e.Refs == nil:
 		return errors.New("ledger: refs must be an array, not null")

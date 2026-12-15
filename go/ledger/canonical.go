@@ -20,7 +20,8 @@ var ErrNotCanonical = errors.New("ledger: payload not canonical")
 
 // Canonicalize returns the RFC 8785 (JCS) form of a JSON document.
 //
-// It rejects what JCS would silently change: duplicate object keys, lone
+// The top level must be an object or array (a Memvoy decision). It rejects
+// what JCS would silently change: duplicate object keys, lone
 // surrogates, invalid UTF-8, and any number whose value is outside
 // ±(2^53-1), integer or not, however it is spelled (design §5.13). Every
 // output therefore canonicalizes to itself.
@@ -56,14 +57,18 @@ var (
 	ErrDuplicateKey   = errors.New("ledger: duplicate object key")
 	ErrNumberRange    = errors.New("ledger: number outside ±(2^53-1)")
 	ErrTrailingData   = errors.New("ledger: trailing data after JSON value")
+	ErrTopLevel       = errors.New("ledger: top level must be an object or array")
 	errUnexpectedType = errors.New("ledger: unexpected JSON token")
 )
 
-// checkJSON walks the document once, rejecting duplicate keys, out-of-range
-// numbers and trailing data.
+// checkJSON walks the document once, rejecting a top level that is not an
+// object or array, duplicate keys, out-of-range numbers and trailing data.
 func checkJSON(doc []byte) error {
 	dec := json.NewDecoder(bytes.NewReader(doc))
 	dec.UseNumber()
+	if t := bytes.TrimLeft(doc, " \t\r\n"); len(t) == 0 || (t[0] != '{' && t[0] != '[') {
+		return ErrTopLevel
+	}
 	if err := walk(dec); err != nil {
 		return err
 	}

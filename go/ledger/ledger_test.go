@@ -33,6 +33,13 @@ func TestCanonicalize(t *testing.T) {
 		{"truncated", `{"a":`, ErrInvalidJSON},
 		{"lone surrogate", `["\ud800"]`, ErrInvalidJSON},
 		{"invalid utf-8", "[\"\xff\"]", ErrInvalidJSON},
+		{"top-level string", `"x"`, ErrTopLevel},
+		{"top-level number", `1`, ErrTopLevel},
+		{"top-level null", `null`, ErrTopLevel},
+		{"top-level true", ` true`, ErrTopLevel},
+		{"empty document", ``, ErrTopLevel},
+		{"rounds into range", `[9007199254740991.4]`, nil},
+		{"rounds out of range", `[9007199254740991.6]`, ErrNumberRange},
 		{"max safe integer", `[9007199254740991,-9007199254740991]`, nil},
 		{"in-range exponent", `[1e15,1E-7]`, nil},
 	}
@@ -255,6 +262,9 @@ func TestChainDetectsTampering(t *testing.T) {
 		{"changed payload", changedPayload.Check(es[2].PayloadHash), ErrPayloadChanged},
 		{"changed salt", changedSalt.Check(es[2].PayloadHash), ErrPayloadChanged},
 		{"non-canonical payload", nonCanonical.Check(nonCanonical.Hash()), ErrNotCanonical},
+		{"redacted payload", Payload{}.Check(es[1].PayloadHash), ErrPayloadRedacted},
+		{"missing salt", Payload{Bytes: ps[1].Bytes}.Check(es[1].PayloadHash), ErrSaltInvalid},
+		{"short salt", Payload{Salt: ps[1].Salt[:16], Bytes: ps[1].Bytes}.Check(es[1].PayloadHash), ErrSaltInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -315,14 +325,15 @@ func testKey(t *testing.T, b byte) (note.Signer, note.Verifier) {
 
 func TestCheckpointRoundTrip(t *testing.T) {
 	h, _, _, _ := appendN(t, 7)
-	cp := Checkpoint{Origin: "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/" + tenant, Size: h.NextSeq,
+	origin := "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/" + tenant
+	cp := Checkpoint{Origin: origin, Size: h.NextSeq,
 		Root: h.Range.Root(), Chain: h.Hash, Time: t0}
 	s, v := testKey(t, 1)
 	msg, err := SignCheckpoint(cp, s)
 	if err != nil {
 		t.Fatal(err)
 	}
-	got, _, err := OpenCheckpoint(msg, note.VerifierList(v))
+	got, _, err := OpenCheckpoint(msg, note.VerifierList(v), origin)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,12 +341,22 @@ func TestCheckpointRoundTrip(t *testing.T) {
 		t.Fatalf("round trip mismatch: %+v", got)
 	}
 	_, other := testKey(t, 2)
-	if _, _, err := OpenCheckpoint(msg, note.VerifierList(other)); err == nil {
+	if _, _, err := OpenCheckpoint(msg, note.VerifierList(other), origin); err == nil {
 		t.Fatal("opened with an untrusted key")
 	}
 	tampered := bytes.Replace(msg, []byte("\n7\n"), []byte("\n8\n"), 1)
-	if _, _, err := OpenCheckpoint(tampered, note.VerifierList(v)); err == nil {
+	if _, _, err := OpenCheckpoint(tampered, note.VerifierList(v), origin); err == nil {
 		t.Fatal("opened a tampered checkpoint")
+	}
+	// Correctly signed by a trusted key, but for another log.
+	otherLog := cp
+	otherLog.Origin = "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/0b8e2c4d-5f6a-4b7c-8d9e-0f1a2b3c4d5e"
+	msg2, err := SignCheckpoint(otherLog, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := OpenCheckpoint(msg2, note.VerifierList(v), origin); !errors.Is(err, ErrCheckpointOrigin) {
+		t.Fatalf("other origin: err = %v, want ErrCheckpointOrigin", err)
 	}
 	if _, err := NewSigner("memvoy-ledger-test", []byte("short")); err == nil {
 		t.Fatal("accepted a short seed")
@@ -358,6 +379,10 @@ func TestParseCheckpointRejects(t *testing.T) {
 		{"bad chain", strings.Replace(good, "chain 0", "chain X", 1)},
 		{"bad time", strings.Replace(good, "time 2026", "time 26", 1)},
 		{"empty origin", "\n" + strings.SplitN(good, "\n", 2)[1]},
+		{"origin with trailing space", strings.Replace(good, "o\n", "o \n", 1)},
+		{"plus sign in size", strings.Replace(good, "\n1\n", "\n+1\n", 1)},
+		{"time with fraction", strings.Replace(good, "Z\n", ".5Z\n", 1)},
+		{"uppercase chain hex", strings.Replace(good, "chain "+strings.Repeat("0", 64), "chain "+strings.Repeat("0", 63)+"A", 1)},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -369,4 +394,23 @@ func TestParseCheckpointRejects(t *testing.T) {
 	if _, err := (Checkpoint{Origin: "a\nb"}).Body(); err == nil {
 		t.Error("origin with newline accepted")
 	}
+}
+
+func FuzzParseCheckpoint(f *testing.F) {
+	good, err := Checkpoint{Origin: "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/" + tenant, Size: 42, Time: t0}.Body()
+	if err != nil {
+		f.Fatal(err)
+	}
+	f.Add(good)
+	f.Add("o\n1\nAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=\nchain " + strings.Repeat("0", 64) + "\ntime 2026-12-12T15:02:14Z\n")
+	f.Fuzz(func(t *testing.T, body string) {
+		c, err := ParseCheckpoint(body)
+		if err != nil {
+			return
+		}
+		again, err := c.Body()
+		if err != nil || again != body {
+			t.Fatalf("accepted a body that does not round-trip: %q", body)
+		}
+	})
 }

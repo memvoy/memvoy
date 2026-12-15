@@ -45,12 +45,30 @@ func (c Checkpoint) Body() (string, error) {
 		c.Origin, c.Size, base64.StdEncoding.EncodeToString(c.Root[:]), c.Chain, c.Time.UTC().Format(CheckpointTimeLayout)), nil
 }
 
+// Checkpoint failures. Messages never include note content.
+var (
+	ErrCheckpointMalformed = errors.New("ledger: malformed checkpoint")
+	ErrCheckpointOrigin    = errors.New("ledger: checkpoint is for another log (origin mismatch)")
+)
+
 // ParseCheckpoint parses a body produced by Body. Unknown extension lines are
-// rejected: version 1 has exactly two.
+// rejected (version 1 has exactly two), and the body must be exactly what
+// Body renders for the parsed values, so each checkpoint has one spelling.
 func ParseCheckpoint(body string) (Checkpoint, error) {
+	c, err := parseCheckpoint(body)
+	if err != nil {
+		return Checkpoint{}, err
+	}
+	if again, err := c.Body(); err != nil || again != body {
+		return Checkpoint{}, ErrCheckpointMalformed
+	}
+	return c, nil
+}
+
+func parseCheckpoint(body string) (Checkpoint, error) {
 	var c Checkpoint
 	bad := func(what string) (Checkpoint, error) {
-		return Checkpoint{}, fmt.Errorf("ledger: malformed checkpoint: %s", what)
+		return Checkpoint{}, fmt.Errorf("%w: %s", ErrCheckpointMalformed, what)
 	}
 	if !strings.HasSuffix(body, "\n") {
 		return bad("missing final newline")
@@ -133,16 +151,20 @@ func SignCheckpoint(c Checkpoint, signer note.Signer) ([]byte, error) {
 	return note.Sign(&note.Note{Text: body}, signer)
 }
 
-// OpenCheckpoint verifies a signed checkpoint against trusted keys and
-// parses it. It fails unless at least one trusted key signed it.
-func OpenCheckpoint(msg []byte, trusted note.Verifiers) (Checkpoint, *note.Note, error) {
+// OpenCheckpoint verifies a signed checkpoint against trusted keys, parses it
+// and requires its origin line to be wantOrigin (the log this verifier is
+// checking). It fails unless at least one trusted key signed it.
+func OpenCheckpoint(msg []byte, trusted note.Verifiers, wantOrigin string) (Checkpoint, *note.Note, error) {
 	n, err := note.Open(msg, trusted)
 	if err != nil {
-		return Checkpoint{}, nil, fmt.Errorf("ledger: checkpoint signature: %w", err)
+		return Checkpoint{}, nil, fmt.Errorf("ledger checkpoint signature: %w", err)
 	}
 	c, err := ParseCheckpoint(n.Text)
 	if err != nil {
 		return Checkpoint{}, nil, err
+	}
+	if c.Origin != wantOrigin {
+		return Checkpoint{}, nil, ErrCheckpointOrigin
 	}
 	return c, n, nil
 }

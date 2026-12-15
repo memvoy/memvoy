@@ -42,6 +42,12 @@
    "input": "{\n \"v\": 1,\n \"tenant\": \"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\n \"seq\": 1234567,\n \"schema_version\": 1,\n \"refs\": [\n  \"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\n  \"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"\n ],\n \"prev_hash\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n \"payload_hash\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n \"kind\": \"memory.write\",\n \"at\": \"2026-12-12T15:02:14.131250Z\",\n \"alg\": \"sha256\"\n}",
    "canonical": "{\"alg\":\"sha256\",\"at\":\"2026-12-12T15:02:14.131250Z\",\"kind\":\"memory.write\",\"payload_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"],\"schema_version\":1,\"seq\":1234567,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
    "sha256": "00e9db3654dda4d02238d57efcb7f48117d9649bfdd252a751e476fcffba66be"
+  },
+  {
+   "name": "rounds-into-range",
+   "input": "[9007199254740991.4]",
+   "canonical": "[9007199254740991]",
+   "sha256": "cf0c058a3667326abbfce35f93db15ddea1ac816f12c19a6546f7c3880cecc1c"
   }
  ],
  "must_reject": [
@@ -88,6 +94,26 @@
   {
    "name": "canonical-spelling-of-1e20",
    "input_b64": "WzEwMDAwMDAwMDAwMDAwMDAwMDAwMF0="
+  },
+  {
+   "name": "rounds-above-2^53-1",
+   "input_b64": "WzkwMDcxOTkyNTQ3NDA5OTEuNl0="
+  },
+  {
+   "name": "top-level-string",
+   "input_b64": "IkNBTkFSWSI="
+  },
+  {
+   "name": "top-level-number",
+   "input_b64": "MQ=="
+  },
+  {
+   "name": "top-level-null",
+   "input_b64": "bnVsbA=="
+  },
+  {
+   "name": "top-level-true",
+   "input_b64": "dHJ1ZQ=="
   },
   {
    "name": "float-overflow",

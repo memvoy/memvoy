@@ -74,8 +74,11 @@ def _bounded_float(s: str) -> float:
 def jcs_bytes(raw: bytes) -> bytes:
     """Canonicalize raw JSON bytes, rejecting what JCS would silently change (5.13).
 
-    Every number, integer or not, must have |x| <= 2^53-1: the rule is by value, not spelling."""
+    The top level must be an object or array. Every number, integer or not, must have
+    |x| <= 2^53-1 after rounding to the nearest binary64: the rule is by value, not spelling."""
     text = raw.decode("utf-8")  # invalid UTF-8 -> UnicodeDecodeError
+    if text.lstrip(" \t\r\n")[:1] not in ("{", "["):
+        raise ValueError("top level must be an object or array")
     obj = json.loads(
         text, object_pairs_hook=_no_duplicates, parse_constant=_no_constants, parse_float=_bounded_float
     )
@@ -319,6 +322,7 @@ JCS_CASES = [
             indent=1,
         ),
     ),
+    ("rounds-into-range", "[9007199254740991.4]"),
 ]
 
 JCS_REJECT = [
@@ -333,6 +337,11 @@ JCS_REJECT = [
     ("exponent-above-2^53-1e30", b"[1e30]"),
     ("long-float-literal", b"[123456789012345680000.0]"),
     ("canonical-spelling-of-1e20", b"[100000000000000000000]"),
+    ("rounds-above-2^53-1", b"[9007199254740991.6]"),
+    ("top-level-string", b'"CANARY"'),
+    ("top-level-number", b"1"),
+    ("top-level-null", b"null"),
+    ("top-level-true", b"true"),
     ("float-overflow", b"[1e400]"),
     ("nan", b"[NaN]"),
     ("infinity", b"[Infinity]"),

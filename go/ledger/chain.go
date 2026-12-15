@@ -20,8 +20,11 @@ func (p Payload) Hash() Hash { return PayloadHash(p.Salt, p.Bytes) }
 
 // Check reports whether the stored payload still matches hash and is canonical.
 func (p Payload) Check(want Hash) error {
+	if p.Salt == nil && p.Bytes == nil {
+		return ErrPayloadRedacted
+	}
 	if len(p.Salt) != SaltSize {
-		return errors.New("ledger: salt must be 32 bytes")
+		return ErrSaltInvalid
 	}
 	if p.Hash() != want {
 		return ErrPayloadChanged
@@ -32,8 +35,15 @@ func (p Payload) Check(want Hash) error {
 	return nil
 }
 
-// ErrPayloadChanged means the stored payload no longer matches payload_hash.
-var ErrPayloadChanged = errors.New("ledger: payload changed (stored payload hash mismatch)")
+// Payload check failures.
+var (
+	// ErrPayloadChanged means the stored payload no longer matches payload_hash.
+	ErrPayloadChanged = errors.New("ledger: payload changed (stored payload hash mismatch)")
+	// ErrPayloadRedacted means salt and payload were both removed (§7.4); not tampering by itself.
+	ErrPayloadRedacted = errors.New("ledger: payload redacted")
+	// ErrSaltInvalid means the salt is missing or not 32 bytes while a payload is present.
+	ErrSaltInvalid = errors.New("ledger: salt must be 32 bytes")
+)
 
 // NewPayload canonicalizes a JSON document and draws a fresh salt from r
 // (crypto/rand when r is nil).

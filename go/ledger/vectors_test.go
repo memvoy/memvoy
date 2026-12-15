@@ -157,6 +157,8 @@ func TestVectorsMerkle(t *testing.T) {
 	}
 }
 
+const vectorOrigin = "memvoy.local/01JF2Q0H8ZK4M1T2W3X4Y5Z6A7/6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b"
+
 func TestVectorsSignedNotes(t *testing.T) {
 	var v struct {
 		Key struct {
@@ -202,12 +204,12 @@ func TestVectorsSignedNotes(t *testing.T) {
 		if string(signed) != cp.Note {
 			t.Errorf("tree %d: re-signed note differs", cp.TreeSize)
 		}
-		if _, _, err := OpenCheckpoint([]byte(cp.Note), trusted); err != nil {
+		if _, _, err := OpenCheckpoint([]byte(cp.Note), trusted, vectorOrigin); err != nil {
 			t.Errorf("tree %d: %v", cp.TreeSize, err)
 		}
 	}
 	for _, bad := range v.InvalidNotes {
-		if _, _, err := OpenCheckpoint([]byte(bad.Note), trusted); err == nil {
+		if _, _, err := OpenCheckpoint([]byte(bad.Note), trusted, vectorOrigin); err == nil {
 			t.Errorf("accepted invalid note: %s", bad.Why)
 		}
 	}
