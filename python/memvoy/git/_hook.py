@@ -1,6 +1,6 @@
 """`memvoy-hook`: Claude Code hooks for file memory (design 9.3, issue #31).
 
-    memvoy-hook session-start   # SessionStart: one memory.read op=file_load per memory file loaded
+    memvoy-hook session-start   # SessionStart: one memory.read op=file_load per file Claude Code loads
     memvoy-hook post-tool-use   # PostToolUse on Edit|Write|MultiEdit: memory.write op=file_edit
 
 Each run is a short producer: capture, send for up to 0.3 s, spill the rest for the next process.
@@ -19,8 +19,20 @@ MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another 
 without `files=` is left to the agent's vector store.
 
 Per repository and session, a local file `<spill dir>/hook-sessions/<repo key>/<session>.json`
-(0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Outside
-a git repository the hook does nothing.
+(0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Session
+start removes that repository's session files not updated for 30 days. Outside a git repository the
+hook does nothing.
+
+session-start reports only the files Claude Code loads at launch (see _claude_md): CLAUDE.md,
+.claude/CLAUDE.md, rules without `paths`, CLAUDE.local.md, AGENTS.md as the "Project instructions"
+setting decides, and their `@path` imports. MEMORY.md is auto memory under ~/.claude, outside the
+repository. Files loaded later in the session (subdirectory CLAUDE.md, path-scoped rules) are not
+reported.
+
+Limits: PostToolUse carries no pre-image, so an edit's "before" is the session's last view of the file
+(else HEAD). A human edit between two tool calls is attributed to the agent's next edit; a PreToolUse
+snapshot would close that gap. Worst case a run takes 3 git calls of up to 2 s each plus the 0.3 s
+send, well inside the hook timeout.
 """
 
 from __future__ import annotations
@@ -41,7 +53,7 @@ from .. import _config, _events, _producer, _storeref
 from .._config import Settings
 from .._errors import NotUtf8Error
 from .._keys import Hasher
-from . import split_sections
+from . import _claude_md, split_sections
 
 try:
     import fcntl
@@ -57,7 +69,8 @@ MAX_FILE = 4 << 20  # larger memory files are skipped
 MAX_ITEMS = 1000  # results / outputs per event (schema maxItems)
 DEFAULT_AGENT = "claude-code"
 EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit"})
-MEMORY_NAMES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md", "MEMORY.md")
+SESSION_TTL_S = 30 * 86400  # session files idle this long are removed at session start
+MAX_PRUNE = 1000  # session files examined per session start
 _GLOB_NAMES = frozenset({"CLAUDE.md", "AGENTS.md", "MEMORY.md"})
 _SAFE_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
 
@@ -107,23 +120,8 @@ def relative(root: str, path: str) -> str | None:
 
 
 def loaded_files(root: str, cwd: str) -> list[str]:
-    """Memory files Claude Code loads at start: in cwd and each parent up to the repository root."""
-    here = os.path.realpath(cwd)
-    if relative(root, here) is None and here != root:
-        return []
-    dirs = []
-    while True:
-        dirs.append(here)
-        if here == root or os.path.dirname(here) == here:
-            break
-        here = os.path.dirname(here)
-    out = []
-    for d in reversed(dirs):  # root first, as Claude Code orders them
-        for name in MEMORY_NAMES:
-            rel = relative(root, os.path.join(d, name))
-            if rel is not None and os.path.isfile(os.path.join(root, rel)):
-                out.append(rel)
-    return out
+    """Files Claude Code loads at start, repo-relative, in load order (see _claude_md)."""
+    return _claude_md.launch_files(root, cwd, _read)
 
 
 def _read(path: str) -> bytes | None:
@@ -238,6 +236,44 @@ def locked_session(path: str) -> Iterator[tuple[dict[str, object], IO[str]]]:
         f.flush()
 
 
+def prune_sessions(directory: str, keep: str, now: float) -> None:
+    """Best effort: remove session files not updated for SESSION_TTL_S. A file another hook holds
+    locked is skipped; one it opened before the unlink keeps only that run's (stale) write."""
+    try:
+        names = sorted(os.listdir(directory))[:MAX_PRUNE]
+    except OSError:
+        return
+    for name in names:
+        path = os.path.join(directory, name)
+        if not name.endswith(".json") or path == keep:
+            continue
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError:
+            continue
+        with os.fdopen(fd, "rb") as f:
+            try:
+                if fcntl is not None:
+                    fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                continue  # in use by another hook
+            try:
+                state = json.loads(f.read(MAX_FILE))
+            except (OSError, ValueError):
+                state = None
+            updated = state.get("updated") if isinstance(state, dict) else None
+            if not isinstance(updated, (int, float)) or isinstance(updated, bool):
+                try:
+                    updated = os.fstat(fd).st_mtime  # torn or foreign file: its last write
+                except OSError:
+                    continue
+            if now - updated > SESSION_TTL_S:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
+
+
 # --- commands ------------------------------------------------------------------------------------
 
 
@@ -270,7 +306,9 @@ def session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]
         return
     ctx = _Context(settings, hasher, payload, root)
     ctx.emit()  # run.start even when no memory file is loaded (the commit trailer links to it)
-    with locked_session(session_file(settings, root, ctx.session_id)) as (state, _):
+    path = session_file(settings, root, ctx.session_id)
+    prune_sessions(os.path.dirname(path), path, time.time())
+    with locked_session(path) as (state, _):
         files = state["files"]
         assert isinstance(files, dict)  # a resumed session keeps what it saw
         for rel in loaded_files(root, cwd):

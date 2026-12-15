@@ -18,7 +18,7 @@ from test_sdk_mem0 import KEY, FakeProducer, valid
 from test_sdk_sender import Collector
 
 from memvoy import _config, _events, _keys, _producer
-from memvoy.git import _hook, repo_store_ref, split_sections
+from memvoy.git import _claude_md, _hook, repo_store_ref, split_sections
 
 HASHER = _keys.Hasher(_keys.parse_hash_key(KEY))
 SID = "0b6f6d3e-6c1e-4c39-9f0a-5d2c8e1f4a77"
@@ -58,6 +58,8 @@ def fake(monkeypatch, tmp_path):
     }.items():
         monkeypatch.setenv(k, v)
     monkeypatch.delenv("MEMVOY_AGENT", raising=False)
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "claude-config"))
+    monkeypatch.setattr(_claude_md, "MANAGED_SETTINGS", (str(tmp_path / "managed-settings.json"),))
     _config.reset_for_tests()
     _config.load()
     producer = FakeProducer()
@@ -137,8 +139,7 @@ def test_session_start_sends_run_start_and_one_file_load_per_loaded_file(repo, f
         ["CLAUDE.md#", "CLAUDE.md#build", "CLAUDE.md#tests"],
         [".claude/CLAUDE.md#local-rules"],
         ["docs/CLAUDE.local.md#mine"],
-        ["docs/AGENTS.md#style"],
-    ]
+    ]  # docs/AGENTS.md: not read by default while a CLAUDE.md exists
     first = reads[0]["results"]
     assert {r["native_id"]["v"]: r["content_hash"] for r in first} == hashes("CLAUDE.md", CLAUDE)
     assert [r["rank"] for r in first] == [1, 2, 3]
@@ -332,3 +333,148 @@ def test_store_ref_override_applies_only_as_a_files_pair(repo, fake, monkeypatch
         _events._seen_runs.clear()
         start(repo)
         assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {want}
+
+
+# --- what Claude Code loads at start (#52 review) ------------------------------------------------
+
+
+def loaded_paths(producer: FakeProducer) -> list[str]:
+    return [e["results"][0]["native_id"]["v"].split("#")[0] for e in events(producer, "memory.read")]
+
+
+def write(path: Path, text: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def set_mode(path: Path, mode: str, plugin: str = "cc-plugin-agents-md@builtin") -> None:
+    write(path, json.dumps({"pluginConfigs": {plugin: {"options": {"instructionFiles": mode}}}}))
+
+
+def test_memory_md_is_never_reported_as_loaded(repo, fake):
+    write(repo / "MEMORY.md", "# Notes\n")
+    start(repo)
+    assert loaded_paths(fake) == ["CLAUDE.md"]
+
+
+def test_agents_md_loads_by_default_only_without_any_claude_md(repo, fake):
+    (repo / "CLAUDE.md").unlink()
+    write(repo / "AGENTS.md", "# Root\n")
+    write(repo / "docs" / ".claude" / "AGENTS.md", "# Dot\n")
+    write(repo / "docs" / "sub" / "AGENTS.md", "# Below cwd\n")
+    start(repo / "docs")
+    assert loaded_paths(fake) == ["AGENTS.md", "docs/AGENTS.md", "docs/.claude/AGENTS.md"]
+    for name in ("CLAUDE.local.md", ".claude/CLAUDE.md"):  # each counts as a CLAUDE.md
+        fake.events.clear()
+        _events._seen_runs.clear()
+        write(repo / "docs" / name, "# Mine\n")
+        start(repo / "docs")
+        assert loaded_paths(fake) == [f"docs/{name}"]
+        (repo / "docs" / name).unlink()
+
+
+def test_a_claude_md_above_the_repository_turns_agents_md_off(tmp_path, repo, fake):
+    (repo / "CLAUDE.md").unlink()
+    write(tmp_path / "CLAUDE.md", "# Outside\n")
+    start(repo / "docs")
+    assert loaded_paths(fake) == []  # the outer CLAUDE.md is not in the repository
+
+
+@pytest.mark.parametrize(
+    ("mode", "plugin", "managed", "want"),
+    [
+        ("claude-md-and-agents-md", "cc-plugin-agents-md@builtin", False, ["CLAUDE.md", "docs/AGENTS.md"]),
+        ("claude-md-and-agents-md", "agents-md@builtin", False, ["CLAUDE.md", "docs/AGENTS.md"]),
+        ("claude-md", "cc-plugin-agents-md@builtin", False, ["CLAUDE.md"]),
+        ("managed-only", "cc-plugin-agents-md@builtin", False, []),
+        ("claude-md-and-agents-md", "cc-plugin-agents-md@builtin", True, ["CLAUDE.md", "docs/AGENTS.md"]),
+        ("bogus", "cc-plugin-agents-md@builtin", False, ["CLAUDE.md"]),
+    ],
+)
+def test_project_instructions_setting_decides_agents_md(tmp_path, repo, fake, mode, plugin, managed, want):
+    if managed:  # managed settings win over the user's
+        set_mode(tmp_path / "managed-settings.json", mode, plugin)
+        set_mode(tmp_path / "claude-config" / "settings.json", "managed-only")
+    else:
+        set_mode(tmp_path / "claude-config" / "settings.json", mode, plugin)
+    start(repo / "docs")
+    assert loaded_paths(fake) == want
+
+
+def test_imports_load_with_the_file_that_imports_them(repo, fake):
+    write(
+        repo / "CLAUDE.md",
+        "# Rules\nSee @docs/a.md and @docs/my\\ notes.md but not @docs/missing.md.\n"
+        'Literal `@README.md`, quoted @"docs/q.md", mail a@docs/q.md.\n'
+        "<!-- @docs/q.md -->\n```\n@docs/q.md\n```\n~~~~\n```\n@docs/q.md\n~~~~\n",
+    )
+    write(repo / "docs" / "a.md", "@b.md\n@a.md\n")  # relative to docs/; a cycle loads once
+    write(repo / "docs" / "b.md", "@c.md\n")
+    write(repo / "docs" / "c.md", "@d.md\n")
+    write(repo / "docs" / "d.md", "@e.md\n")  # hop 4
+    write(repo / "docs" / "e.md", "# Too deep\n")  # hop 5
+    write(repo / "docs" / "my notes.md", "# Spaced\n")
+    write(repo / "docs" / "q.md", "# Never imported\n")
+    start(repo)
+    assert loaded_paths(fake) == [
+        "CLAUDE.md",
+        "docs/a.md",
+        "docs/b.md",
+        "docs/c.md",
+        "docs/d.md",
+        "docs/my notes.md",
+    ]
+
+
+def test_imports_outside_the_working_directory_or_repository_are_left_out(tmp_path, repo, fake):
+    write(tmp_path / "outside.md", "# Outside\n")
+    write(repo / "notes.md", "# Root notes\n")
+    write(repo / "docs" / "inner.md", "# Inner\n")
+    write(repo / "CLAUDE.md", f"@notes.md @docs/inner.md @{tmp_path / 'outside.md'} @../outside.md\n")
+    start(repo / "docs")  # notes.md resolves outside cwd: an external import needing approval
+    assert loaded_paths(fake) == ["CLAUDE.md", "docs/inner.md"]
+
+
+def test_rules_without_paths_load_at_start(repo, fake):
+    write(repo / ".claude" / "rules" / "style.md", "# Style\n")
+    write(repo / ".claude" / "rules" / "back" / "api.md", "---\ndescription: x\n---\n# API\n")
+    write(repo / ".claude" / "rules" / "scoped.md", '---\npaths:\n  - "src/**"\n---\n# Scoped\n')
+    write(repo / ".claude" / "rules" / "notes.txt", "not a rule\n")
+    write(repo / "docs" / "sub" / ".claude" / "rules" / "deep.md", "# Below cwd\n")
+    start(repo / "docs")
+    assert loaded_paths(fake) == ["CLAUDE.md", ".claude/rules/style.md", ".claude/rules/back/api.md"]
+
+
+def test_imports_parser():
+    text = "@a.md x @b\\ c.md `see @d.md` ``@e` x @e2`` @'f.md' y@g.md\n```py\n@h.md\n```\n@i.md\n"
+    assert _claude_md.imports(text) == ["a.md", "b c.md", "i.md"]
+
+
+def test_session_start_prunes_session_files_idle_for_30_days(repo, fake):
+    directory = Path(_hook.session_dir(_config.current(), str(repo)))
+    directory.mkdir(parents=True)
+    now = time.time()
+    old = now - _hook.SESSION_TTL_S - 60
+
+    def session(name: str, updated: float | None, raw: str | None = None) -> Path:
+        path = directory / f"{name}.json"
+        path.write_text(raw if raw is not None else json.dumps({"v": 1, "updated": updated, "files": {}}))
+        return path
+
+    stale = session("stale", old)
+    session("fresh", now - 3600)
+    torn = session("torn", None, raw='{"v":1,"upd')
+    session("torn-fresh", None, raw="[")
+    os.utime(torn, (old, old))
+    busy = session("busy", old)
+    other = directory / "notes.txt"
+    other.write_text("x")
+    os.utime(other, (old, old))
+    with open(busy) as held:
+        import fcntl
+
+        fcntl.flock(held, fcntl.LOCK_EX)
+        start(repo)
+    kept = {p.name for p in directory.iterdir()}
+    assert kept == {"busy.json", "fresh.json", "torn-fresh.json", f"{SID}.json", "notes.txt"}
+    assert not stale.exists() and not torn.exists()
