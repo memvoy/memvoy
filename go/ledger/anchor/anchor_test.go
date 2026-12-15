@@ -3,6 +3,7 @@ package anchor
 import (
 	"bytes"
 	"crypto/ed25519"
+	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -467,4 +468,27 @@ func TestParseSegmentFile(t *testing.T) {
 			t.Errorf("accepted %q", bad)
 		}
 	}
+}
+
+// A public key whose base64 contains '+' (the field separator) round-trips.
+func TestParseKeyPlusInBase64(t *testing.T) {
+	const name = "memvoy-ledger-plus"
+	for i := 0; i < 1000; i++ {
+		h := sha256.Sum256([]byte{byte(i), byte(i >> 8)})
+		seed := h[:]
+		pub := ed25519.NewKeyFromSeed(seed).Public().(ed25519.PublicKey)
+		b, err := MarshalKey(name, pub)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if strings.Count(string(b), "+") < 3 {
+			continue
+		}
+		back, err := ParseKey(b, name)
+		if err != nil || !pub.Equal(back) {
+			t.Fatalf("ParseKey: %v", err)
+		}
+		return
+	}
+	t.Fatal("no key with '+' in its base64")
 }
