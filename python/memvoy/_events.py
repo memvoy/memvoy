@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import re
 import threading
+import time
 from collections import OrderedDict
 from collections.abc import Callable
 from datetime import datetime, timezone
@@ -50,15 +51,31 @@ class TextJobs:
             self.size += len(text)
 
     def __call__(self, event: dict[str, object]) -> None:
-        # No voluntary GIL releases here: CPython already hands a waiting caller thread the GIL after
-        # one switch interval (5 ms). A release more often than that gives a CPU-bound agent thread a
-        # whole switch interval each time (measured: 2-3x slower hashing at a 1-2.5 ms pace), and
-        # slower hashing means more events dropped at the deferred-text cap (review #45 round 3).
+        # Runs on the sender thread, which hands over the GIL about every 2 ms (`_pace`): an
+        # agent thread resuming after I/O would otherwise wait up to a whole switch interval (5 ms) per
+        # handover, several times in one memory call (P1: sender-caused lock wait <= 5 ms). The cost is
+        # hashing throughput next to a CPU-bound agent thread, which P1 sets at >= 50 x 8 KB events/s
+        # (bench_sdk_overhead checks both; this reverses review #45 round 3, made before P1 was set).
         for out, key, text in self.items:
+            _pace()
             out[key] = self.hasher.content(text)
-            fps = self.hasher.fingerprints(text)
+            fps = self.hasher.fingerprints(text, _pace)
             if fps:
                 out["fps"] = fps
+
+
+PACE_S = 0.002  # the sender's longest stretch of hashing between GIL handovers
+_paced_at = 0.0
+
+
+def _pace() -> None:
+    """On the sender thread: release the GIL (sleep(0)) once PACE_S has passed since the last time,
+    so a waiting agent thread takes it at once instead of after a switch interval."""
+    global _paced_at
+    now = time.perf_counter()
+    if now - _paced_at >= PACE_S:
+        time.sleep(0)
+        _paced_at = time.perf_counter()
 
 
 def now_ts() -> str:
