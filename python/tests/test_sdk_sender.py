@@ -470,10 +470,10 @@ def test_deferred_finish_runs_on_the_sender_thread(collector, started):
 
     p = make(collector)
     p.capture(event(0), finish, 10)
-    assert threads == [] and p._deferred_bytes == 10
+    assert threads == [] and p._deferred_chars == 10
     started(p)
     collector.wait_for(lambda bs: len(bs) == 1)
-    assert threads == ["memvoy-sender"] and p._deferred_bytes == 0
+    assert threads == ["memvoy-sender"] and p._deferred_chars == 0
     assert collector.batches[0]["events"][0]["framework"] == "mem0"
     assert collector.batches[0]["events"][0]["seq"] == 0
 
@@ -493,12 +493,24 @@ def test_deferred_finish_failure_is_an_exact_drop(collector, started):
     eventually(lambda: p.status()["dropped"] == 1)
 
 
-def test_deferred_text_is_bounded(collector, monkeypatch):
-    """Past MAX_DEFERRED_BYTES waiting, finish runs on the caller instead of holding more text."""
-    monkeypatch.setattr(_producer, "MAX_DEFERRED_BYTES", 100)
+def test_deferred_text_is_bounded_by_exact_drops(collector, monkeypatch):
+    """Review #45 round 2: past MAX_DEFERRED_CHARS waiting (a collector outage), an event with text is
+    dropped with its seq, like a full queue: the caller never hashes, memory stays bounded."""
+    monkeypatch.setattr(_producer, "MAX_DEFERRED_CHARS", 100)
     ran: list[int] = []
     p = make(collector)
     p.capture(event(0), lambda e: ran.append(0), 80)
     p.capture(event(1), lambda e: ran.append(1), 80)
-    assert ran == [1] and p._deferred_bytes == 80
-    assert isinstance(p._queue[1][1], bytes)
+    p.capture(event(2))  # no text: still queued
+    p.capture(event(3), lambda e: ran.append(3), 20)  # fits exactly
+    assert ran == [] and p._deferred_chars == 100
+    assert [s for s, _ in p._queue] == [0, 2, 3] and p._caller_dropped == [[1, 1]]
+    assert p.status()["dropped"] == 1
+
+
+def test_full_queue_drops_before_any_text_work(collector):
+    ran: list[int] = []
+    p = make(collector, queue_events=1)
+    p.capture(event(0))
+    p.capture(event(1), lambda e: ran.append(1), 10)
+    assert ran == [] and p._deferred_chars == 0 and p._caller_dropped == [[1, 1]]

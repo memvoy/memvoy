@@ -54,7 +54,7 @@ class TextJobs:
         for out, key, text in self.items:
             time.sleep(0)  # sender thread: let a waiting caller thread take the GIL between texts
             out[key] = self.hasher.content(text)
-            fps = self.hasher.fingerprints(text)
+            fps = self.hasher.fingerprints(text, pause_every=16)
             if fps:
                 out["fps"] = fps
 

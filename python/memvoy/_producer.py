@@ -54,7 +54,7 @@ MAX_RETRY_AFTER_S = 3600.0
 MAX_DROPPED_RANGES = 1000  # schemas/v1/defs.json seq_ranges maxItems
 MAX_RESPONSE_BYTES = 64 * 1024
 CONTENT_TYPE = "application/vnd.memvoy.batch+json"
-MAX_DEFERRED_BYTES = 16 * 1024 * 1024  # text held for sender-side hashing; past it, hash on the caller
+MAX_DEFERRED_CHARS = 16 * 1024 * 1024  # text waiting for sender-side hashing (str: 1-4 bytes a char)
 
 
 def _utc_now(clock: Callable[[], float]) -> str:
@@ -245,7 +245,7 @@ class Producer:
         # Shared with caller threads; guarded by _lock (held for a few hundred ns, never during I/O).
         self._lock = threading.Lock()
         self._queue: deque[tuple[int, bytes | _Pending]] = deque()
-        self._deferred_bytes = 0
+        self._deferred_chars = 0
         self._next_seq = 0
         self._in_flight = 0  # events taken by the sender and not yet acknowledged or discarded
         self._caller_dropped: list[list[int]] = []  # ranges, so a long outage costs O(1) memory
@@ -277,16 +277,11 @@ class Producer:
 
         `finish` completes the event on the sender thread: content hashes and fingerprints of `size`
         characters of text, which cost far more than the 1 ms caller budget (design 9.9). The event is
-        then serialized there; a failure is reported as a dropped seq. Above MAX_DEFERRED_BYTES of text
-        waiting, `finish` runs here instead, so a backlog cannot hold unbounded text in memory."""
+        then serialized there; a failure is reported as a dropped seq. An event whose text would take the
+        waiting text past MAX_DEFERRED_CHARS is dropped like one that finds the queue full (an exact
+        gap): during an outage the caller never hashes, and memory stays bounded."""
         if "seq" in event:
             raise InvalidEventError("event must not carry seq")
-        if finish is not None:
-            with self._lock:
-                room = self._deferred_bytes + size <= MAX_DEFERRED_BYTES
-            if not room:
-                finish(event)
-                finish = None
         item: bytes | _Pending
         if finish is None:
             body = orjson.dumps(event)
@@ -297,7 +292,8 @@ class Producer:
         with self._lock:
             seq = self._next_seq
             self._next_seq = seq + 1
-            if len(self._queue) + self._in_flight >= self._capacity:
+            full = len(self._queue) + self._in_flight >= self._capacity
+            if full or (finish is not None and self._deferred_chars + size > MAX_DEFERRED_CHARS):
                 dropped = self._caller_dropped
                 if dropped and dropped[-1][1] == seq - 1:
                     dropped[-1][1] = seq
@@ -309,7 +305,7 @@ class Producer:
                 item = b'{"seq":%d,' % seq + body[1:]
             else:
                 item = _Pending(event, finish, size)
-                self._deferred_bytes += size
+                self._deferred_chars += size  # checked and reserved under one lock hold
             self._queue.append((seq, item))
             full = len(self._queue) >= self._batch_events
         if full:
@@ -381,7 +377,7 @@ class Producer:
                 out.append((seq, item))
                 continue
             with self._lock:
-                self._deferred_bytes -= item.size
+                self._deferred_chars -= item.size
             try:
                 item.finish(item.event)
                 body = orjson.dumps(item.event)

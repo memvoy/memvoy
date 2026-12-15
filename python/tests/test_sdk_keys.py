@@ -7,6 +7,7 @@ import base64
 import json
 import logging
 import pickle
+import random
 from datetime import date
 from pathlib import Path
 
@@ -317,3 +318,36 @@ def test_generator_keeps_statuses_c_and_f_only():
     assert gen_casefold.full_folding(upstream) == ["0041; 0061", "00DF; 0073 0073"]
     with pytest.raises(SystemExit):
         gen_casefold.render(upstream.encode())  # not the pinned upstream file
+
+
+def _split_by_lines(text: str) -> list[str]:
+    """The line-based definition of the split, kept as the reference for the one-pass scanner."""
+    pieces: list[str] = []
+    for line in _text._LINE_BREAK.split(text.replace("\r\n", "\n")):
+        m = _text._BULLET.match(line)
+        start = m.end() if m else 0
+        for end in _text._SENTENCE_END.finditer(line, start):
+            pieces.append(line[start : end.start() + 1])
+            start = end.end()
+        pieces.append(line[start:])
+    return pieces
+
+
+def test_one_pass_split_matches_the_line_based_definition():
+    """Review #45 round 2: the lazy split must give the same pieces as splitting lines first."""
+    alphabet = list("ab .!?-*+1)\n\r。！？\t•‣◦▪\xb7x7  \x0b\x0c\x85　\xa0")
+    alphabet += ["\r\n", "12. ", "- ", "  * ", "999) ", "1234. ", " "]
+    rng = random.Random(45)
+    for _ in range(50_000):
+        text = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 40)))
+        assert _text.split(text) == _split_by_lines(text), repr(text)
+
+
+def test_fingerprints_stop_reading_a_long_text_at_the_cap():
+    hasher = _hasher(
+        "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+    )
+    head = " ".join(f"Sentence number {i} about green tea." for i in range(300))
+    text = head + " " + "x" * 5_000_000  # one 5 MB piece past the 256th fingerprint
+    assert hasher.fingerprints(text) == hasher.fingerprints(head)
+    assert len(hasher.fingerprints(text)) == 256
