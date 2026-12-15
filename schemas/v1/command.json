@@ -48,7 +48,7 @@
         "properties": {
           "by": {"$ref": "defs.json#/$defs/ulid"},
           "at": {"$ref": "defs.json#/$defs/timestamp"},
-          "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]}
+          "reason_code": {"$ref": "defs.json#/$defs/reason_code"}
         },
         "required": ["by", "at", "reason_code"],
         "additionalProperties": false

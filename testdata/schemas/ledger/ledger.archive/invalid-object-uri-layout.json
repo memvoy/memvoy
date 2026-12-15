@@ -1,0 +1,8 @@
+{
+  "kind": "ledger.archive",
+  "day": "2026-06-14",
+  "from_seq": 1000,
+  "to_seq": 1999,
+  "object_uri": "s3://memvoy-archive/tmp/export.jsonl.zst",
+  "sha256": "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb"
+}

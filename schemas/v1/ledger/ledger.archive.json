@@ -8,7 +8,7 @@
     "day": {"type": "string", "pattern": "^[0-9]{4}-(0[1-9]|1[0-2])-(0[1-9]|[12][0-9]|3[01])$"},
     "from_seq": {"$ref": "../defs.json#/$defs/seq"},
     "to_seq": {"$ref": "../defs.json#/$defs/seq"},
-    "object_uri": {"description": "Archive object, e.g. s3://<bucket>/<install>/<tenant>/ledger/2026/12/12.jsonl.zst", "type": "string", "maxLength": 1024, "pattern": "^(s3|file)://[\\x21-\\x7E]+$"},
+    "object_uri": {"description": "Archive object in the design 7.7 layout: <scheme>://<bucket and prefix>/<install ULID>/<tenant UUID>/ledger/YYYY/MM/DD.jsonl.zst", "type": "string", "maxLength": 1024, "pattern": "^(s3|file)://[A-Za-z0-9._/-]+/[0-7][0-9A-HJKMNP-TV-Z]{25}/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/ledger/[0-9]{4}/(0[1-9]|1[0-2])/(0[1-9]|[12][0-9]|3[01])\\.jsonl\\.zst$"},
     "sha256": {"$ref": "../defs.json#/$defs/sha256_hex"}
   },
   "required": ["kind", "day", "from_seq", "to_seq", "object_uri", "sha256"],

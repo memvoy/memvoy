@@ -2,6 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/ledger.redact.json",
   "title": "ledger.redact (design 7.4): attests that an approved command removed a payload; memvoy-verify requires exactly these keys",
+  "$comment": "Intentionally stricter than memvoy-verify: memvoy-verify ignores the value of reason_code, this schema requires the defs reason_code enum. Do not loosen this schema or tighten the verifier to match; the verifier checks only what the frozen attestation format needs.",
   "type": "object",
   "properties": {
     "kind": {"const": "ledger.redact"},

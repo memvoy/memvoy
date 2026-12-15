@@ -62,48 +62,154 @@ def _object_nodes(node, where="#"):
 EXEMPT = ("x-memvoy-open", "x-memvoy-mixin")
 
 
-def _resolve(ref: str, here: pathlib.Path) -> dict:
+DEFS = SCHEMAS / "defs.json"
+# Map values that are strings must be one of these id formats (or an enum/const).
+ID_DEFS = frozenset({"ulid", "uuid", "sha256_hex", "keyed_hash", "fingerprint", "key_name"})
+
+
+def _resolve(ref: str, here: pathlib.Path) -> tuple[pathlib.Path, dict]:
     file, _, frag = ref.partition("#")
-    doc = _load((here.parent / file).resolve()) if file else _load(here)
+    path = (here.parent / file).resolve() if file else here
+    doc = _load(path)
     for part in frag.strip("/").split("/") if frag else []:
         doc = doc[part]
-    return doc
+    return path, doc
+
+
+def _def_name(ref: str, here: pathlib.Path) -> str | None:
+    """The defs.json definition a $ref names, or None if it points anywhere else."""
+    file, _, frag = ref.partition("#")
+    path = (here.parent / file).resolve() if file else here
+    if path != DEFS or not frag.startswith("/$defs/"):
+        return None
+    name = frag.removeprefix("/$defs/")
+    return name if "/" not in name else None
+
+
+def _keys_constrained(names, here: pathlib.Path) -> bool:
+    """propertyNames must be an enum, a const, or $ref key_name; nothing else."""
+    if not isinstance(names, dict):
+        return False
+    if "$ref" in names:
+        return _def_name(names["$ref"], here) == "key_name"
+    return "enum" in names or "const" in names
 
 
 def _allows_free_text(schema, here: pathlib.Path) -> bool:
+    """True unless every string the schema admits is an enum/const value or an allowlisted id."""
     if schema is False:
         return False
     if schema is True or not isinstance(schema, dict):
         return True
     if "$ref" in schema:
-        return _allows_free_text(_resolve(schema["$ref"], here), here)
+        if _def_name(schema["$ref"], here) in ID_DEFS:
+            return False
+        return _allows_free_text(*reversed(_resolve(schema["$ref"], here)))
     if "const" in schema or "enum" in schema:
         return False
+    branches = schema.get("anyOf", []) + schema.get("oneOf", [])
     t = schema.get("type")
     if t is None:
-        return True
-    is_string = t == "string" or (isinstance(t, list) and "string" in t)
-    # A string constrained by a pattern (e.g. a ULID) cannot carry free text.
-    return is_string and "pattern" not in schema
+        return not branches or any(_allows_free_text(b, here) for b in branches)
+    # A raw "pattern" is never enough: a pattern loose enough to admit text would pass.
+    return t == "string" or (isinstance(t, list) and "string" in t)
+
+
+def _map_is_closed(node: dict, here: pathlib.Path) -> bool:
+    ap = node.get("additionalProperties")
+    return (
+        isinstance(ap, dict)
+        and _keys_constrained(node.get("propertyNames"), here)
+        and not _allows_free_text(ap, here)
+    )
 
 
 @pytest.mark.parametrize("path", SCHEMA_FILES, ids=_rel)
 def test_objects_are_closed(path):
     """No-text rule (design 5.2): every object is an allowlist, so a stray field cannot carry text.
 
-    Allowed: additionalProperties or unevaluatedProperties false; a map whose keys are constrained
-    by propertyNames and whose values cannot be free strings (non-strings, or pattern-constrained
-    strings such as ULIDs); or an explicit x-memvoy-open / mixin marker.
+    Allowed: additionalProperties or unevaluatedProperties false; a map whose propertyNames is an
+    enum, a const or $ref key_name, and whose values admit no string except an enum/const value or
+    an allowlisted id def (ID_DEFS); or an explicit x-memvoy-open / mixin marker.
     """
     for where, node in _object_nodes(_load(path)):
         if any(node.get(k) for k in EXEMPT):
             continue
         if node.get("additionalProperties") is False or node.get("unevaluatedProperties") is False:
             continue
-        ap = node.get("additionalProperties")
-        if isinstance(ap, dict) and "propertyNames" in node and not _allows_free_text(ap, path):
+        if _map_is_closed(node, path):
             continue
         pytest.fail(f"{_rel(path)} {where}: object is not closed")
+
+
+_LABEL = {"$ref": "../defs.json#/$defs/label"}
+_ULID = {"$ref": "../defs.json#/$defs/ulid"}
+_KEY = {"$ref": "../defs.json#/$defs/key_name"}
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        # The three shapes from the review of #19: each must fail.
+        {
+            "type": "object",
+            "propertyNames": {"type": "string"},
+            "additionalProperties": {"type": "string", "pattern": ".*"},
+        },
+        {"type": "object", "propertyNames": {"maxLength": 10000}, "additionalProperties": _LABEL},
+        {"type": "object", "propertyNames": {}, "additionalProperties": _ULID},
+        # Constrained keys do not rescue free values, and vice versa.
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": _LABEL},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "string", "pattern": "^[A-Z]{26}$"},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"anyOf": [_ULID, {"type": "string"}]},
+        },
+        {"type": "object", "propertyNames": {"pattern": "^[a-z]+$"}, "additionalProperties": _ULID},
+        {
+            "type": "object",
+            "propertyNames": {"$ref": "../defs.json#/$defs/label"},
+            "additionalProperties": _ULID,
+        },
+        {"type": "object", "additionalProperties": _ULID},
+        {"type": "object", "propertyNames": _KEY},
+    ],
+    ids=lambda n: json.dumps(n, sort_keys=True)[:80],
+)
+def test_lint_rejects_open_maps(node):
+    assert not _map_is_closed(node, SCHEMAS / "ledger" / "x.json")
+
+
+@pytest.mark.parametrize(
+    "node",
+    [
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": _ULID},
+        {
+            "type": "object",
+            "propertyNames": {"enum": ["a", "b"]},
+            "additionalProperties": {"$ref": "../defs.json#/$defs/bounded_number"},
+        },
+        {"type": "object", "propertyNames": {"const": "a"}, "additionalProperties": {"enum": ["x", "y"]}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"$ref": "../defs.json#/$defs/native"},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"anyOf": [_ULID, {"type": "null"}]},
+        },
+    ],
+    ids=lambda n: json.dumps(n, sort_keys=True)[:80],
+)
+def test_lint_accepts_closed_maps(node):
+    assert _map_is_closed(node, SCHEMAS / "ledger" / "x.json")
 
 
 def test_open_markers_only_on_batch_envelope():
