@@ -13,6 +13,7 @@ import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import NoReturn
 from urllib.parse import urlsplit
 
 from . import _text
@@ -39,9 +40,25 @@ _INTS: dict[str, tuple[str, int, int, int]] = {
 }
 
 
-@dataclass(frozen=True)
+class _NoSerialize:
+    """Sentinel field: makes dataclasses.asdict/astuple (which deep-copy every field) raise."""
+
+    __slots__ = ()
+
+    def __deepcopy__(self, memo: object) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+
+@dataclass(frozen=True, slots=True)
 class Settings:
-    """Resolved settings. `enabled` is False when the SDK must stay a pure pass-through."""
+    """Resolved settings. `enabled` is False when the SDK must stay a pure pass-through.
+
+    Holds the ingest token and hash key, so every generic serialization path raises TypeError:
+    pickle, copy, deepcopy, dataclasses.asdict/astuple and vars() (slots: no __dict__).
+    """
 
     enabled: bool
     disabled_reason: str | None  # constant code, e.g. "missing_endpoint"; None when enabled
@@ -61,6 +78,19 @@ class Settings:
     shutdown_ms: int
     handle_sigterm: bool
     tls_ca: str | None
+    _guard: _NoSerialize = field(default_factory=_NoSerialize, init=False, repr=False, compare=False)
+
+    def __reduce__(self) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+    def __getstate__(self) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+    def __copy__(self) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+    def __deepcopy__(self, memo: object) -> NoReturn:
+        raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
 
 
 def _default_spill_dir(env: Mapping[str, str]) -> str:

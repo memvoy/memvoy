@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/connector-manifest.json",
+  "title": "Connector capability manifest (design 10.1, 10.2)",
+  "type": "object",
+  "properties": {
+    "kind": {"$ref": "defs.json#/$defs/store_kind"},
+    "connector_version": {"type": "string", "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+([-+][0-9A-Za-z.-]+)?$"},
+    "store_lib": {"$ref": "defs.json#/$defs/label"},
+    "backend": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+    "capabilities": {
+      "type": "object",
+      "properties": {
+        "history": {"enum": ["full", "partial", "none"]},
+        "change_detection": {"enum": ["stream", "poll_updated_at", "poll_diff", "git"]},
+        "read_events": {"type": "boolean"},
+        "history_purge": {"type": "boolean"},
+        "native_versions": {"type": "boolean"},
+        "restore": {"type": "boolean"},
+        "erase": {"type": "boolean"},
+        "multi_get": {"type": "boolean"}
+      },
+      "required": [
+        "history",
+        "change_detection",
+        "read_events",
+        "history_purge",
+        "native_versions",
+        "restore",
+        "erase",
+        "multi_get"
+      ],
+      "additionalProperties": false
+    },
+    "credentials": {
+      "description": "Human-readable description of the access each side needs; never credentials themselves",
+      "type": "object",
+      "properties": {"read": {"$ref": "defs.json#/$defs/label"}, "write": {"$ref": "defs.json#/$defs/label"}},
+      "required": ["read"],
+      "additionalProperties": false
+    },
+    "limits": {
+      "type": "object",
+      "properties": {
+        "poll_interval_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+        "max_rows_per_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+        "reconcile_interval_s": {"$ref": "defs.json#/$defs/uint53", "minimum": 1}
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": ["kind", "connector_version", "capabilities"],
+  "additionalProperties": false
+}

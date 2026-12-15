@@ -178,3 +178,26 @@ def test_secrets_never_in_logs_or_repr(caplog):
     text = caplog.text + repr(s) + repr(bad) + repr(bad2) + str(s)
     for needle in (TOKEN, secret, "CANARY-agent", "CANARY-host"):
         assert needle not in text, needle
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_settings_refuse_every_generic_serialization(enabled):
+    import copy
+    import dataclasses
+    import json
+    import pickle
+
+    s = resolve(GOOD if enabled else {})
+    assert s.enabled is enabled
+    for dump in (
+        pickle.dumps,
+        copy.copy,
+        copy.deepcopy,
+        dataclasses.asdict,
+        dataclasses.astuple,
+        vars,
+        json.dumps,
+    ):
+        with pytest.raises(TypeError) as exc:
+            dump(s)
+        assert TOKEN not in str(exc.value), dump
