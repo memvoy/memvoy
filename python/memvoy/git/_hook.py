@@ -318,7 +318,9 @@ class _Context:
 
     def emit(self, event: dict[str, object] | None = None) -> None:
         """Queue `event` (None: only the session's run.start, sent once per process)."""
-        agent, ref = self.settings.agent or DEFAULT_AGENT, self.session_id
+        # MEMVOY_AGENT names the agent (source "env"); else the hook itself says it is Claude Code, like a
+        # store call's agent argument ("store_arg").
+        agent, ref = None if self.settings.agent else DEFAULT_AGENT, self.session_id
         if event is None:
             _events.start_run(self.settings, call_agent=agent, framework_ref=ref, framework="claude_code")
         else:
