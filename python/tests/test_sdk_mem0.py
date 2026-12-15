@@ -5,6 +5,7 @@ database is needed; the subclasses call them through super() exactly as they cal
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import json
 import threading
@@ -172,6 +173,7 @@ def test_add_records_write_and_returns_the_same_object(producer, fake_mem0):
     assert start["kind"] == "run.start" and start["framework"] == "mem0"
     assert start["run"] == write["run"] == {"ref": RUN, "link_source": "framework"}
     assert write["agent"] == "support" and write["op"] == "add" and write["status"] == "ok"
+    assert start["agent_source"] == write["agent_source"] == "store_arg"  # the producer's is unknown
     assert write["store"]["ref"] == memvoy.store_ref("pgvector", config().vector_store.config)
     assert write["scope"]["user_id"] == {"v": USER, "h": HASHER.native(USER)}
     first = write["inputs"][0]
@@ -279,6 +281,31 @@ def test_explicit_run_gets_run_start_and_run_end(producer, fake_mem0):
     kinds = [(e["kind"], e["run"]["link_source"]) for e in producer.events]
     assert kinds == [("run.start", "explicit"), ("memory.write", "explicit"), ("run.end", "explicit")]
     assert producer.events[-1]["status"] == "ok" and producer.events[-1]["agent"] == "support"
+    valid(producer.events)
+
+
+@pytest.mark.parametrize(
+    ("env_agent", "context", "agent_id", "want"),
+    [
+        (None, None, None, ("unknown", None)),  # absent: the producer's source, unknown
+        ("from-env", None, None, ("from-env", None)),  # the producer's own source, env
+        ("from-env", None, "planner", ("planner", "store_arg")),
+        ("from-env", "support", "planner", ("support", "context")),
+        (None, "support", None, ("support", "context")),
+    ],
+)
+def test_agent_source_is_sent_when_it_differs_from_the_producers(
+    producer, fake_mem0, monkeypatch, env_agent, context, agent_id, want
+):
+    if env_agent is not None:
+        monkeypatch.setenv("MEMVOY_AGENT", env_agent)
+        _config.reset_for_tests()
+        _config.load()
+    with memvoy.agent(context) if context else contextlib.nullcontext(), memvoy.run(ref="claim-chat-2"):
+        make(Memory).add("I like green tea", user_id=USER, **({"agent_id": agent_id} if agent_id else {}))
+    assert [e["kind"] for e in producer.events] == ["run.start", "memory.write", "run.end"]
+    for e in producer.events:
+        assert (e["agent"], e.get("agent_source")) == want
     valid(producer.events)
 
 

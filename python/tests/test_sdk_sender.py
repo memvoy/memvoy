@@ -179,6 +179,7 @@ def test_202_delivers_valid_batches_with_contiguous_seqs(collector, started):
         assert b["batch"]["seq_to"] == max(e["seq"] for e in b["events"])
         assert b["producer"]["id"] == p.id and b["producer"]["kind"] == "sdk"
         assert b["producer"]["agent"] == "support" and b["producer"]["max_buffer_events"] == 10_000
+        assert b["producer"]["agent_source"] == "env"
         assert b["producer"]["host_hash"].startswith("k1:") and b["batch"]["priority"] == "live"
     h = collector.headers[0]
     assert h["Authorization"] == "Bearer " + TOKEN and h["Content-Encoding"] == "zstd"
@@ -343,6 +344,7 @@ def test_process_producer_is_lazy_and_single(collector, monkeypatch):
         p.capture(event())
         collector.wait_for(lambda bs: len(bs) == 1)
         assert collector.batches[0]["producer"]["agent"] == "unknown"  # none configured (design 9.2)
+        assert "agent_source" not in collector.batches[0]["producer"]  # absent = unknown (design 5.1)
     finally:
         assert p is not None
         p.stop()

@@ -270,19 +270,25 @@ def _langgraph_ref() -> str | None:
 
 
 def resolve_agent(call_agent: str | None, default: str | None) -> tuple[str, str]:
-    """(agent name, identity source), first match wins (design 9.2): memvoy.agent() > the store call's
-    agent argument > OTel service.name > MEMVOY_AGENT > "unknown"."""
+    """(agent name, agent_source), first match wins (design 9.2): memvoy.agent() ("context") > the store
+    call's agent argument ("store_arg") > OTel service.name ("otel") > MEMVOY_AGENT ("env") > "unknown".
+    The source is the wire enum of `agent_source` (design 5.1, 5.2)."""
     explicit = _agent.get()
     if explicit is not None:
         return explicit, "context"
     if isinstance(call_agent, str) and AGENT_NAME.fullmatch(call_agent):
-        return call_agent, "call"
+        return call_agent, "store_arg"
     service = _otel_service_name()
     if service is not None and AGENT_NAME.fullmatch(service):
         return service, "otel"
     if default is not None:
-        return default, "config"
+        return default, "env"
     return "unknown", "unknown"
+
+
+def producer_agent(default: str | None) -> tuple[str, str]:
+    """(producer.agent, producer.agent_source): MEMVOY_AGENT when set, else "unknown"."""
+    return (default, "env") if default is not None else ("unknown", "unknown")
 
 
 def framework_run_ref(hasher: Hasher, framework_id: str) -> str:

@@ -51,7 +51,7 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
-from . import _text
+from . import _context, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
 from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
@@ -834,7 +834,9 @@ class Producer:
             assert hasher is not None
             header: dict[str, object] = {"id": self.id, "kind": self.kind}
             if self.kind == "sdk":
-                header["agent"] = self._settings.agent or "unknown"
+                header["agent"], source = _context.producer_agent(self._settings.agent)
+                if source != "unknown":  # absent = unknown (design 5.1)
+                    header["agent_source"] = source
             header.update(
                 {
                     "sdk": self._sdk,

@@ -29,7 +29,8 @@ KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")  # defs.json key_name
 CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,127}")  # defs.json class_name
 
 _seen_lock = threading.Lock()
-_seen_runs: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()  # (producer, agent, source, ref)
+# (producer, agent, link source, run ref) -> the agent's agent_source when it differs from the producer's
+_seen_runs: OrderedDict[tuple[str, str, str, str], str | None] = OrderedDict()
 failures = 0
 _failures_lock = threading.Lock()
 _warned_failure = False
@@ -135,8 +136,10 @@ def emit(
     started = start_run(settings, call_agent=call_agent, framework_ref=framework_ref, framework=framework)
     if started is None:
         return
-    producer, ts, agent, run = started
+    producer, ts, agent, run, source = started
     event.update({"ts": ts, "agent": agent, "run": run})
+    if source is not None:
+        event["agent_source"] = source
     if text is not None and text.items:
         producer.capture(event, text, text.size)
     else:
@@ -149,14 +152,16 @@ def start_run(
     call_agent: str | None = None,
     framework_ref: object = None,
     framework: str = "none",
-) -> tuple[_producer.Producer, str, str, dict[str, str]] | None:
+) -> tuple[_producer.Producer, str, str, dict[str, str], str | None] | None:
     """Resolve the current agent and run and queue `run.start` if this producer has not seen the run.
-    Returns (producer, ts, agent, run) for the caller's event, or None when capture is off."""
+    Returns (producer, ts, agent, run, agent_source) for the caller's event, or None when capture is off.
+    agent_source is None when it equals the producer's (the wire leaves it out then, design 5.2)."""
     producer = _producer.get(settings)
     hasher = settings.hasher
     if producer is None or hasher is None:
         return None
-    agent, _ = _context.resolve_agent(call_agent, settings.agent)
+    agent, found = _context.resolve_agent(call_agent, settings.agent)
+    source = found if found != _context.producer_agent(settings.agent)[1] else None
     run = _context.resolve_run(
         producer_id=producer.id, agent_name=agent, hasher=hasher, framework_ref=framework_ref
     )
@@ -165,15 +170,17 @@ def start_run(
     with _seen_lock:  # held while queueing run.start, so no event of the run gets a lower seq
         if key not in _seen_runs:
             start: dict[str, object] = {"kind": "run.start", "ts": ts, "agent": agent, "run": run}
+            if source is not None:
+                start["agent_source"] = source
             explicit = _context.current_run()
             if run["link_source"] == "explicit" and explicit is not None and explicit.parent_ref:
                 start["parent_run_ref"] = explicit.parent_ref
             start["framework"] = framework if run["link_source"] == "framework" else "none"
             producer.capture(start)
-            _seen_runs[key] = None
+            _seen_runs[key] = source
             if len(_seen_runs) > MAX_SEEN_RUNS:
                 _seen_runs.popitem(last=False)
-    return producer, ts, agent, run
+    return producer, ts, agent, run, source
 
 
 def _on_run_end(run: _context.Run) -> None:
@@ -183,16 +190,13 @@ def _on_run_end(run: _context.Run) -> None:
         return
     with _seen_lock:  # forget the run, so a later run with the same ref gets its own run.start
         keys = [k for k in _seen_runs if k[0] == producer.id and k[2] == "explicit" and k[3] == run.ref]
-        for k in keys:
-            del _seen_runs[k]
-    for agent in [k[1] for k in keys]:
-        end: dict[str, object] = {
-            "kind": "run.end",
-            "ts": now_ts(),
-            "agent": agent,
-            "run": {"ref": run.ref, "link_source": "explicit"},
-            "status": run.status or "unknown",
-        }
+        ended = [(k[1], _seen_runs.pop(k)) for k in keys]
+    for agent, source in ended:
+        end: dict[str, object] = {"kind": "run.end", "ts": now_ts(), "agent": agent}
+        if source is not None:
+            end["agent_source"] = source
+        end["run"] = {"ref": run.ref, "link_source": "explicit"}
+        end["status"] = run.status or "unknown"
         if run.error_class and CLASS_NAME.fullmatch(run.error_class):
             end["error_class"] = run.error_class
         producer.capture(end)
