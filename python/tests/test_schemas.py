@@ -65,6 +65,9 @@ EXEMPT = ("x-memvoy-open", "x-memvoy-mixin")
 DEFS = SCHEMAS / "defs.json"
 # Map values that are strings must be one of these id formats (or an enum/const).
 ID_DEFS = frozenset({"ulid", "uuid", "sha256_hex", "keyed_hash", "fingerprint", "key_name"})
+# native {v, h} is the wire's one sanctioned carrier of a plaintext native id (design 5.2): the
+# sequencer moves it to native_id and ledgers a ULID, and no ledger schema admits it.
+CARRIER_DEFS = frozenset({"native"})
 
 
 def _resolve(ref: str, here: pathlib.Path) -> tuple[pathlib.Path, dict]:
@@ -96,13 +99,13 @@ def _keys_constrained(names, here: pathlib.Path) -> bool:
 
 
 def _allows_free_text(schema, here: pathlib.Path) -> bool:
-    """True unless every string the schema admits is an enum/const value or an allowlisted id."""
+    """True unless every string admitted, at any depth, is an enum/const value or an allowlisted id."""
     if schema is False:
         return False
     if schema is True or not isinstance(schema, dict):
         return True
     if "$ref" in schema:
-        if _def_name(schema["$ref"], here) in ID_DEFS:
+        if _def_name(schema["$ref"], here) in ID_DEFS | CARRIER_DEFS:
             return False
         return _allows_free_text(*reversed(_resolve(schema["$ref"], here)))
     if "const" in schema or "enum" in schema:
@@ -111,8 +114,30 @@ def _allows_free_text(schema, here: pathlib.Path) -> bool:
     t = schema.get("type")
     if t is None:
         return not branches or any(_allows_free_text(b, here) for b in branches)
+    types = [t] if isinstance(t, str) else t
     # A raw "pattern" is never enough: a pattern loose enough to admit text would pass.
-    return t == "string" or (isinstance(t, list) and "string" in t)
+    if "string" in types:
+        return True
+    if "array" in types and _array_allows_free_text(schema, here):
+        return True
+    return "object" in types and _object_allows_free_text(schema, here)
+
+
+def _array_allows_free_text(schema: dict, here: pathlib.Path) -> bool:
+    children = [*schema.get("prefixItems", []), schema.get("items", True)]
+    if "contains" in schema:
+        children.append(schema["contains"])
+    return any(_allows_free_text(c, here) for c in children)
+
+
+def _object_allows_free_text(schema: dict, here: pathlib.Path) -> bool:
+    if schema.get("patternProperties") or any(
+        _allows_free_text(v, here) for v in schema.get("properties", {}).values()
+    ):
+        return True
+    if schema.get("additionalProperties", True) is False or schema.get("unevaluatedProperties") is False:
+        return False
+    return not _map_is_closed(schema, here)
 
 
 def _map_is_closed(node: dict, here: pathlib.Path) -> bool:
@@ -178,6 +203,52 @@ _KEY = {"$ref": "../defs.json#/$defs/key_name"}
         },
         {"type": "object", "additionalProperties": _ULID},
         {"type": "object", "propertyNames": _KEY},
+        # Strings nested inside map values (review of #19, second round).
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "items": {"type": "string", "maxLength": 5000}},
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "array", "items": _LABEL}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "properties": {"t": {"type": "string"}},
+                "additionalProperties": False,
+            },
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "array"}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "prefixItems": [_ULID, _LABEL], "items": False},
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {"type": "array", "items": _ULID, "contains": _LABEL},
+        },
+        {"type": "object", "propertyNames": _KEY, "additionalProperties": {"type": "object"}},
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "patternProperties": {"^a": _ULID},
+                "additionalProperties": False,
+            },
+        },
+        {
+            "type": "object",
+            "propertyNames": _KEY,
+            "additionalProperties": {
+                "type": "object",
+                "propertyNames": _KEY,
+                "additionalProperties": {"type": "array", "items": _LABEL},
+            },
+        },
     ],
     ids=lambda n: json.dumps(n, sort_keys=True)[:80],
 )
