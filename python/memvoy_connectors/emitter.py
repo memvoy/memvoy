@@ -300,23 +300,16 @@ class Emitter:
         self._producer.wait_for_room(self._capture_wait_s)
         self._producer.capture(event)
 
-    @property
-    def lost(self) -> bool:
-        """True once an event was dropped (queue or spill full, or a batch the collector refused) since
-        the last `rewound()`. Sticky: it stays True however often `flush` is retried."""
-        return self._producer.dropped_total != self._dropped_mark
-
-    def rewound(self) -> None:
-        """The host went back to its last committed cursor and known ids: clear `lost`. Call it before
-        capturing the re-read; a drop after this call sets `lost` again."""
-        self._dropped_mark = self._producer.dropped_total
-
     def flush(self, timeout: float = 0.5) -> bool:
-        """True when everything captured so far is accepted by the collector and nothing is `lost`.
-        On False: if `lost`, do not commit; re-read from the last committed cursor and call `rewound()`.
-        Otherwise the collector is only slow: flush again."""
+        """True when everything captured so far is accepted by the collector and no event captured
+        since the previous flush was dropped (queue or spill full, or a batch the collector refused).
+        On False the host must not commit its cursor: it re-reads from the last committed one."""
         accepted = self._producer.flush(timeout)
-        return accepted and not self.lost
+        dropped = self._producer.dropped_total
+        if dropped != self._dropped_mark:
+            self._dropped_mark = dropped
+            return False
+        return accepted
 
     def shutdown(self, timeout: float | None = None) -> None:
         self._producer.shutdown(timeout)
