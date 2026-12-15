@@ -272,6 +272,20 @@ def test_flush_is_false_when_the_collector_refused_a_batch(tmp_path):
         collector.server.shutdown()
 
 
+@pytest.mark.parametrize("body", [b'{"error": "rate_limited_new"}', b'{"error": "Kind X Refused"}', b"{}"])
+def test_last_reject_is_one_of_the_collector_codes(tmp_path, body):
+    collector = Collector()
+    collector.script = [(400, {}, body)]
+    try:
+        em = emitter(collector, tmp_path)
+        em.capture(builder().gap("poll_window", count_exact=1))
+        assert em.flush(5.0) is False
+        assert em.status()["last_reject"] == "unknown"
+        em.shutdown(1.0)
+    finally:
+        collector.server.shutdown()
+
+
 def test_capture_waits_for_room_instead_of_dropping(tmp_path):
     collector = Collector()
     collector.body_delays = [0.05] * 20

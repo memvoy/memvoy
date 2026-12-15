@@ -31,6 +31,9 @@ class Harness(ABC):
     hasher: Hasher
     scopes: list[Mapping[str, str]]  # two distinct scopes the store supports, as discover() reports them
     read_only_errors: tuple[type[BaseException], ...]  # how the store refuses a read-only write
+    # Loggers of the store client that write() uses (e.g. "mem0", which logs memory text): the
+    # writer's records, not the connector's, so the canary test leaves them out.
+    writer_loggers: tuple[str, ...] = ()
 
     @abstractmethod
     def connector(self, throttle: Throttle | None = None) -> Connector:
@@ -193,7 +196,7 @@ class ConnectorContract(ABC):
             assert c.get_many([native_id])[native_id].text == CANARY
 
     def test_no_text_canary_in_events_or_logs(self) -> None:
-        with self._harness() as h, _captured_logs() as logs:
+        with self._harness() as h, _captured_logs(h.writer_loggers) as logs:
             native_id = h.write(CANARY, h.scopes[0])
             other = h.write(f"Second memory. {CANARY}", h.scopes[1])
             c = h.connector()
@@ -213,12 +216,13 @@ class ConnectorContract(ABC):
 
 
 @contextlib.contextmanager
-def _captured_logs() -> Iterator[list[str]]:
+def _captured_logs(skip: tuple[str, ...] = ()) -> Iterator[list[str]]:
     lines: list[str] = []
 
     class _Keep(logging.Handler):
         def emit(self, record: logging.LogRecord) -> None:
-            lines.append(self.format(record))
+            if not any(record.name == name or record.name.startswith(name + ".") for name in skip):
+                lines.append(self.format(record))
 
     root, handler = logging.getLogger(), _Keep(logging.DEBUG)
     level = root.level

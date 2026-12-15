@@ -1,0 +1,251 @@
+"""Mem0 with pgvector: discover, snapshot and changes (design 10.3, 10.4).
+
+Reads Mem0's collection table (`id UUID, vector, payload JSONB`) with a read-only Postgres role. Only
+the payload fields it needs are selected: never the vector, and never Mem0's unkeyed md5 `hash` (PC-17)
+or `text_lemmatized`. Memory text (`payload->>'data'`) is hashed by the builder and dropped.
+
+Config (`config`) mirrors the agent's Mem0 `vector_store.config` without the password, so `store.ref`
+equals the SDK's: `collection_name`, and `host`/`port`/`dbname`/`user` or `connection_string`; plus an
+optional `store_ref` (MEMVOY_STORE_REF syntax) when the agent and the connector reach the database under
+different names. `ro_credentials` holds `conninfo`, a libpq connection string for the read-only role.
+
+Changes compare Mem0's `updated_at` text byte-wise (COLLATE "C"), which orders the UTC ISO strings that
+Mem0 2.x writes. A suggested index: `CREATE INDEX ON <table> (((payload->>'updated_at') COLLATE "C"), id)`.
+Versions between two polls, rows written with a backdated or non-UTC `updated_at`, and deletes are only
+caught by reconcile (E, #59); versions are therefore `coarse`.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Iterator, Sequence
+from typing import TYPE_CHECKING, Any
+
+from memvoy import _storeref
+
+from . import register
+from .contract import Capabilities, ChangeBatch, Connector, Observation, ObservationMode, Record, ScopeInfo
+from .emitter import Builder
+
+if TYPE_CHECKING:
+    import psycopg
+
+PAGE = 1000
+SCOPE_KEYS = ("user_id", "agent_id", "run_id")  # Mem0 entity ids, as the SDK sends them
+NIL_ID = "00000000-0000-0000-0000-000000000000"
+CURSOR_PREFIX = "u:"
+CONNECT_TIMEOUT_S = 10
+STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
+
+# Selected columns, in order: id, text, updated_at, author, then the scope keys.
+_COLUMNS = "id, payload->>'data', payload->>'updated_at', payload->>'attributed_to', " + ", ".join(
+    f"payload->>'{k}'" for k in SCOPE_KEYS
+)
+_UPDATED = "(payload->>'updated_at') COLLATE \"C\""
+
+Row = Sequence[Any]
+
+
+def _cursor(updated_at: str, native_id: str) -> str:
+    return f"{CURSOR_PREFIX}{updated_at}|{native_id}"
+
+
+def _parse_cursor(cursor: str | None) -> tuple[str, str]:
+    """(updated_at, id) of a cursor; ("", nil id) for None or the empty-store cursor "u:|"."""
+    if cursor is None:
+        return "", NIL_ID
+    if not isinstance(cursor, str) or not cursor.startswith(CURSOR_PREFIX) or "|" not in cursor:
+        raise ValueError("not a mem0_pgvector cursor")
+    updated_at, _, native_id = cursor[len(CURSOR_PREFIX) :].rpartition("|")
+    if not native_id and not updated_at:
+        return "", NIL_ID
+    try:
+        return updated_at, str(uuid.UUID(native_id))
+    except ValueError:
+        raise ValueError("not a mem0_pgvector cursor") from None
+
+
+def _uuid(native_id: object) -> str | None:
+    try:
+        return str(uuid.UUID(str(native_id))) if isinstance(native_id, str) else None
+    except ValueError:
+        return None
+
+
+@register
+class Mem0PgvectorConnector(Connector):
+    name = "mem0_pgvector"
+    kind = "mem0"
+    backend = "pgvector"
+    store_lib = "mem0ai>=2,<3"
+    credentials_read = "postgres SELECT-only role with default_transaction_read_only"
+    limits = {"poll_interval_s": 60, "reconcile_interval_s": 86400, "max_rows_per_s": 2000}
+
+    _conn: psycopg.Connection[Any] | None = None
+
+    def make_builder(self) -> Builder:
+        raw = self.config.get("store_ref")
+        override = None
+        if raw is not None:
+            override = _storeref.parse_override(raw) if isinstance(raw, str) else None
+            if override is None:
+                raise ValueError("store_ref is not a valid store ref override")
+        ref = _storeref.store_ref("pgvector", self.config, self.hasher, override)
+        return Builder(self.hasher, "mem0", ref)
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            history="none",  # the history file is read in E (#59)
+            change_detection="poll_updated_at",
+            read_events=False,
+            history_purge=False,
+            native_versions=False,
+            restore=False,
+            erase=False,
+            multi_get=True,
+        )
+
+    # ---- database ------------------------------------------------------------------------------
+
+    def _table(self) -> psycopg.sql.Identifier:
+        from psycopg import sql
+
+        return sql.Identifier(_storeref.collection_name(self.config, "pgvector"))
+
+    def _connection(self) -> psycopg.Connection[Any]:
+        import psycopg
+
+        if self._conn is None or self._conn.closed:
+            conninfo = self._credentials.get("conninfo")
+            if not isinstance(conninfo, str) or not conninfo:
+                raise ValueError("ro_credentials need a conninfo")
+            conn = psycopg.connect(
+                conninfo,
+                autocommit=True,
+                connect_timeout=CONNECT_TIMEOUT_S,
+                application_name="memvoy-connector",
+                options=f"-c default_transaction_read_only=on -c statement_timeout={STATEMENT_TIMEOUT_MS}",
+            )
+            self._conn = conn
+        return self._conn
+
+    def _query(self, query: str, params: Sequence[object] = ()) -> list[Row]:
+        from psycopg import sql
+
+        statement = sql.SQL(query).format(table=self._table())
+        try:
+            with self._connection().cursor() as cur:
+                cur.execute(statement, params)
+                return list(cur.fetchall())
+        except Exception:
+            self.close()  # a broken connection is replaced on the next call
+            raise
+
+    def close(self) -> None:
+        conn, self._conn = self._conn, None
+        if conn is not None:
+            conn.close()
+
+    # ---- reads ---------------------------------------------------------------------------------
+
+    @staticmethod
+    def _record(row: Row) -> Record | None:
+        native_id, text, updated_at, author = row[0], row[1], row[2], row[3]
+        if not isinstance(text, str):
+            return None  # not a Mem0 memory row
+        scope = {k: v for k, v in zip(SCOPE_KEYS, row[4:], strict=True) if isinstance(v, str)}
+        return Record(str(native_id), text, None, updated_at, author, scope)
+
+    def _observe(self, rows: list[Row], observation: ObservationMode) -> list[Observation]:
+        out: list[Observation] = []
+        for row in rows:
+            record = self._record(row)
+            if record is not None:
+                out.append(
+                    self.builder.version_observed(
+                        record,
+                        observation=observation,
+                        precision="coarse",
+                        history="none",
+                    )
+                )
+        return out
+
+    def discover(self) -> list[ScopeInfo]:
+        """One scope per distinct (user_id, agent_id, run_id) combination, so scopes partition the
+        table and a snapshot of every scope reads each memory once."""
+        keys = ", ".join(f"payload->>'{k}'" for k in SCOPE_KEYS)
+        rows = self._query(f"SELECT {keys}, count(*) FROM {{table}} GROUP BY 1, 2, 3 ORDER BY 1, 2, 3")
+        return [
+            ScopeInfo({k: v for k, v in zip(SCOPE_KEYS, row[:3], strict=True) if v is not None}, int(row[3]))
+            for row in rows
+        ]
+
+    def snapshot(self, scope: ScopeInfo) -> Iterator[Observation]:
+        """Keyset scan by id over the rows of exactly this scope."""
+        where: list[str] = []
+        params: list[object] = []
+        for key in SCOPE_KEYS:
+            value = scope.native.get(key)
+            if value is None:
+                where.append(f"payload->>'{key}' IS NULL")
+            else:
+                where.append(f"payload->>'{key}' = %s")
+                params.append(value)
+        query = (
+            f"SELECT {_COLUMNS} FROM {{table}} WHERE id > %s::uuid AND {' AND '.join(where)} "
+            f"ORDER BY id LIMIT {PAGE}"
+        )
+        last = NIL_ID
+        while True:
+            rows = self._query(query, [last, *params])
+            if rows:
+                self.throttle(len(rows))
+                yield from self._observe(rows, "snapshot")
+                last = str(rows[-1][0])
+            if len(rows) < PAGE:
+                return
+
+    def start_cursor(self) -> str:
+        rows = self._query(
+            f"SELECT {_UPDATED}, id FROM {{table}} WHERE payload->>'updated_at' IS NOT NULL "
+            "ORDER BY 1 DESC, 2 DESC LIMIT 1"
+        )
+        return _cursor(rows[0][0], str(rows[0][1])) if rows else _cursor("", "")
+
+    def changes(self, cursor: str | None) -> ChangeBatch:
+        """Rows whose (updated_at, id) is after the cursor, oldest first. The host backs off the poll
+        interval when a poll is slow; the connector never sleeps."""
+        updated_at, last_id = _parse_cursor(cursor)
+        rows = self._query(
+            f"SELECT {_COLUMNS} FROM {{table}} "
+            f"WHERE ({_UPDATED}, id) > (%s, %s::uuid) ORDER BY {_UPDATED}, id LIMIT {PAGE}",
+            [updated_at, last_id],
+        )
+        if rows:
+            self.throttle(len(rows))
+        next_cursor = _cursor(rows[-1][2], str(rows[-1][0])) if rows else cursor or _cursor("", "")
+        return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], len(rows) == PAGE)
+
+    def get(self, native_id: str) -> Record | None:
+        return self.get_many([native_id]).get(native_id)
+
+    def get_many(self, native_ids: list[str]) -> dict[str, Record]:
+        wanted: dict[str, list[str]] = {}
+        for native_id in native_ids:
+            norm = _uuid(native_id)
+            if norm is not None:
+                wanted.setdefault(norm, []).append(native_id)
+        out: dict[str, Record] = {}
+        ids = list(wanted)
+        for start in range(0, len(ids), PAGE):
+            rows = self._query(
+                f"SELECT {_COLUMNS} FROM {{table}} WHERE id = ANY(%s::uuid[])", [ids[start : start + PAGE]]
+            )
+            self.throttle(len(rows))
+            for row in rows:
+                record = self._record(row)
+                if record is not None:
+                    for asked in wanted[record.native_id]:
+                        out[asked] = record
+        return out

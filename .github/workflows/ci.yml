@@ -15,6 +15,14 @@ jobs:
     strategy:
       matrix:
         python: ["3.10", "3.12"]
+    services:
+      pgvector:  # Mem0 pgvector connector tests (python/tests/test_connectors_mem0_pgvector.py)
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_PASSWORD: admin
+        ports: ["127.0.0.1:55440:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 2s --health-timeout 5s --health-retries 30
     defaults:
       run:
         working-directory: python
@@ -29,6 +37,8 @@ jobs:
       - run: ruff format --check .
       - run: mypy
       - run: python -m pytest -q
+        env:
+          MEMVOY_TEST_PGVECTOR: postgresql://postgres:admin@127.0.0.1:55440/postgres
 
   go:
     name: go (vet, gofmt, tests)

@@ -20,8 +20,8 @@ memvoy-hook = "memvoy.git._hook:main"  # design 9.3 file/git memory (Claude Code
 [project.optional-dependencies]
 mem0 = ["mem0ai>=2,<3"]
 git = []  # memvoy-hook and the section splitter need only the core dependencies
-connectors = []  # memvoy_connectors (design 10); store drivers are added with each connector
-dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1", "rfc8785==0.1.4", "cryptography==51.0.1", "unicodedata2==15.1.0", "mem0ai==2.2.1"]
+connectors = ["psycopg[binary]>=3.1,<4"]  # memvoy_connectors (design 10): Mem0 pgvector
+dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1", "rfc8785==0.1.4", "cryptography==51.0.1", "unicodedata2==15.1.0", "mem0ai==2.2.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.0"]
 
 [tool.setuptools]
 packages = ["memvoy", "memvoy.git", "memvoy.mem0", "memvoy_connectors", "memvoy_connectors.testkit"]
