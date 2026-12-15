@@ -13,12 +13,15 @@
         "id": {"$ref": "defs.json#/$defs/ulid"},
         "kind": {"enum": ["sdk", "connector", "executor"]},
         "agent": {"$ref": "defs.json#/$defs/agent_name"},
+        "agent_source": {"$ref": "defs.json#/$defs/agent_source"},
         "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
         "host_hash": {"$ref": "defs.json#/$defs/keyed_hash"},
         "started_at": {"$ref": "defs.json#/$defs/timestamp"},
         "max_buffer_events": {"$ref": "defs.json#/$defs/uint53"}
       },
       "required": ["id", "kind", "sdk", "host_hash", "started_at", "max_buffer_events"],
+      "dependentRequired": {"agent_source": ["agent"]},
+      "$comment": "agent_source says how the SDK found producer.agent; absent means unknown (design 5.1).",
       "if": {"properties": {"kind": {"const": "sdk"}}},
       "then": {"required": ["agent"]}
     },

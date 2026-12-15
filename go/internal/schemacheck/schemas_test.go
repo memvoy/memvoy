@@ -74,7 +74,8 @@ func jsonPath(loc []string) string {
 //   - a false subschema (additionalProperties / unevaluatedProperties) is
 //     reported at the object, named by the keyword that holds it;
 //   - errors under propertyNames are reported at the object being checked;
-//   - when the kind has no keyword path (e.g. "not"), the schema URL names it.
+//   - when the kind has no keyword path (e.g. "not"), the schema URL names it;
+//   - dependentRequired is named by its keyword, not by the triggering property.
 func collect(e *jsonschema.ValidationError, parent []string, inNames bool, out map[string]bool) {
 	loc := e.InstanceLocation
 	if inNames {
@@ -85,6 +86,9 @@ func collect(e *jsonschema.ValidationError, parent []string, inNames bool, out m
 		kw = "not"
 	} else if kp := e.ErrorKind.KeywordPath(); len(kp) > 0 {
 		kw = kp[len(kp)-1]
+		if _, dep := e.ErrorKind.(*kind.DependentRequired); dep {
+			kw = "dependentRequired" // the library appends the triggering property
+		}
 	} else if i := strings.LastIndex(e.SchemaURL, "/"); i >= 0 {
 		kw = e.SchemaURL[i+1:]
 	}
