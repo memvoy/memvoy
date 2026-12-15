@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 from . import _text
 from ._errors import InvalidHashKeyError
 from ._keys import Hasher, HashKey, parse_hash_key
+from ._storeref import StoreRefOverride, parse_override
 
 logger = logging.getLogger(__name__)
 
@@ -78,6 +79,7 @@ class Settings:
     shutdown_ms: int
     handle_sigterm: bool
     tls_ca: str | None
+    store_ref: StoreRefOverride | None  # MEMVOY_STORE_REF, set when agent and connector hosts differ
     _guard: _NoSerialize = field(default_factory=_NoSerialize, init=False, repr=False, compare=False)
 
     def __reduce__(self) -> NoReturn:
@@ -176,6 +178,11 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
         logger.warning("memvoy: ignoring malformed setting %s", "MEMVOY_AUTO")
         auto = frozenset({"mem0"})
 
+    store_ref_raw = str_or_none("store_ref", "MEMVOY_STORE_REF")
+    store_ref = parse_override(store_ref_raw) if store_ref_raw is not None else None
+    if store_ref_raw is not None and store_ref is None:
+        logger.warning("memvoy: ignoring malformed setting %s", "MEMVOY_STORE_REF")
+
     endpoint = str_or_none("endpoint", "MEMVOY_ENDPOINT")
     token = str_or_none("token", "MEMVOY_TOKEN")
     key_raw = str_or_none("hmac_key", "MEMVOY_HMAC_KEY")
@@ -233,6 +240,7 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
         spill_dir=str_or_none("spill_dir", "MEMVOY_SPILL_DIR") or _default_spill_dir(env),
         handle_sigterm=flag("handle_sigterm", "MEMVOY_HANDLE_SIGTERM"),
         tls_ca=str_or_none("tls_ca", "MEMVOY_TLS_CA"),
+        store_ref=store_ref,
         **ints,
     )
 

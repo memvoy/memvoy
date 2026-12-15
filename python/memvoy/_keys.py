@@ -121,6 +121,10 @@ class Hasher:
     def host(self, hostname: str) -> str:
         return self._hash("host", _utf8(normalize_host(hostname)))
 
+    def host_exact(self, text: str) -> str:
+        """Host-purpose hash of an already-composed string (store.ref endpoint), byte for byte."""
+        return self._hash("host", _utf8(text))
+
     def filters(self, filters: object) -> str:
         """JCS of the filter object; raises HashInputError if it is not JSON."""
         return self._hash("filters", _jcs.dumps(filters))

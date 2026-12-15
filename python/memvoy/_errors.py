@@ -7,8 +7,12 @@ class MemvoyError(Exception):
     """Base class for SDK errors. Never raised into the caller's store call."""
 
 
-class InvalidHashKeyError(MemvoyError):
+class InvalidHashKeyError(MemvoyError, ValueError):
     """MEMVOY_HMAC_KEY (or an old key) is not a well-formed mvk1 string."""
+
+
+class InvalidStoreRefError(MemvoyError, ValueError):
+    """MEMVOY_STORE_REF (or an explicit override) is not a ref or a list of collection=ref pairs."""
 
 
 class HashInputError(MemvoyError):
