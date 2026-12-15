@@ -1,5 +1,6 @@
 {
- "description": "Design 9.4 / PC-15: split, normalize, keep >= 12 chars, dedupe, first 256; fp = HMAC(K_sentence)[0:16]. Python and future SDKs only (the Go control plane never holds the hash key, PC-21).",
+ "description": "Design 9.4 / PC-15 sentence fingerprints; exact rules in testdata/vectors/README.md. Python and future SDKs only (the Go control plane never holds the hash key, PC-21).",
+ "unicode_version": "15.1.0",
  "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
  "cases": [
   {
@@ -8,6 +9,10 @@
    "sentences": [
     "canary first sentence here",
     "canary second sentence here"
+   ],
+   "lengths": [
+    26,
+    27
    ],
    "fps": [
     "k1:DOMoDS46KPU06lu6XMxMEA",
@@ -20,24 +25,68 @@
    "sentences": [
     "canary this sentence is long enough"
    ],
+   "lengths": [
+    35
+   ],
    "fps": [
     "k1:p6PXTg7aP_Q-39FrTnv9rA"
    ]
   },
   {
    "name": "bullets",
-   "text": "- CANARY bullet one is long\n* CANARY bullet two is long\n1. CANARY numbered item long\n2) CANARY numbered two long",
+   "text": "- CANARY bullet one is long\n* CANARY bullet two is long\n1. CANARY numbered item long\n2) CANARY numbered two long\n• CANARY round bullet item",
    "sentences": [
     "canary bullet one is long",
     "canary bullet two is long",
     "canary numbered item long",
-    "canary numbered two long"
+    "canary numbered two long",
+    "canary round bullet item"
+   ],
+   "lengths": [
+    25,
+    25,
+    25,
+    24,
+    24
    ],
    "fps": [
     "k1:FmcOopFmcKqI8DU80VHKwA",
     "k1:6nOsMwThNlRBVAYrilPrkQ",
     "k1:x6DJPMLzgEBsaGdTbnV0lg",
-    "k1:XnBNnPQ84NCENux8KKOv4A"
+    "k1:XnBNnPQ84NCENux8KKOv4A",
+    "k1:HZC9IvJjJfFSxauAeCvwFg"
+   ]
+  },
+  {
+   "name": "bullet-needs-space",
+   "text": "-CANARY dash without a space\n1.CANARY number without a space",
+   "sentences": [
+    "-canary dash without a space",
+    "1.canary number without a space"
+   ],
+   "lengths": [
+    28,
+    31
+   ],
+   "fps": [
+    "k1:SEKY-1r6MWLzJccLkxn4Ew",
+    "k1:HJQf6fXrgqodR3qocUmu5w"
+   ]
+  },
+  {
+   "name": "non-ascii-digit-numbering",
+   "text": "١. CANARY arabic-indic numbered\n１. CANARY fullwidth numbered",
+   "sentences": [
+    "canary arabic-indic numbered",
+    "canary fullwidth numbered"
+   ],
+   "lengths": [
+    28,
+    25
+   ],
+   "fps": [
+    "k1:UjCcV6TVsANErj4fJSfh9g",
+    "k1:AWahsmt9maB5G3Tixj9Pww"
    ]
   },
   {
@@ -45,6 +94,9 @@
    "text": "  “CANARY  Mixed\tCASE   Sentence”!!  ",
    "sentences": [
     "canary mixed case sentence"
+   ],
+   "lengths": [
+    26
    ],
    "fps": [
     "k1:6ViFYwR-mT1bkRkUtWwSZQ"
@@ -56,8 +108,37 @@
    "sentences": [
     "canary fullwidth and strasse text"
    ],
+   "lengths": [
+    33
+   ],
    "fps": [
     "k1:TtHtmSF3tI8oQXQdrOxgog"
+   ]
+  },
+  {
+   "name": "nfkc-then-casefold-not-renormalized",
+   "text": "CANARY İstanbul and ǰournal",
+   "sentences": [
+    "canary i̇stanbul and ǰournal"
+   ],
+   "lengths": [
+    29
+   ],
+   "fps": [
+    "k1:U1MtSqzpxvnGxZBSPdaifg"
+   ]
+  },
+  {
+   "name": "unicode-15-sensitive",
+   "text": "CANARY cyrillic 𞀰 and glagolitic Ⱟ letters",
+   "sentences": [
+    "canary cyrillic а and glagolitic ⱟ letters"
+   ],
+   "lengths": [
+    42
+   ],
+   "fps": [
+    "k1:jQrqF0wEB_6Gg1ClU4QeqQ"
    ]
   },
   {
@@ -70,6 +151,13 @@
     "canary fourth after ls",
     "canary fifth after cr"
    ],
+   "lengths": [
+    16,
+    26,
+    17,
+    22,
+    21
+   ],
    "fps": [
     "k1:pQhIw4mRsFD859pEMD1zCQ",
     "k1:6ljXkmCLLJqiYF3Nqhs0hA",
@@ -79,11 +167,54 @@
    ]
   },
   {
+   "name": "nel-is-space-not-break",
+   "text": "CANARY before nelafter nel continues",
+   "sentences": [
+    "canary before nel after nel continues"
+   ],
+   "lengths": [
+    37
+   ],
+   "fps": [
+    "k1:LCnCwP1BvpXya-DnV4aDSw"
+   ]
+  },
+  {
+   "name": "record-separator-is-not-whitespace",
+   "text": "CANARY first one here.\u001eCANARY second one here",
+   "sentences": [
+    "canary first one here.\u001ecanary second one here"
+   ],
+   "lengths": [
+    45
+   ],
+   "fps": [
+    "k1:t_NgOqIXt_M3n-Mn1DnUvQ"
+   ]
+  },
+  {
+   "name": "length-boundary-code-points",
+   "text": "😀😀😀😀😀😀 abcd. 😀😀😀😀😀😀 abcde.",
+   "sentences": [
+    "😀😀😀😀😀😀 abcde"
+   ],
+   "lengths": [
+    12
+   ],
+   "fps": [
+    "k1:u1TAGsO-XZ8NymnPwIxfjA"
+   ]
+  },
+  {
    "name": "duplicates",
    "text": "CANARY repeated sentence. canary   REPEATED sentence! CANARY another sentence.",
    "sentences": [
     "canary repeated sentence",
     "canary another sentence"
+   ],
+   "lengths": [
+    24,
+    23
    ],
    "fps": [
     "k1:oznad56urs5uaupFaM9HiQ",
@@ -97,6 +228,10 @@
     "canary [bracketed] sentence",
     "canary angle sentence"
    ],
+   "lengths": [
+    27,
+    21
+   ],
    "fps": [
     "k1:MH1ZgwyY4Zz9xSb2QAvuyg",
     "k1:K8_EeWYF8HXXVieRqNmoqw"
@@ -108,6 +243,9 @@
    "sentences": [
     "canary v1.2.3 is the version.next part is glued"
    ],
+   "lengths": [
+    47
+   ],
    "fps": [
     "k1:r6AltEQ__m8hOC_8Ub1Z7Q"
    ]
@@ -116,6 +254,7 @@
    "name": "empty",
    "text": "",
    "sentences": [],
+   "lengths": [],
    "fps": []
   },
   {

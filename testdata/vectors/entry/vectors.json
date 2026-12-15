@@ -1,5 +1,5 @@
 {
- "description": "Design 7.2: payload_hash = SHA-256(0x02||salt||JCS(payload)); entry_hash = SHA-256(0x00||JCS(entry_object)); prev_hash of seq 0 is 64 zeros.",
+ "description": "Design 7.2: payload_hash = SHA-256(0x02||salt||JCS(payload)); entry_hash = SHA-256(0x00||JCS(entry_object)); prev_hash of seq 0 is 64 zeros. 'entries' form a chain from seq 0; 'standalone' entries test edge values (gap kind, empty refs, seq near 2^53-1, 1e21 and 0.30000000000000004 in a payload).",
  "entries": [
   {
    "entry": {
@@ -105,6 +105,46 @@
    "entry_hash": "597bf06548dbe400d12a005f7f5e5e75fcd42e04d752daeceaa88b2a0dcd5cf6",
    "salt_b64": "1RhrVvOwW/f2ZnQghs4Mhv10Vfl3Atzq1KXPOSE/oTA=",
    "payload_jcs": "{\"kind\":\"audit.view_content\",\"ok\":true,\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\"],\"score\":0.4,\"seq_hint\":4}"
+  }
+ ],
+ "standalone": [
+  {
+   "entry": {
+    "alg": "sha256",
+    "at": "2026-12-12T15:10:00.000000Z",
+    "kind": "gap",
+    "payload_hash": "1079803e185bc25b1a563845a5d46d866aa301818cb2da4c5751ab36902754d8",
+    "prev_hash": "8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80",
+    "refs": [],
+    "schema_version": 1,
+    "seq": 41,
+    "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+    "v": 1
+   },
+   "entry_jcs": "{\"alg\":\"sha256\",\"at\":\"2026-12-12T15:10:00.000000Z\",\"kind\":\"gap\",\"payload_hash\":\"1079803e185bc25b1a563845a5d46d866aa301818cb2da4c5751ab36902754d8\",\"prev_hash\":\"8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80\",\"refs\":[],\"schema_version\":1,\"seq\":41,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
+   "entry_hash": "0666964cb010d595be8d4e11d195469a88c00a19d010660913601d1689fb41d8",
+   "salt_b64": "xk/+8z6oPQ+p1cOVxNMUfR03EDpCqI6i0NyKfUYtsRA=",
+   "payload_jcs": "{\"count_exact\":3,\"kind\":\"gap\",\"reason\":\"seq_hole\"}"
+  },
+  {
+   "entry": {
+    "alg": "sha256",
+    "at": "2026-12-31T23:59:59.999999Z",
+    "kind": "tool.action",
+    "payload_hash": "e1a3dcd2c8278f7053e1eacae1712ce1eaad5eee9871449700a6e585b27ae5cf",
+    "prev_hash": "8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80",
+    "refs": [
+     "01JF2ZK0A1B2C3D4E5F6G7H8J9"
+    ],
+    "schema_version": 1,
+    "seq": 9007199254740990,
+    "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+    "v": 1
+   },
+   "entry_jcs": "{\"alg\":\"sha256\",\"at\":\"2026-12-31T23:59:59.999999Z\",\"kind\":\"tool.action\",\"payload_hash\":\"e1a3dcd2c8278f7053e1eacae1712ce1eaad5eee9871449700a6e585b27ae5cf\",\"prev_hash\":\"8ac6140c49de05aef8c9241ef427115e05b47486aedad227896ff0e2eb5cbc80\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\"],\"schema_version\":1,\"seq\":9007199254740990,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
+   "entry_hash": "9f00d02cda08fe6c27e7773ee9cf9251123763cb9115d58a7434dab78069ce23",
+   "salt_b64": "43xfb41j98vRxQMFuSTJf24nUWwNA/dJM5go+PTkaJw=",
+   "payload_jcs": "{\"big\":9007199254740991,\"f\":1e+21,\"g\":0.30000000000000004}"
   }
  ]
 }

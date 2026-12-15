@@ -1,5 +1,5 @@
 {
- "description": "RFC 8785 canonical JSON (design 5.13). 'input' is JSON text; 'canonical' is the UTF-8 output.",
+ "description": "RFC 8785 canonical JSON (design 5.13). 'input' is JSON text; 'canonical' is the UTF-8 output. Every 'must_reject' input (raw bytes, base64) must fail: implementations canonicalize the raw bytes, never a re-marshalled generic map.",
  "cases": [
   {
    "name": "empty-object",
@@ -21,9 +21,9 @@
   },
   {
    "name": "numbers",
-   "input": "[0,-0,1,-1,4.5,0.1,1e30,1e-7,333333333.33333329,1E21,1e20,9007199254740991,-9007199254740991,0.000001,123456789012345680000.0]",
-   "canonical": "[0,0,1,-1,4.5,0.1,1e+30,1e-7,333333333.3333333,1e+21,100000000000000000000,9007199254740991,-9007199254740991,0.000001,123456789012345680000]",
-   "sha256": "057bc9e82105a36fcb2da551f1fdc7542956d8921f5a8bc4ee75e4f4033194ab"
+   "input": "[0,-0,1,-1,4.5,0.1,1e30,1e-7,333333333.33333329,1E21,1e20,9007199254740991,-9007199254740991,0.000001,123456789012345680000.0,0.30000000000000004]",
+   "canonical": "[0,0,1,-1,4.5,0.1,1e+30,1e-7,333333333.3333333,1e+21,100000000000000000000,9007199254740991,-9007199254740991,0.000001,123456789012345680000,0.30000000000000004]",
+   "sha256": "4d70ebb36113479757430d3a2deb8253366877822cf63a128f06e0667f5d70fc"
   },
   {
    "name": "string-escapes",
@@ -42,6 +42,48 @@
    "input": "{\n \"v\": 1,\n \"tenant\": \"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\n \"seq\": 1234567,\n \"schema_version\": 1,\n \"refs\": [\n  \"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\n  \"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"\n ],\n \"prev_hash\": \"0000000000000000000000000000000000000000000000000000000000000000\",\n \"payload_hash\": \"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\n \"kind\": \"memory.write\",\n \"at\": \"2026-12-12T15:02:14.131250Z\",\n \"alg\": \"sha256\"\n}",
    "canonical": "{\"alg\":\"sha256\",\"at\":\"2026-12-12T15:02:14.131250Z\",\"kind\":\"memory.write\",\"payload_hash\":\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\",\"prev_hash\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"refs\":[\"01JF2ZK0A1B2C3D4E5F6G7H8J9\",\"01JF3Q8M2N4P6R8T0V2X4Z6B8D\"],\"schema_version\":1,\"seq\":1234567,\"tenant\":\"6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b\",\"v\":1}",
    "sha256": "00e9db3654dda4d02238d57efcb7f48117d9649bfdd252a751e476fcffba66be"
+  }
+ ],
+ "must_reject": [
+  {
+   "name": "duplicate-key",
+   "input_b64": "eyJhIjoxLCJhIjoyfQ=="
+  },
+  {
+   "name": "nested-duplicate-key",
+   "input_b64": "eyJ4IjpbeyJrIjoxLCJrIjoxfV19"
+  },
+  {
+   "name": "lone-surrogate",
+   "input_b64": "WyJcdWQ4MDAiXQ=="
+  },
+  {
+   "name": "integer-above-2^53",
+   "input_b64": "WzkwMDcxOTkyNTQ3NDA5OTJd"
+  },
+  {
+   "name": "integer-below-minus-2^53",
+   "input_b64": "Wy05MDA3MTk5MjU0NzQwOTkyXQ=="
+  },
+  {
+   "name": "float-overflow",
+   "input_b64": "WzFlNDAwXQ=="
+  },
+  {
+   "name": "nan",
+   "input_b64": "W05hTl0="
+  },
+  {
+   "name": "infinity",
+   "input_b64": "W0luZmluaXR5XQ=="
+  },
+  {
+   "name": "invalid-utf8",
+   "input_b64": "WyL/Il0="
+  },
+  {
+   "name": "trailing-data",
+   "input_b64": "e30ge30="
   }
  ]
 }

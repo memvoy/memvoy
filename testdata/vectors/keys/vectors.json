@@ -1,5 +1,5 @@
 {
- "description": "Design 9.1/9.4: mvk1 key string, HKDF-SHA256 purpose keys, keyed hashes k<kid>:base64url(HMAC-SHA256). Test key only.",
+ "description": "Design 9.1/9.4: mvk1 key string (strict), HKDF-SHA256 purpose keys, keyed hashes k<kid>:base64url(HMAC-SHA256). Test keys only.",
  "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
  "parsed": {
   "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
@@ -47,6 +47,11 @@
   {
    "purpose": "attr",
    "key_hex": "98294732504b40d930913697c775c150c9c14602a81cbbe4a674699fb30950d1"
+  },
+  {
+   "purpose": "content",
+   "tenant": "0b8e2c4d-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+   "key_hex": "518c6fe2d281edec572c2ec4803959a257089dcde507b81e1b7a9f3b73b1f38b"
   }
  ],
  "keyed_hashes": [
@@ -54,6 +59,23 @@
    "purpose": "content",
    "input": "CANARY memory text é中",
    "hash": "k1:JiZbjD0G_bnxlViOCU4Y-McYAsTMyuLvhJbujtDhoiY"
+  },
+  {
+   "purpose": "content",
+   "input": "CANARY café",
+   "note": "NFC input",
+   "hash": "k1:TqDtOxAMEzoliS-rW8kFI5rigg3cGi2LsR9IdbNBdug"
+  },
+  {
+   "purpose": "content",
+   "input": "CANARY café",
+   "note": "NFD input: different bytes, different hash (no normalization)",
+   "hash": "k1:xGCDTagnsf4xvQC2eByljPAYzDvcDPKQnRKkb5CBaLA"
+  },
+  {
+   "purpose": "content",
+   "input": "",
+   "hash": "k1:eA3Ov6kunCGMel5yKr_x_UzkZN_PwKdiHAe_BeE_VV4"
   },
   {
    "purpose": "query",
@@ -66,14 +88,33 @@
    "hash": "k1:dbrf72OEOBaOSWiGPc2Syct_xTiCSCpaB6ix4b8axtk"
   },
   {
-   "purpose": "host",
-   "input": "build-01",
-   "hash": "k1:8-DpmH9y-SXcI2eafHrq71_PIelOswPiFxT5QI0A-No"
+   "purpose": "subject",
+   "input": "jane@example.com",
+   "hash": "k1:3zrX1H27pCy2NHJTUvFfMXN1MN1Nl1xjC0dBAsfcNaQ"
   },
   {
-   "purpose": "content",
-   "input": "",
-   "hash": "k1:eA3Ov6kunCGMel5yKr_x_UzkZN_PwKdiHAe_BeE_VV4"
+   "purpose": "attr",
+   "input": "diet",
+   "note": "attribute key",
+   "hash": "k1:ZP_tDHppyrWelH7JOuthi87Ih81M5Z85zWrMLdX6WBI"
+  },
+  {
+   "purpose": "attr",
+   "input": "vegetarian",
+   "note": "attribute value",
+   "hash": "k1:-LA5Qb3I1dSkI0rpW6uwdHrUtPjy7BYNmsYNrmGRcm0"
+  },
+  {
+   "purpose": "sentence",
+   "input": "canary this sentence is long enough",
+   "note": "normalized sentence, 16-byte fingerprint",
+   "hash": "k1:p6PXTg7aP_Q-39FrTnv9rA"
+  },
+  {
+   "purpose": "host",
+   "input": "Build-01.Example.COM.",
+   "normalized": "build-01.example.com",
+   "hash": "k1:Y00kiGWAWGvjxQwfITZHjRrSEs8Cu2PjvfQ6Fl3F80E"
   },
   {
    "purpose": "filters",
@@ -86,12 +127,96 @@
    },
    "jcs": "{\"a\":\"CANARY filter\",\"b\":[1,2]}",
    "hash": "k1:krezaMdRni2A5GXajgj2jitThrZKwLUqiinLCdLhIK4"
+  },
+  {
+   "purpose": "args",
+   "input_description": "{'ticket': 'CANARY T-1', 'when': datetime.date(2026, 12, 12), 'ids': (1, 2), 'opts': {'x': None}}",
+   "input_json": {
+    "ticket": "CANARY T-1",
+    "when": "date",
+    "ids": [
+     1,
+     2
+    ],
+    "opts": {
+     "x": null
+    }
+   },
+   "jcs": "{\"ids\":[1,2],\"opts\":{\"x\":null},\"ticket\":\"CANARY T-1\",\"when\":\"date\"}",
+   "hash": "k1:x6C-U46yoZe4xTtXuH9NY9TPxpN8LWE-LWd_JmIVNlU",
+   "note": "non-JSON values (here a date) become their type name; tuples become arrays"
+  },
+  {
+   "purpose": "content",
+   "hmac_key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.2.KOOzerQD0IhcWnW43HqMp8GLc1sjrX61T2Mfm2o9h40=",
+   "input": "CANARY memory text",
+   "hash": "k2:Ql_OJrS1ZPTuX8nHIgK8UW4S-i2EBJDriZUBXDlpI3Q",
+   "note": "kid 2: k2: prefix and a different root"
+  },
+  {
+   "purpose": "content",
+   "tenant": "0b8e2c4d-5f6a-4b7c-8d9e-0f1a2b3c4d5e",
+   "input": "CANARY memory text",
+   "hash": "k1:Jdwe3brgkec8Gw3Jvj0-lDiP4h891sdvhc4sl-PE1lk",
+   "note": "same root, second tenant: different purpose key"
   }
  ],
  "invalid_hmac_keys": [
-  "mvk2.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
-  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.0.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=",
-  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJw==",
-  "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1"
+  {
+   "why": "wrong tag",
+   "key": "mvk2.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "kid 0",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.0.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "kid with leading zero",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.01.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "kid over 4 digits",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.10000.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "non-ASCII digit kid",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.١.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "uppercase tenant",
+   "key": "mvk1.6F1C2A9E-1D7B-4C55-9A39-0D9C1E2F3A4B.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "empty tenant",
+   "key": "mvk1..1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  },
+  {
+   "why": "unpadded secret",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs"
+  },
+  {
+   "why": "url-safe base64 secret",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.VZViF4CsS1tn8wPlR_HpGsjezz0P9y3mnJVzf586BuU="
+  },
+  {
+   "why": "16-byte secret",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJw=="
+  },
+  {
+   "why": "five segments",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=.x"
+  },
+  {
+   "why": "three segments",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1"
+  },
+  {
+   "why": "trailing newline",
+   "key": "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs=\n"
+  },
+  {
+   "why": "leading space",
+   "key": " mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
+  }
  ]
 }

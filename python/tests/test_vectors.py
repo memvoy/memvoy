@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import base64
 import json
+import sys
+import unicodedata
 
 import pytest
 import vectorref as ref
@@ -29,17 +31,22 @@ def test_vectors_are_reproducible(group):
 
 
 def test_jcs_cases():
-    for c in load("jcs")["cases"]:
-        out = ref.jcs(json.loads(c["input"]))
+    v = load("jcs")
+    for c in v["cases"]:
+        out = ref.jcs_bytes(c["input"].encode())
         assert out.decode() == c["canonical"], c["name"]
         assert ref.sha256(out).hex() == c["sha256"], c["name"]
+    for c in v["must_reject"]:
+        with pytest.raises((ValueError, UnicodeDecodeError)):
+            ref.jcs_bytes(base64.b64decode(c["input_b64"]))
 
 
 def test_hkdf_matches_cryptography():
     v = load("keys")
     root = bytes.fromhex(v["parsed"]["root_hex"])
     for pk in v["purpose_keys"]:
-        info = f"memvoy/v1/{pk['purpose']}/{v['parsed']['tenant']}".encode()
+        tenant = pk.get("tenant", v["parsed"]["tenant"])
+        info = f"memvoy/v1/{pk['purpose']}/{tenant}".encode()
         okm = HKDF(algorithm=hashes.SHA256(), length=32, salt=b"memvoy/hkdf/v1", info=info).derive(root)
         assert okm.hex() == pk["key_hex"], pk["purpose"]
 
@@ -47,25 +54,50 @@ def test_hkdf_matches_cryptography():
 def test_invalid_hmac_keys_rejected():
     for bad in load("keys")["invalid_hmac_keys"]:
         with pytest.raises(ValueError):
-            ref.parse_mvk1(bad)
+            ref.parse_mvk1(bad["key"])
+
+
+def test_casefold_table_matches_interpreter_where_versions_agree():
+    """The vendored Unicode 15.1 table equals str.casefold on an interpreter with Unicode >= 15.0
+    (15.1 added no case mappings), which checks the table was transcribed correctly."""
+    if tuple(int(x) for x in unicodedata.unidata_version.split(".")[:2]) < (15, 0):
+        pytest.skip(f"interpreter Unicode {unicodedata.unidata_version}")
+    for cp in range(sys.maxunicode + 1):
+        c = chr(cp)
+        if 0xD800 <= cp <= 0xDFFF:
+            continue
+        assert ref.casefold(c) == c.casefold(), hex(cp)
+
+
+def test_fingerprints_unicode_pinned():
+    v = load("fingerprints")
+    assert v["unicode_version"] == ref.UNICODE_VERSION == "15.1.0"
+    for c in v["cases"]:
+        if "sentences" in c:
+            assert [len(s) for s in c["sentences"]] == c["lengths"]
+            assert all(n >= ref.MIN_CHARS for n in c["lengths"])
+            assert len(set(c["fps"])) == len(c["fps"])
+            assert all(len(fp) == 3 + 22 for fp in c["fps"])
 
 
 def test_merkle_compact_range_folds_to_root():
-    v = load("merkle")
-    for t in v["trees"]:
+    for t in load("merkle")["trees"]:
         rng = [bytes.fromhex(h) for h in t["compact_range"]]
         assert ref.root_from_range(rng).hex() == t["root"]
         assert len(rng) == bin(t["size"]).count("1")
 
 
-def test_entry_chain_links():
-    entries = load("entry")["entries"]
+def test_entry_chain_links_and_standalone_entries():
+    v = load("entry")
     prev = "0" * 64
-    for e in entries:
+    for e in v["entries"]:
         assert e["entry"]["prev_hash"] == prev
+        prev = e["entry_hash"]
+    for e in v["entries"] + v["standalone"]:
         salt = base64.b64decode(e["salt_b64"])
         assert ref.payload_hash(salt, e["payload_jcs"].encode()).hex() == e["entry"]["payload_hash"]
-        prev = e["entry_hash"]
+        assert ref.jcs_bytes(e["entry_jcs"].encode()).decode() == e["entry_jcs"]
+        assert ref.sha256(b"\x00" + e["entry_jcs"].encode()).hex() == e["entry_hash"]
 
 
 def _verify_note(note: str, name: str, pub: bytes) -> bool:
@@ -85,33 +117,26 @@ def _verify_note(note: str, name: str, pub: bytes) -> bool:
 
 def test_notes_verify_and_tampering_fails():
     v = load("note")
+    trees = {t["size"]: t for t in load("merkle")["trees"]}
+    leaves = load("merkle")["leaves"]
     name, pub = v["key"]["name"], bytes.fromhex(v["key"]["public_hex"])
     for cp in v["checkpoints"]:
         assert cp["note"].startswith(cp["body"])
         assert _verify_note(cp["note"], name, pub)
+        _, size, root, chain, _ = cp["body"].splitlines()
+        assert base64.b64decode(root).hex() == trees[int(size)]["root"]
+        assert chain == "chain " + leaves[int(size) - 1]
     for bad in v["invalid_notes"]:
         assert not _verify_note(bad["note"], name, pub), bad["why"]
 
 
-def test_command_and_grant_signatures_verify():
+def test_signatures_and_negatives():
     v = load("signatures")
-    c = v["command"]
-    sig = base64.urlsafe_b64decode(c["signature"] + "==")
-    Ed25519PublicKey.from_public_bytes(bytes.fromhex(c["public_hex"])).verify(
-        sig, b"memvoy-command-v1\n" + c["jcs"].encode()
-    )
-    g = v["view_grant"]
-    body_b64, sig_b64 = g["token"].split(".")
-    body = base64.urlsafe_b64decode(body_b64 + "==")
-    assert json.loads(body) == g["body"] and ref.jcs(g["body"]) == body
-    Ed25519PublicKey.from_public_bytes(bytes.fromhex(g["public_hex"])).verify(
-        base64.urlsafe_b64decode(sig_b64 + "=="), b"memvoy-view-grant-v1\n" + body
-    )
-
-
-def test_fingerprint_vectors_have_no_short_or_duplicate_sentences():
-    for c in load("fingerprints")["cases"]:
-        if "sentences" in c:
-            assert all(len(s) >= ref.MIN_CHARS for s in c["sentences"])
-            assert len(set(c["fps"])) == len(c["fps"])
-            assert all(len(fp) == 3 + 22 for fp in c["fps"])
+    c, g = v["command"], v["view_grant"]
+    cpub, gpub = bytes.fromhex(c["public_hex"]), bytes.fromhex(g["public_hex"])
+    assert ref.verify_command(cpub, c["command"], c["signature"])
+    assert ref.open_grant(gpub, g["token"]) == g["body"]
+    for bad in v["invalid_commands"]:
+        assert not ref.verify_command(cpub, bad["command"], bad["signature"]), bad["why"]
+    for bad in v["invalid_grant_tokens"]:
+        assert ref.open_grant(gpub, bad["token"]) is None, bad["why"]
