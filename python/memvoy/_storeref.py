@@ -34,6 +34,7 @@ _DIGITS = re.compile(r"[0-9]+")
 _HEX2 = re.compile(r"[0-9A-Fa-f]{2}")
 _IPV6 = re.compile(r"[0-9A-Fa-f:.]+")
 _SCHEME = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _UPPER_ASCII = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
@@ -360,6 +361,8 @@ def _git_endpoint(config: object) -> str:
         return f"{hostport}/{_git_path(tail[: min(found, default=len(tail))])}"
     if url.startswith("/"):
         return "path:" + os.path.normpath(url)
+    if _DRIVE.match(url):
+        raise _Unparsed  # a Windows drive path (C:\repo, C:/repo) is local, not scp host "c"
     hostpart, colon, path = url.partition(":")
     if not colon or "/" in hostpart or hostpart.startswith("["):
         raise _Unparsed  # a relative path, or an scp form this subset does not cover

@@ -109,13 +109,16 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   host is `unparsed`); the port is dropped when it is the scheme default, otherwise kept as `host:port`;
   the path runs to the first `?` or `#`. Without `://`: a URL starting with `/` gives `path:` plus the
   `os.path.normpath` of it; otherwise it is scp form `[user@]host:path`, where the part before the first
-  `:` contains no `/` and does not start with `[`, the host is the text after its last `@` (non-empty),
+  `:` contains no `/` and does not start with `[`
+  (a Windows drive path, one ASCII letter then `:` then `/` or `\`, is `unparsed`), the host is the text after its last `@` (non-empty),
   and the path contains no `@` (else `unparsed`, covering relative paths and `user:password@host:path`).
   The repository path is split on `/`, empty segments dropped, one `.git` suffix removed from the last
   segment; no segment left, or a segment that is empty, `.` or `..`, gives `unparsed`. Endpoint
   `<host>[:<port>]/<segments joined by "/">`, case kept, so `git@github.com:o/r.git` and
   `https://user:token@github.com/o/r` are both `github.com/o/r`. The user and password are never part of
-  the endpoint.
+  the endpoint. Case is kept because self-hosted servers can be case-sensitive; a hook and a connector that
+  see one GitHub or GitLab repository under differently-cased URLs get different refs: set the
+  `MEMVOY_STORE_REF` override (`files=<ref>`) on one side.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different
@@ -146,6 +149,7 @@ with `native_id = <path> "#" <slug>`, where the path is repo-relative POSIX, as 
   with `L`, `M` or `N`. Repeats, in file order: the slug `""` is always taken by the preamble (present or
   not); a slug already taken becomes `<slug>-<n>` with `n` counting up from that base's last `n` (starting
   at 1) until the result is not taken. GitHub's anchors match for ASCII headings.
+- *Unicode*: an implementation whose Unicode database is not 15.1.0 refuses to split (never guesses).
 - *Hashes*: `content_hash` = `content` keyed hash of the section text; `native_hash` = `native` keyed hash
   of the native id (exact UTF-8, as every keyed hash). `store.ref` of the repository: provider `git` above.
 

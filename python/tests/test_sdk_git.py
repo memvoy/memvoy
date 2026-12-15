@@ -179,3 +179,12 @@ def test_section_is_frozen():
     s = Section("CLAUDE.md#a", "a", 1, "# A")
     with pytest.raises(AttributeError):
         s.text = "x"  # type: ignore[misc]
+
+
+def test_split_refuses_another_unicode_version(monkeypatch):
+    import memvoy.git as git
+    from memvoy._text import UnicodeVersionError
+
+    monkeypatch.setattr(git, "UNICODE_OK", False)
+    with pytest.raises(UnicodeVersionError):
+        split_sections("CLAUDE.md", b"# A\n")
