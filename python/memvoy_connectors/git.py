@@ -31,8 +31,11 @@ become structure or a git argument. Revisions follow `--end-of-options`.
 A cursor that is not an ancestor of the new head (a force push, another default branch) is diffed tree
 to tree: changed sections are sent with the new head's SHA and sections only the dropped history had are
 sent absent. The mirror never prunes (gc.auto 0), so the old commit stays readable; a cursor whose commit
-is missing anyway raises `CursorLost` (the host re-snapshots). The `history_rewritten` gap and heading
-renames are F (#37b).
+is missing anyway raises `CursorLost`, a `contract.CursorInvalid` (re-snapshotting on it is a host
+follow-up). The rewrite's versions carry no author or run and are `coarse`: the new head did not
+necessarily make them. The `history_rewritten` gap and heading renames are F (#37b).
+
+Needs git >= 2.30 (`rev-parse --end-of-options`).
 
 Limits: every page lists the whole remaining range with rev-list (object names only), and a commit's
 memory files are read into memory together (up to 4 MiB each). A backlog of hundreds of thousands of
@@ -62,7 +65,7 @@ from memvoy.git import Section, split_sections
 from memvoy.git._hook import MAX_FILE, is_memory_path
 
 from . import register
-from .contract import Capabilities, ChangeBatch, Connector, Observation, Record, ScopeInfo
+from .contract import Capabilities, ChangeBatch, Connector, CursorInvalid, Observation, Record, ScopeInfo
 from .emitter import Builder
 
 HEAD_REF = "refs/memvoy/head"
@@ -90,7 +93,7 @@ class GitTimeout(GitError):
     """A git command ran out of time and was stopped."""
 
 
-class CursorLost(GitError):
+class CursorLost(GitError, CursorInvalid):
     """The cursor's commit is not in the mirror (pruned, or state restored from elsewhere): the host
     should take a fresh snapshot."""
 
@@ -346,9 +349,14 @@ class GitConnector(Connector):
         out = self._git("log", "-1", "--no-walk", f"--format={_META_FORMAT}", EOO, sha)
         stamp, author, trailers = (out.decode("utf-8", "replace").split("\0", 2) + ["", ""])[:3]
         stamp = stamp.strip()
-        when = (
-            datetime.fromtimestamp(int(stamp), timezone.utc).isoformat() if _DIGITS.fullmatch(stamp) else ""
-        )
+        try:
+            when = (
+                datetime.fromtimestamp(int(stamp), timezone.utc).isoformat()
+                if _DIGITS.fullmatch(stamp)
+                else ""
+            )
+        except (ValueError, OverflowError, OSError):
+            when = ""  # past year 9999 (git accepts it): store_ts null, not a poll that fails forever
         return Commit(sha, parents, when, author, run_ref(trailers.split("\n")))
 
     def _is_ancestor(self, old: str, new: str) -> bool:
@@ -362,7 +370,9 @@ class GitConnector(Connector):
 
     # ---- observations --------------------------------------------------------------------------
 
-    def _version(self, section: Section, commit: Commit | None, ref: str, mode: str) -> Observation:
+    def _version(
+        self, section: Section, commit: Commit | None, ref: str, mode: str, exact: bool = True
+    ) -> Observation:
         record = Record(
             section.native_id,
             section.text,
@@ -374,7 +384,7 @@ class GitConnector(Connector):
         return self.builder.version_observed(
             record,
             observation="poll" if mode == "poll" else "snapshot",
-            precision="exact" if commit else "coarse",  # a snapshot skips the history before it
+            precision="exact" if commit and exact else "coarse",  # a snapshot skips earlier history
             history="full",
             run=run,
         )
@@ -414,7 +424,8 @@ class GitConnector(Connector):
         """The cursor is not an ancestor of the new head (a force push, or another default branch): the
         sections are diffed tree to tree, so a section only the dropped history had is sent absent.
         The changes are attributed to the new head. The `history_rewritten` gap is F (#37b)."""
-        commit = self._commit(target, ())
+        head = self._commit(target, ())
+        commit = Commit(target, (), head.time, "", None)  # no author or run: never a wrong exact link
         paths = self._diff_paths(base, target)
         old, new = self._read(base, paths), self._read(target, paths)
         out: list[Observation] = []
@@ -425,7 +436,7 @@ class GitConnector(Connector):
             before = self._hashes(old.get(path))
             for nid, section in current.items():
                 if before.get(nid) != self.hasher.content(section.text):
-                    out.append(self._version(section, commit, target, "poll"))
+                    out.append(self._version(section, commit, target, "poll", exact=False))
             for nid in before:
                 if nid not in current:
                     out.append(self.builder.record_absent(nid, observation="poll", store_ts=commit.time))
@@ -465,7 +476,7 @@ class GitConnector(Connector):
             target = head
             if base:
                 try:
-                    self._git("cat-file", "-e", f"{base}^{{commit}}")
+                    self._git("cat-file", "-e", EOO, f"{base}^{{commit}}")
                 except GitTimeout:
                     raise
                 except GitError:

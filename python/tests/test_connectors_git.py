@@ -677,3 +677,72 @@ def test_a_timed_out_fetch_stops_ssh_too(tmp_path):
             c.start_cursor()
         time.sleep(0.3)
         assert running_with(str(key)) == []  # no ssh left behind (it would hang until the server goes)
+
+
+def test_a_rewrite_names_no_author_or_run_for_changes_the_head_did_not_make(tmp_path):
+    """Review #64 r2: after a force push the tree diff cannot tell which commit made a change."""
+    repo = new_repo(tmp_path / "repo")
+    base = commit(repo, {"CLAUDE.md": "# A\nv0\n"})
+    commit(repo, {"CLAUDE.md": "# A\nv0\n\n# B\nb\n"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    git(repo, "reset", "-q", "--hard", base)
+    commit(repo, {"CLAUDE.md": "# A\nv1\n"}, "bob's edit")
+    run = _context.framework_run_ref(HASHER, "carol-session")
+    head = commit(repo, {"README.md": "carol"}, f"carol\n\n{gitc.TRAILER}: {run}")
+    seen = checked(drain(c, cursor)[0])
+    assert sorted((o.kind, o.native_value) for o in seen) == [
+        ("record.absent", "CLAUDE.md#b"),
+        ("version.observed", "CLAUDE.md#a"),
+    ]
+    (version,) = [o for o in seen if o.kind == "version.observed"]
+    assert version.event["native_version_ref"] == head and version.event["store_ts"] is not None
+    assert version.event["store_author"] is None and "run" not in version.event
+    assert version.event["precision"] == "coarse"
+
+
+def test_a_force_push_back_to_an_older_commit(tmp_path):
+    repo = new_repo(tmp_path / "repo")
+    old = commit(repo, {"CLAUDE.md": "# A\na\n"})
+    commit(repo, {"CLAUDE.md": "# A\na2\n\n# B\nb\n"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    git(repo, "reset", "-q", "--hard", old)
+    seen, last = drain(c, cursor)
+    assert last == old
+    assert sorted((o.kind, o.native_value, o.event.get("content_hash")) for o in checked(seen)) == [
+        ("record.absent", "CLAUDE.md#b", None),
+        ("version.observed", "CLAUDE.md#a", HASHER.content("# A\na")),
+    ]
+
+
+def test_a_commit_dated_past_year_9999_is_observed_without_a_time(tmp_path):
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"README.md": "x"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    commit(repo, {"CLAUDE.md": "# A\na\n"})
+    raw = git(repo, "cat-file", "commit", "HEAD")
+    lines = [
+        " ".join([*line.split(" ")[:-2], "999999999999", "+0000"]) if line.startswith("committer ") else line
+        for line in raw.split("\n")
+    ]
+    obj = (
+        subprocess.run(
+            ["git", "-C", str(repo), "hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+            input="\n".join(lines).encode(),
+            check=True,
+            capture_output=True,
+        )
+        .stdout.decode()
+        .strip()
+    )
+    git(repo, "update-ref", "refs/heads/main", obj)
+    (seen,) = checked(drain(c, cursor)[0])
+    assert seen.native_value == "CLAUDE.md#a" and seen.event["store_ts"] is None
+    assert seen.event["native_version_ref"] == obj
+
+
+def test_cursor_lost_is_the_contract_error():
+    assert issubclass(gitc.CursorLost, memvoy_connectors.CursorInvalid)
+    assert issubclass(gitc.CursorLost, gitc.GitError)
