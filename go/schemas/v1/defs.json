@@ -54,6 +54,10 @@
       "pattern": "^[\\x21-\\x7E]{1,256}$"
     },
     "agent_name": {"type": "string", "pattern": "^[A-Za-z0-9_.:-]{1,128}$"},
+    "agent_source": {
+      "description": "How the SDK found the agent name (design 9.2, first match wins): memvoy.agent() context, the store call's own agent argument, OTel service.name, MEMVOY_AGENT, or none of them",
+      "enum": ["context", "store_arg", "otel", "env", "unknown"]
+    },
     "model_label": {
       "description": "Model / prompt / library name: printable ASCII tokens, at most one single space (e.g. 'mem0ai 2.2.1')",
       "type": "string",
@@ -124,9 +128,12 @@
         "kind": {"type": "string"},
         "ts": {"$ref": "#/$defs/timestamp"},
         "agent": {"$ref": "#/$defs/agent_name"},
+        "agent_source": {"$ref": "#/$defs/agent_source"},
         "run": {"$ref": "#/$defs/run"},
         "op_id": {"$ref": "#/$defs/ulid"}
       },
+      "dependentRequired": {"agent_source": ["agent"]},
+      "$comment": "agent_source is sent with agent and says how this event's agent was found; absent means the producer's agent_source (design 5.2).",
       "x-memvoy-mixin": true
     }
   }

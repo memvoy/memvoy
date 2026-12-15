@@ -257,6 +257,9 @@ func keyword(e *jsonschema.ValidationError) string {
 	if _, isNot := e.ErrorKind.(*kind.Not); isNot {
 		return "not"
 	}
+	if _, dep := e.ErrorKind.(*kind.DependentRequired); dep {
+		return "dependentRequired" // its keyword path ends with the triggering property
+	}
 	if kp := e.ErrorKind.KeywordPath(); len(kp) > 0 {
 		return kp[len(kp)-1]
 	}

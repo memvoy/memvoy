@@ -64,10 +64,14 @@ var (
 	reOrigin = regexp.MustCompile(`^memvoy\.local/[0-7][0-9A-HJKMNP-TV-Z]{25}/([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$`)
 )
 
-// redactAttestation decodes a ledger.redact payload strictly: exactly the keys
-// kind ("ledger.redact"), payload_hash_redacted (64 lowercase hex) and
-// command_id (ULID), plus an optional reason_code string, and nothing else. It returns the match key.
-func redactAttestation(payload []byte) (string, bool) {
+// RedactAttestation decodes a ledger.redact payload strictly: exactly the
+// keys kind ("ledger.redact"), payload_hash_redacted (64 lowercase hex) and
+// command_id (ULID), plus an optional reason_code string, and nothing else.
+// It returns the redaction it attests as "<payload hash> <command id>", the
+// key verify matches a redacted payload against. Tools that check
+// redactions outside Run (e.g. over archived ledger days) use it so they
+// accept exactly what Run accepts.
+func RedactAttestation(payload []byte) (string, bool) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(payload, &m) != nil {
 		return "", false
@@ -417,7 +421,7 @@ func (v *run) entry(l *ledger.ExportLine) error {
 	switch l.Entry.Kind {
 	case RedactKind:
 		if l.Payload != nil {
-			if key, ok := redactAttestation(l.Payload.Bytes); ok {
+			if key, ok := RedactAttestation(l.Payload.Bytes); ok {
 				if _, seen := v.attested[key]; !seen {
 					v.attested[key] = seq
 				}
