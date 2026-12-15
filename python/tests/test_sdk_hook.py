@@ -599,6 +599,12 @@ def test_an_empty_message_stays_empty_so_git_aborts(repo, commit, message):
     assert commit(message) == message
 
 
+def test_a_dashed_body_line_does_not_end_the_message(repo, commit):
+    start(repo)
+    message = "Fix the build\n\nBody\n---\nmore body\n"
+    assert commit(message) == message + f"\nMemvoy-Run: {SID}\n"
+
+
 def test_amend_replaces_an_earlier_trailer(repo, commit):
     start(repo)
     old = MSG + "\nMemvoy-Run: 01JFZ0000000000000000000AB\n"
@@ -624,7 +630,8 @@ def test_commit_msg_bad_arguments_exit_zero_silently(repo, fake, capsys, args, m
     assert capsys.readouterr() == ("", "")
 
 
-def test_git_commit_runs_the_installed_hook(repo, tmp_path):
+@pytest.mark.parametrize("verbose", [False, True])
+def test_git_commit_runs_the_installed_hook(repo, tmp_path, verbose):
     env = _subprocess_env(tmp_path, "http://127.0.0.1:9")
     payload = json.dumps({"session_id": SID, "cwd": str(repo), "source": "startup"})
     cmd = [sys.executable, "-m", "memvoy.git._hook"]
@@ -636,11 +643,20 @@ def test_git_commit_runs_the_installed_hook(repo, tmp_path):
     hook_file.chmod(0o755)
     env.update(CLAUDECODE="1", CLAUDE_CODE_SESSION_ID=SID)
     (repo / "README.md").write_text("# Readme\nMore.\n")
-    run = subprocess.run(
-        ["git", "-C", str(repo), "commit", "-qam", "Update readme"], env=env, capture_output=True, timeout=30
-    )
+    body = "Update readme\n\nBody\n---\nmore body\n"
+    if verbose:  # the editor sees git's template, with the diff below a scissors line
+        editor = tmp_path / "editor.py"
+        editor.write_text(
+            f"import sys\np = sys.argv[1]\nt = open(p).read()\nopen(p, 'w').write({body!r} + t)\n"
+        )
+        env["GIT_EDITOR"] = f'"{sys.executable}" "{editor}"'
+        args = ["commit", "-qav"]
+    else:
+        args = ["commit", "-qa", "-m", body]
+    run = subprocess.run(["git", "-C", str(repo), *args], env=env, capture_output=True, timeout=30)
     assert run.returncode == 0 and run.stdout == b""
     assert git(repo, "log", "-1", "--format=%(trailers:key=Memvoy-Run,valueonly)").strip() == SID
+    assert git(repo, "log", "-1", "--format=%B") == body + f"\nMemvoy-Run: {SID}\n\n"
 
 
 def test_cli_flush_replays_what_earlier_hooks_spilled(repo, tmp_path):

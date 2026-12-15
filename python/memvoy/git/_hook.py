@@ -490,10 +490,14 @@ def commit_msg(settings: Settings, hasher: Hasher, msg_file: str) -> None:
     if len(data) > MAX_STDIN or not _has_message(root, data):
         return  # an empty message stays empty, so git still aborts the commit
     ref = _context.framework_run_ref(hasher, sid)  # the run ref session-start emitted
+    # --no-divider: by default a body line starting with "---" ends the message, so the trailer would
+    # land mid-body where git log's %(trailers) never sees it. A `commit -v` scissors line still stops
+    # the parse on its own, so the diff below it is left alone.
     _git(
         root,
         "interpret-trailers",
         "--in-place",
+        "--no-divider",
         "--if-exists",
         "replace",
         "--trailer",
