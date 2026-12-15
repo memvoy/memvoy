@@ -12,19 +12,22 @@ The exit status is 1 when a check fails. The three checks:
    "idle" phase keeps the sender asleep while a block of calls is measured (flush interval 60 s,
    batch of 500), so the number is Memvoy's own work on the caller thread. CPU time is not a clean
    measure while another thread wants the GIL: taking the GIL back costs CPU itself, on a loaded box
-   up to tens of ms at p99 for any Python code.
+   up to tens of ms at p99 for any Python code. The check is p99(SDK) - p99(unwrapped), not the p99
+   of paired differences: conservative enough at these margins.
 2. Sender-caused lock wait <= 5 ms (one switch interval). The wait of one call is its wall time minus
    its caller CPU time: time spent off CPU, waiting for the GIL or a lock. The check is the p99 wait
-   in the "busy" phase minus the p99 wait in the "idle" phase. In the busy phase the sender runs at
-   full rate (flush interval 1 ms) with a backlog of 8 KB events to fingerprint: before each call,
-   unmeasured events top the queue up to 8 and the caller pauses 1 ms, in which the sender takes the
-   GIL. So nearly every call meets a busy sender (`met_busy_sender` reports the share). Back to back,
-   a fast call would meet one too rarely to reach the p99.
-   No other thread runs, so the difference is what the sender causes. The wall-time difference is
-   reported too (`sender_wall_ms_p99`, not a check): it adds the caller CPU that GIL handoffs cost.
+   in the "busy" phase minus the p99 wait in the "idle" phase. In both, each call comes after a 1 ms
+   sleep (an agent resuming after I/O), and its wall time counts from the end of the sleep: the wait
+   to get the GIL back from the sender is the main case, and the OS wake latency cancels out between
+   the phases. In the busy phase the sender runs at full rate (flush interval 1 ms) with a backlog of
+   8 KB events to fingerprint: before each call, unmeasured events top the queue up to 8, so nearly
+   every call meets a busy sender (`met_busy_sender` reports the share). No other thread runs, so
+   the difference is what the sender causes. The wall-time difference is reported too
+   (`sender_wall_ms_p99`, not a check).
 3. The sender keeps up with >= 50 events/s of 8 KB text next to a CPU-bound agent thread ("rate"
-   phase, default settings). Calls are paced at that rate for a few seconds. Every event must be
-   accepted by the collector within 1 s of the last call, and none may be dropped.
+   phase, default settings). Calls are paced at that rate for a few seconds: they must go out at
+   >= 98 % of it, every event must be accepted within 1 s of the last call, and none may be dropped.
+   Then a backlog of 500 events is queued at once and must drain at >= 50/s (`capacity_per_s`).
 """
 
 from __future__ import annotations
@@ -51,6 +54,7 @@ IDLE_BLOCK = 400  # calls measured while the sender sleeps (under the batch size
 GAP_S = 0.001  # busy phase: pause before each measured call (untimed); the sender takes the GIL
 BACKLOG = 8  # busy phase: unmeasured 8 KB events kept queued ahead of each measured call
 BUSY_CALLS = 500  # per mode
+CAPACITY_EVENTS = 500  # rate phase: a backlog drained next to the CPU-bound agent
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="
 PHASE_ENV = {
     "idle": {"MEMVOY_FLUSH_MS": "60000", "MEMVOY_BATCH_EVENTS": "500"},
@@ -118,15 +122,19 @@ class CpuBoundAgent:
         self._thread.join()
 
 
+Before = Callable[[], "int | None"]  # runs ahead of each call; may return when the call is due (ns)
+
+
 def measure(
-    call: Callable[[int], object], calls: int, start: int = 0, before: Callable[[], None] | None = None
+    call: Callable[[int], object], calls: int, start: int = 0, before: Before | None = None
 ) -> Samples:
-    """(caller CPU ns, wall ns) per call; `before` runs ahead of each call, outside the timing."""
+    """(caller CPU ns, wall ns) per call. When `before` returns a due time (the end of a pause), the
+    wall time counts from then: waiting to get the GIL back after the pause is part of the call."""
     cpu, wall = [], []
     for i in range(start, start + calls):
-        if before is not None:
-            before()
+        due = before() if before is not None else None
         w0, c0 = time.perf_counter_ns(), time.thread_time_ns()
+        w0 = min(w0, due) if due is not None else w0
         call(i)
         c1, w1 = time.thread_time_ns(), time.perf_counter_ns()
         cpu.append(c1 - c0)
@@ -138,14 +146,14 @@ def measure_async(
     call: Callable[[int], Awaitable[object]],
     calls: int,
     start: int = 0,
-    before: Callable[[], None] | None = None,
+    before: Before | None = None,
 ) -> Samples:
     async def main() -> Samples:
         cpu, wall = [], []
         for i in range(start, start + calls):
-            if before is not None:
-                before()  # blocking on purpose: the loop thread sleeps without the GIL
+            due = before() if before is not None else None  # may sleep: blocking, without the GIL
             w0, c0 = time.perf_counter_ns(), time.thread_time_ns()
+            w0 = min(w0, due) if due is not None else w0
             await call(i)
             c1, w1 = time.thread_time_ns(), time.perf_counter_ns()
             cpu.append(c1 - c0)
@@ -220,20 +228,30 @@ def phase(name: str, calls: int, seconds: float) -> dict[str, Any]:
         before, dropped = collected(url), producer.dropped_total
         sent = int(RATE * seconds)
         with CpuBoundAgent():
-            begin = time.monotonic()
+            begin_paced = time.monotonic()
             for i in range(sent):
-                time.sleep(max(0.0, begin + i / RATE - time.monotonic()))
+                time.sleep(max(0.0, begin_paced + i / RATE - time.monotonic()))
                 sdk(1000 + i)
             last = time.monotonic()
             while collected(url) - before < sent and time.monotonic() < last + 1.0:
                 time.sleep(0.02)
             accepted = collected(url) - before
             drain = time.monotonic() - last
+            # Capacity: a backlog of CAPACITY_EVENTS queued at once, drained next to the busy agent.
+            before = collected(url)
+            begin = time.monotonic()
+            for i in range(CAPACITY_EVENTS):
+                sdk(100_000 + i)
+            while collected(url) - before < CAPACITY_EVENTS and time.monotonic() < begin + 60:
+                time.sleep(0.02)
+            drained = collected(url) - before
+            capacity = drained / (time.monotonic() - begin)
         out.update(
             sent=sent,
-            sent_per_s=round(sent / (last - begin), 1),
+            sent_per_s=round(sent / (last - begin_paced), 1),
             accepted_within_1s=accepted,
             drain_ms=round(drain * 1000),
+            capacity_per_s=round(capacity, 1),
             dropped=producer.dropped_total - dropped,
         )
         return out
@@ -245,33 +263,41 @@ def phase(name: str, calls: int, seconds: float) -> dict[str, Any]:
     fillers = iter(range(10**6, 10**7))
     met_busy: list[bool] = []
 
-    def keep_busy() -> None:
+    def pause() -> int:
+        """Sleep GAP_S, as an agent waiting on I/O; the call is due when the sleep ends."""
+        due = time.perf_counter_ns() + int(GAP_S * 1e9)
+        time.sleep(GAP_S)
+        return due
+
+    def keep_busy() -> int:
         while producer.status()["queued"] < BACKLOG:
             sdk(next(fillers))
-        time.sleep(GAP_S)
+        due = pause()
         met_busy.append(producer.status()["queued"] > 0)
+        return due
 
-    for mode, (runner, run_sdk, run_raw) in (("sync", sync_run), ("asyncio", async_run)):
-        runner(run_sdk, 50, 1)  # warm up
-        flush()
+    def series(runner: Any, run_sdk: Any, before: Before | None, base: int) -> Samples:
         cpu: list[int] = []
         wall: list[int] = []
         for start in range(0, calls, block):
-            c, w = runner(
-                run_sdk, min(block, calls - start), 100 + start, keep_busy if name == "busy" else None
-            )
+            c, w = runner(run_sdk, min(block, calls - start), base + start, before)
             cpu += c
             wall += w
             if name == "idle":
                 flush()  # outside the timing: the sender works between blocks only
-        base_cpu, base_wall = runner(run_raw, calls)
-        out[mode] = {
-            "cpu": p99(cpu),
-            "wait": p99([w - c for c, w in zip(cpu, wall, strict=True)]),
-            "wall": p99(wall),
-            "base_cpu": p99(base_cpu),
-            "base_wall": p99(base_wall),
-        }
+        return cpu, wall
+
+    for mode, (runner, run_sdk, run_raw) in (("sync", sync_run), ("asyncio", async_run)):
+        runner(run_sdk, 50, 1)  # warm up
+        flush()
+        # Every phase times calls after a pause (the lock-wait check compares these); the idle phase
+        # also times them back to back, for the caller CPU (a call after a sleep runs on cold caches).
+        cpu, wall = series(runner, run_sdk, keep_busy if name == "busy" else pause, 100)
+        out[mode] = {"wait": p99([w - c for c, w in zip(cpu, wall, strict=True)]), "wall": p99(wall)}
+        if name == "idle":
+            cpu, _ = series(runner, run_sdk, None, 100 + calls)
+            base_cpu, _ = runner(run_raw, calls)
+            out[mode].update(cpu=p99(cpu), base_cpu=p99(base_cpu))
         if name == "busy":  # the share of measured calls that found events still waiting for the sender
             out[mode]["met_busy_sender"] = round(sum(met_busy) / max(1, len(met_busy)), 3)
             met_busy.clear()
@@ -330,8 +356,12 @@ def verdict(out: dict[str, Any]) -> list[str]:
         if ms > LOCK_WAIT_MS:
             failures.append(f"sender lock wait {mode}: {ms} ms p99 (limit <= {LOCK_WAIT_MS})")
     rate = out["rate"]
+    if rate["sent_per_s"] < 0.98 * RATE:
+        failures.append(f"the paced run went out below {RATE}/s, so it proves nothing: {rate}")
     if rate["accepted_within_1s"] < rate["sent"] or rate["dropped"]:
         failures.append(f"sender fell behind {RATE} x 8 KB events/s: {rate}")
+    if rate["capacity_per_s"] < RATE:
+        failures.append(f"sender drains a backlog below {RATE} x 8 KB events/s: {rate}")
     return failures
 
 
