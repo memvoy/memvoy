@@ -119,6 +119,14 @@ func TestSignCheckpointWithFailures(t *testing.T) {
 	if _, err := NewFileSigner("bad name+x", make([]byte, 32)); err == nil {
 		t.Fatal("accepted a key name with '+'")
 	}
+	for _, name := range []string{"a/b", `a\b`, "a b", "", strings.Repeat("k", 129)} {
+		if _, err := NewFileSigner(name, make([]byte, 32)); err == nil {
+			t.Fatalf("accepted key name %q", name)
+		}
+	}
+	if !ValidKeyName(strings.Repeat("k", 128)) || !ValidKeyName("memvoy-ledger-202612") {
+		t.Fatal("rejected a valid key name")
+	}
 	if _, err := NewFileSigner("k", make([]byte, 16)); err == nil {
 		t.Fatal("accepted a short seed")
 	}

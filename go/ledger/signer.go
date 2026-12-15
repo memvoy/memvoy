@@ -51,8 +51,8 @@ func NewFileSigner(name string, seed []byte) (Signer, error) {
 	if len(seed) != ed25519.SeedSize {
 		return nil, errors.New("ledger: Ed25519 seed must be 32 bytes")
 	}
-	if !reKeyName.MatchString(name) {
-		return nil, errors.New("ledger: key name must be non-empty with no spaces or '+'")
+	if !ValidKeyName(name) {
+		return nil, errors.New("ledger: invalid key name")
 	}
 	return &fileSigner{name: name, priv: ed25519.NewKeyFromSeed(seed)}, nil
 }
@@ -161,9 +161,15 @@ func parseVerifierKey(vkey string) (note.Verifier, ed25519.PublicKey, error) {
 
 var (
 	reInstall = regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`)
-	// reKeyName follows the signed-note key name rules: printable, no spaces, no '+'.
-	reKeyName = regexp.MustCompile(`^[\x21-\x2A\x2C-\x7E]+$`)
+	// reKeyName: the signed-note key name rules (printable ASCII, no space,
+	// no '+'), plus no '/' or '\' so a name is one anchor path segment
+	// (keys/<name>.pub), and at most 128 bytes.
+	reKeyName = regexp.MustCompile(`^[\x21-\x2A\x2C-\x2E\x30-\x5B\x5D-\x7E]{1,128}$`)
 )
+
+// ValidKeyName reports whether name may name a checkpoint key. The signer
+// and the anchor layout both use this one rule.
+func ValidKeyName(name string) bool { return reKeyName.MatchString(name) }
 
 // Origin returns the checkpoint origin line for a log (design §7.5):
 // memvoy.local/<install ULID>/<tenant UUID>. Signer and verifier both build
