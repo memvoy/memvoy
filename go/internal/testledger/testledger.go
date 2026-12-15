@@ -71,7 +71,7 @@ func GenerateWith(cfg Config) (*Ledger, error) {
 	n, checkpointSizes, redact := cfg.N, cfg.Checkpoints, cfg.Redact
 	if cfg.RedactDoc == nil {
 		cfg.RedactDoc = func(h ledger.Hash, cmd string) string {
-			return fmt.Sprintf(`{"payload_hash_redacted":%q,"command_id":%q,"reason_code":"test"}`, h, cmd)
+			return fmt.Sprintf(`{"kind":"ledger.redact","payload_hash_redacted":%q,"command_id":%q,"reason_code":"test"}`, h, cmd)
 		}
 	}
 	seed := bytes.Repeat([]byte{0x42}, ed25519.SeedSize) // test-only key

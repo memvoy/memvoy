@@ -286,9 +286,10 @@ func TestRedactionAttestationRules(t *testing.T) {
 		t.Fatalf("allowed unsigned tail: %v", f)
 	}
 	bad := []struct{ name, doc string }{
-		{"miscased key", `{"payload_hash_redacted":%q,"Command_id":%q}`},
-		{"extra key", `{"payload_hash_redacted":%q,"command_id":%q,"note":"x"}`},
+		{"miscased key", `{"kind":"ledger.redact","payload_hash_redacted":%q,"Command_id":%q}`},
+		{"extra key", `{"kind":"ledger.redact","payload_hash_redacted":%q,"command_id":%q,"note":"x"}`},
 		{"wrong kind", `{"kind":"gap","payload_hash_redacted":%q,"command_id":%q}`},
+		{"missing kind", `{"payload_hash_redacted":%q,"command_id":%q}`},
 	}
 	for _, b := range bad {
 		t.Run(b.name, func(t *testing.T) {
@@ -311,7 +312,7 @@ func TestRedactionAttestationRules(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, f := run(t, ok.Export, cpOpts(t, ok)); f != nil {
-		t.Fatalf("well-formed attestation with kind rejected: %v", f)
+		t.Fatalf("well-formed attestation without reason_code rejected: %v", f)
 	}
 }
 

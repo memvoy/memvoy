@@ -58,14 +58,14 @@ var (
 )
 
 // redactAttestation decodes a ledger.redact payload strictly: exactly the keys
-// payload_hash_redacted (64 lowercase hex) and command_id (ULID), plus an
-// optional reason_code string, and nothing else. It returns the match key.
+// kind ("ledger.redact"), payload_hash_redacted (64 lowercase hex) and
+// command_id (ULID), plus an optional reason_code string, and nothing else. It returns the match key.
 func redactAttestation(payload []byte) (string, bool) {
 	var m map[string]json.RawMessage
 	if json.Unmarshal(payload, &m) != nil {
 		return "", false
 	}
-	var ph, cmd string
+	var ph, cmd, kind string
 	for k, raw := range m {
 		var v string
 		if json.Unmarshal(raw, &v) != nil {
@@ -77,15 +77,13 @@ func redactAttestation(payload []byte) (string, bool) {
 		case "command_id":
 			cmd = v
 		case "reason_code":
-		case "kind": // every ledgered payload names its kind (specs/m02-ledger-formats.md)
-			if v != RedactKind {
-				return "", false
-			}
+		case "kind": // required: every ledgered payload names its kind (specs/m02-ledger-formats.md)
+			kind = v
 		default:
 			return "", false
 		}
 	}
-	if !reHex64.MatchString(ph) || !reULID.MatchString(cmd) {
+	if kind != RedactKind || !reHex64.MatchString(ph) || !reULID.MatchString(cmd) {
 		return "", false
 	}
 	return ph + " " + cmd, true
