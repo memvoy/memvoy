@@ -24,6 +24,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
@@ -35,6 +36,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/memvoy/memvoy/go/ledger"
 	"github.com/memvoy/memvoy/go/ledger/anchor"
 	"github.com/memvoy/memvoy/go/ledger/verify"
 	"golang.org/x/mod/sumdb/note"
@@ -141,17 +143,23 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	}
 	complete := res.SignedThrough == res.Entries
 	restored := len(res.Restores) > 0
+	// A run from a checkpoint proves only what follows it: say so on every
+	// verdict line.
+	from := ""
+	if opts.From != nil {
+		from = fmt.Sprintf("from=%d ", res.Start)
+	}
 	if complete || *allowTail {
 		// An acknowledged restore is never reported as OK: entries were lost.
 		status := "OK"
 		if restored {
 			status = "ACKNOWLEDGED_RESTORE"
 		}
-		_, _ = fmt.Fprintf(stdout, "%s entries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
-			status, res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
+		_, _ = fmt.Fprintf(stdout, "%s %sentries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
+			status, from, res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
 	}
 	if !complete {
-		_, _ = fmt.Fprintf(stdout, "UNSIGNED entries=%d..%d not covered by any checkpoint\n", res.SignedThrough, res.Entries-1)
+		_, _ = fmt.Fprintf(stdout, "UNSIGNED %sentries=%d..%d not covered by any checkpoint\n", from, res.SignedThrough, res.Entries-1)
 		if res.SignedThrough == 0 {
 			_, _ = fmt.Fprintln(stdout, "NOTE no signed checkpoint: this proves only internal consistency; anyone could have produced this export")
 		}
@@ -207,7 +215,46 @@ func options(keys, files []string, origin, fromCP, rangeFile string) (verify.Opt
 		}
 		opts.Checkpoints = append(opts.Checkpoints, b)
 	}
+	// Checkpoints older than the start cannot be checked (the keys given are
+	// the ones trusted at the start), so asking for them is a usage error.
+	if opts.From != nil {
+		if start, ok := noteSize(opts.From.Checkpoint); ok {
+			for _, b := range opts.Checkpoints {
+				if size, ok := noteSize(b); ok && size < start {
+					return opts, errors.New("--checkpoint older than --from-checkpoint")
+				}
+			}
+		}
+	}
 	return opts, nil
+}
+
+// noteSize returns the tree size in a checkpoint note's body, unverified:
+// it is used only to reject flag combinations; Run checks signatures.
+func noteSize(msg []byte) (uint64, bool) {
+	i := bytes.Index(msg, []byte("\n\n"))
+	if i < 0 {
+		return 0, false
+	}
+	cp, err := ledger.ParseCheckpoint(string(msg[:i+1]))
+	return cp.Size, err == nil
+}
+
+// openRegular opens path only if it is a regular file, so a FIFO or device
+// named like a segment cannot block or feed the verifier.
+func openRegular(path string) (io.ReadCloser, error) {
+	if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+		return nil, errors.New("not a regular file")
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() {
+		_ = f.Close() // rejecting it anyway
+		return nil, errors.New("not a regular file")
+	}
+	return f, nil
 }
 
 // segments lists the segment objects in dir, ordered by first seq. Other
@@ -228,8 +275,11 @@ func segments(dir string) ([]verify.Segment, error) {
 			return nil, err
 		}
 		path := filepath.Join(dir, e.Name())
+		if st, err := os.Stat(path); err != nil || !st.Mode().IsRegular() {
+			return nil, errors.New("segment object is not a regular file")
+		}
 		segs = append(segs, verify.Segment{First: first, Last: last, Open: func(context.Context) (io.ReadCloser, error) {
-			return os.Open(path)
+			return openRegular(path)
 		}})
 	}
 	if len(segs) == 0 {

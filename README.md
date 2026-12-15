@@ -37,7 +37,7 @@ memvoy-verify --key <verifier key valid at that checkpoint> --origin memvoy.loca
   --checkpoint checkpoints/<later size>.note --segments segments/
 ```
 
-`--segments` reads every `<first>-<last>.jsonl.zst` object in the directory (they must be contiguous) instead of an export. `--from-checkpoint` also works with an export file.
+`--segments` reads every `<first>-<last>.jsonl.zst` object in the directory (regular files only; they must be contiguous) instead of an export. `--from-checkpoint` also works with an export file. With `--from-checkpoint`, `--key` must name the keys trusted at that checkpoint (after any earlier key rotation), and `--checkpoint` files older than it are rejected as a usage error: they cannot be checked from there. Every verdict line then carries `from=<size>`, because the run proves only what follows that checkpoint.
 
 | Exit | Meaning |
 |---|---|

@@ -234,6 +234,24 @@ func TestCLIFromCheckpointAndSegments(t *testing.T) {
 	from := []string{"--key", k.VerifierKey, "--origin", testledger.Origin,
 		"--from-checkpoint", write(t, "20.note", cp20), "--range", write(t, "20.range", rg20)}
 	cp40f := write(t, "40.note", cp40)
+	// The reviewer's probe: an older checkpoint signed by a key not trusted
+	// at the start must be refused up front, not silently skipped.
+	older := testledger.NewBuilder()
+	if err := older.Fill(10); err != nil {
+		t.Fatal(err)
+	}
+	oldKey, err := testledger.NewKey("memvoy-ledger-old", 9)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp10, err := older.Sign(oldKey, t0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cp10f := write(t, "10.note", cp10)
+	fifoDir := t.TempDir()
+	writeSegment(t, fifoDir, b, 20, 29)
+	mkfifo(t, filepath.Join(fifoDir, fmt.Sprintf("%020d-%020d.jsonl.zst", 30, 39)))
 	with := func(extra ...string) []string { return append(append([]string{}, from...), extra...) }
 	tests := []struct {
 		name   string
@@ -242,9 +260,12 @@ func TestCLIFromCheckpointAndSegments(t *testing.T) {
 		stdout string
 		stderr string
 	}{
-		{"segments from checkpoint", with("--checkpoint", cp40f, "--segments", segs), exitOK, "OK entries=40 signed_through=40 ", ""},
-		{"export from checkpoint", with("--checkpoint", cp40f, export), exitOK, "OK entries=40 signed_through=40 ", ""},
-		{"from checkpoint, tail unsigned", with("--segments", segs), exitIncomplete, "UNSIGNED entries=20..39", "unsigned_tail"},
+		{"segments from checkpoint", with("--checkpoint", cp40f, "--segments", segs), exitOK, "OK from=20 entries=40 signed_through=40 ", ""},
+		{"export from checkpoint", with("--checkpoint", cp40f, export), exitOK, "OK from=20 entries=40 signed_through=40 ", ""},
+		{"from checkpoint, tail unsigned", with("--segments", segs), exitIncomplete, "UNSIGNED from=20 entries=20..39", "unsigned_tail"},
+		{"from checkpoint, tail allowed", with("--allow-unsigned-tail", "--segments", segs), exitOK, "OK from=20 entries=40 signed_through=20 ", ""},
+		{"checkpoint older than the start", with("--checkpoint", cp10f, "--segments", segs), exitUsage, "", "usage_error"},
+		{"segment object is a fifo", with("--segments", fifoDir), exitUsage, "", "io_error"},
 		{"forged range", append(append([]string{}, from[:len(from)-1]...), write(t, "bad.range", anchor.MarshalRange(ledger.CompactRange{})), "--segments", segs), exitFailed, "FAIL checkpoint tree_size=20: range sidecar", "range_invalid"},
 		{"segment gap", with("--segments", gap), exitFailed, "FAIL entry seq=30", "missing_entry"},
 		{"range without from-checkpoint", []string{"--range", write(t, "x.range", rg20), export}, exitUsage, "", "usage_error"},
