@@ -1,0 +1,263 @@
+"""Context: agent identity, run chain, source pointers, wrap_executor (issue #27, design task 25:
+"Unit tests for each chain level"; design 9.2, 9.5, PC-16)."""
+
+from __future__ import annotations
+
+import asyncio
+import contextvars
+import logging
+import types
+from concurrent.futures import ThreadPoolExecutor
+
+import pytest
+
+import memvoy
+from memvoy import _context, _keys
+
+KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="  # test-only
+HASHER = _keys.Hasher(_keys.parse_hash_key(KEY))
+PRODUCER = "01JF3Q8M2N4P6R8T0V2X4Z6B8D"
+CANARY = "CANARY-context-7f3a"
+
+
+def run_of(**kw):
+    args = {
+        "producer_id": PRODUCER,
+        "agent_name": "support",
+        "hasher": HASHER,
+        "now": lambda: 1_797_000_123.0,
+    }
+    return _context.resolve_run(**dict(args, **kw))
+
+
+@pytest.fixture
+def otel(monkeypatch):
+    """A stand-in for opentelemetry.trace with a settable current span and tracer provider."""
+    state = types.SimpleNamespace(trace_id=0, service=None)
+
+    class Ctx:
+        @property
+        def trace_id(self):
+            return state.trace_id
+
+        @property
+        def is_valid(self):
+            return state.trace_id != 0
+
+    mod = types.ModuleType("opentelemetry.trace")
+    mod.get_current_span = lambda: types.SimpleNamespace(get_span_context=Ctx)
+    mod.get_tracer_provider = lambda: types.SimpleNamespace(
+        resource=types.SimpleNamespace(attributes={"service.name": state.service} if state.service else {})
+    )
+    monkeypatch.setitem(__import__("sys").modules, "opentelemetry.trace", mod)
+    return state
+
+
+@pytest.fixture
+def langgraph(monkeypatch):
+    mod = types.ModuleType("langchain_core.runnables.config")
+    mod.var_child_runnable_config = contextvars.ContextVar("child_runnable_config", default=None)
+    monkeypatch.setitem(__import__("sys").modules, "langchain_core.runnables.config", mod)
+    return mod.var_child_runnable_config
+
+
+# ---- agent chain (design 9.2) --------------------------------------------------------------------
+
+
+def test_agent_chain_each_level(otel):
+    assert _context.resolve_agent(None, None) == ("unknown", "unknown")
+    assert _context.resolve_agent(None, "from-env") == ("from-env", "config")
+    otel.service = "billing-svc"
+    assert _context.resolve_agent(None, "from-env") == ("billing-svc", "otel")
+    assert _context.resolve_agent("mem0-agent", "from-env") == ("mem0-agent", "call")
+    with memvoy.agent("support"):
+        assert _context.resolve_agent("mem0-agent", "from-env") == ("support", "context")
+    assert _context.resolve_agent(None, None) == ("billing-svc", "otel")
+
+
+def test_agent_chain_skips_invalid_and_default_service_names(otel):
+    otel.service = "unknown_service:python"
+    assert _context.resolve_agent("has space", None) == ("unknown", "unknown")
+
+
+def test_agent_nesting_and_decorators():
+    @memvoy.agent("inner")
+    def sync_fn():
+        return _context.resolve_agent(None, None)[0]
+
+    @memvoy.agent("async-agent")
+    async def async_fn():
+        await asyncio.sleep(0)
+        return _context.resolve_agent(None, None)[0]
+
+    with memvoy.agent("outer"):
+        assert sync_fn() == "inner"
+        assert _context.resolve_agent(None, None)[0] == "outer"
+        assert asyncio.run(async_fn()) == "async-agent"
+    assert _context.resolve_agent(None, None)[0] == "unknown"
+
+
+def test_invalid_agent_is_a_logged_no_op(caplog):
+    caplog.set_level(logging.WARNING, logger="memvoy")
+    with memvoy.agent(CANARY + " with spaces"):
+        assert _context.resolve_agent(None, None)[0] == "unknown"
+    assert len(caplog.records) == 1 and CANARY not in caplog.text
+
+
+# ---- run chain (design 9.5) ----------------------------------------------------------------------
+
+
+def test_run_chain_each_level(otel, langgraph):
+    unattributed = run_of()
+    assert unattributed == {
+        "ref": f"unattributed:{PRODUCER}:support:20261211T1440Z",
+        "link_source": "unattributed",
+    }
+    assert run_of(framework_ref="mem0-run-42") == {"ref": "mem0-run-42", "link_source": "framework"}
+    token = langgraph.set({"run_id": "lg-run-1", "configurable": {"thread_id": "t-9"}})
+    assert run_of(framework_ref="mem0-run-42") == {"ref": "lg-run-1", "link_source": "framework"}
+    langgraph.reset(token)
+    token = langgraph.set({"configurable": {"thread_id": "t-9"}})
+    assert run_of()["ref"] == "t-9"
+    otel.trace_id = 0x4BF92F3577B34DA6A3CE929D0E0E4736
+    assert run_of(framework_ref="x") == {"ref": "4bf92f3577b34da6a3ce929d0e0e4736", "link_source": "otel"}
+    with memvoy.run(ref="claim-chat-1") as r:
+        assert r.ref == "claim-chat-1"
+        assert run_of() == {"ref": "claim-chat-1", "link_source": "explicit"}
+    langgraph.reset(token)
+
+
+def test_unattributed_groups_per_five_minutes():
+    a = run_of(now=lambda: 1_797_000_000.0)["ref"]
+    b = run_of(now=lambda: 1_797_000_000.0 + 299)["ref"]
+    c = run_of(now=lambda: 1_797_000_000.0 + 300)["ref"]
+    assert a == b != c
+    assert run_of(agent_name="other")["ref"] != run_of()["ref"]
+
+
+def test_free_form_framework_id_is_hashed_not_sent():
+    ref = run_of(framework_ref=CANARY + " jane@example.com")["ref"]
+    assert ref == HASHER.native(CANARY + " jane@example.com") and CANARY not in ref
+    assert run_of(framework_ref="x" * 257)["ref"].startswith("k1:")
+
+
+def test_explicit_run_generates_ulid_records_parent_and_status():
+    seen = []
+    _context.run_end_listeners.append(seen.append)
+    try:
+        with memvoy.run(name="claim-chat") as outer:
+            assert len(outer.ref) == 26 and outer.parent_ref is None
+            with memvoy.run() as inner:
+                assert inner.parent_ref == outer.ref
+            with pytest.raises(KeyError), memvoy.run() as failing:
+                raise KeyError(CANARY)
+        assert [r.status for r in seen] == ["ok", "error", "ok"]
+        assert failing.error_class == "KeyError" and outer.name == "claim-chat"
+        assert _context.current_run() is None
+    finally:
+        _context.run_end_listeners.remove(seen.append)
+
+
+def test_cancelled_run_status():
+    seen = []
+    _context.run_end_listeners.append(seen.append)
+
+    @memvoy.run()
+    async def task():
+        await asyncio.sleep(10)
+
+    async def main():
+        t = asyncio.create_task(task())
+        await asyncio.sleep(0)
+        t.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t
+
+    try:
+        asyncio.run(main())
+        assert [r.status for r in seen] == ["cancelled"]
+    finally:
+        _context.run_end_listeners.remove(seen.append)
+
+
+def test_failing_listener_does_not_break_the_run(caplog):
+    def boom(run):
+        raise RuntimeError(CANARY)
+
+    _context.run_end_listeners.append(boom)
+    try:
+        with memvoy.run():
+            pass
+    finally:
+        _context.run_end_listeners.remove(boom)
+    assert CANARY not in caplog.text and "RuntimeError" in caplog.text
+
+
+def test_invalid_run_ref_falls_back_to_ulid(caplog):
+    with memvoy.run(ref="has space " + CANARY) as r:
+        assert len(r.ref) == 26
+    assert CANARY not in caplog.text
+
+
+# ---- source pointers ------------------------------------------------------------------------------
+
+
+def test_sources_nest_and_become_native_pairs():
+    assert _context.resolve_sources(HASHER) == []
+    with memvoy.source("acme-tickets:T-881", kind="ticket", resolver="acme-tickets"):
+        with memvoy.source("acme-chat:conv/553/msg/4", kind="user_message"):
+            got = _context.resolve_sources(HASHER)
+        assert len(_context.resolve_sources(HASHER)) == 1
+    assert got == [
+        {
+            "kind": "ticket",
+            "ref": {"v": "acme-tickets:T-881", "h": HASHER.native("acme-tickets:T-881")},
+            "resolver": "acme-tickets",
+        },
+        {
+            "kind": "user_message",
+            "ref": {"v": "acme-chat:conv/553/msg/4", "h": HASHER.native("acme-chat:conv/553/msg/4")},
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        ("", {"kind": "ticket"}),
+        ("x" * 1025, {"kind": "ticket"}),
+        ("ok", {"kind": "has space"}),
+        ("ok", {"kind": "ticket", "resolver": "bad resolver"}),
+    ],
+)
+def test_invalid_source_is_ignored(args):
+    ref, kw = args
+    with memvoy.source(ref, **kw):
+        assert _context.resolve_sources(HASHER) == []
+
+
+def test_sources_capped_at_64():
+    from contextlib import ExitStack
+
+    with ExitStack() as stack:
+        for i in range(70):
+            stack.enter_context(memvoy.source(f"s:{i}", kind="doc"))
+        refs = [s["ref"]["v"] for s in _context.resolve_sources(HASHER)]
+    assert len(refs) == 64 and refs[-1] == "s:69"
+
+
+# ---- thread pools ---------------------------------------------------------------------------------
+
+
+def test_wrap_executor_copies_context_and_plain_pool_does_not():
+    def probe():
+        return _context.resolve_agent(None, None)[0], [s["kind"] for s in _context.resolve_sources(HASHER)]
+
+    with ThreadPoolExecutor(2) as raw:
+        pool = memvoy.wrap_executor(raw)
+        with memvoy.agent("support"), memvoy.source("t:1", kind="ticket"):
+            wrapped = pool.submit(probe).result()
+            mapped = list(pool.map(lambda _: probe(), range(2)))
+            plain = raw.submit(probe).result()
+    assert wrapped == ("support", ["ticket"]) and mapped == [wrapped, wrapped]
+    assert plain == ("unknown", [])
