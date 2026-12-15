@@ -1,0 +1,380 @@
+"""`memvoy-hook`: Claude Code hooks for file memory (design 9.3, issue #31).
+
+    memvoy-hook session-start   # SessionStart: one memory.read op=file_load per memory file loaded
+    memvoy-hook post-tool-use   # PostToolUse on Edit|Write|MultiEdit: memory.write op=file_edit
+
+Each run is a short producer: capture, send for up to 0.3 s, spill the rest for the next process.
+A hook never breaks the session: it prints nothing (SessionStart stdout would enter Claude's
+context), always exits 0, and logs nothing unless MEMVOY_HOOK_DEBUG=1 (then to stderr).
+
+Install (`pip install memvoy[git]`, then the project's `.claude/settings.json`):
+
+    {"hooks": {
+      "SessionStart": [{"hooks": [{"type": "command", "command": "memvoy-hook session-start"}]}],
+      "PostToolUse": [{"matcher": "Edit|Write|MultiEdit",
+                       "hooks": [{"type": "command", "command": "memvoy-hook post-tool-use"}]}]}}
+
+The store is the repository: `git:` + the origin remote's host hash + `files` (memvoy.git). Set
+MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another URL; a single ref
+without `files=` is left to the agent's vector store.
+
+Per repository and session, a local file `<spill dir>/hook-sessions/<repo key>/<session>.json`
+(0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Outside
+a git repository the hook does nothing.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+import os
+import re
+import subprocess
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from typing import IO
+
+from .. import _config, _events, _producer, _storeref
+from .._config import Settings
+from .._errors import NotUtf8Error
+from .._keys import Hasher
+from . import split_sections
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - Windows: edits are not serialized
+    fcntl = None  # type: ignore[assignment]
+
+logger = logging.getLogger(__name__)
+
+SEND_BUDGET_S = 0.3  # design 9.3: synchronous send, else spill
+GIT_TIMEOUT_S = 2.0
+MAX_STDIN = 32 << 20  # a Write payload carries the whole file
+MAX_FILE = 4 << 20  # larger memory files are skipped
+MAX_ITEMS = 1000  # results / outputs per event (schema maxItems)
+DEFAULT_AGENT = "claude-code"
+EDIT_TOOLS = frozenset({"Edit", "Write", "MultiEdit"})
+MEMORY_NAMES = ("CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "AGENTS.md", "MEMORY.md")
+_GLOB_NAMES = frozenset({"CLAUDE.md", "AGENTS.md", "MEMORY.md"})
+_SAFE_NAME = re.compile(r"[A-Za-z0-9-]{1,64}")
+
+
+# --- repository ----------------------------------------------------------------------------------
+
+
+def _git(cwd: str, *args: str) -> bytes | None:
+    try:
+        done = subprocess.run(
+            ["git", "-C", cwd, *args],
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=GIT_TIMEOUT_S,
+            check=False,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def repo_root(path: str) -> str | None:
+    out = _git(path, "rev-parse", "--show-toplevel")
+    if not out:
+        return None
+    return os.path.realpath(os.fsdecode(out.rstrip(b"\n")))
+
+
+def origin_url(root: str) -> str | None:
+    """The origin remote as configured; only ever hashed (never logged, raised or stored)."""
+    out = _git(root, "config", "--get", "remote.origin.url")
+    return out.rstrip(b"\n").decode("utf-8", "surrogateescape") if out else None
+
+
+def is_memory_path(rel: str) -> bool:
+    """The git connector's default globs: **/CLAUDE.md, **/AGENTS.md, **/MEMORY.md, .claude/**/*.md."""
+    return rel.rsplit("/", 1)[-1] in _GLOB_NAMES or (rel.startswith(".claude/") and rel.endswith(".md"))
+
+
+def relative(root: str, path: str) -> str | None:
+    """Repo-relative POSIX path of `path`, or None when it lies outside the repository."""
+    rel = os.path.relpath(os.path.realpath(path), root)
+    if rel == os.curdir or rel == os.pardir or rel.startswith(os.pardir + os.sep) or os.path.isabs(rel):
+        return None
+    return rel.replace(os.sep, "/")
+
+
+def loaded_files(root: str, cwd: str) -> list[str]:
+    """Memory files Claude Code loads at start: in cwd and each parent up to the repository root."""
+    here = os.path.realpath(cwd)
+    if relative(root, here) is None and here != root:
+        return []
+    dirs = []
+    while True:
+        dirs.append(here)
+        if here == root or os.path.dirname(here) == here:
+            break
+        here = os.path.dirname(here)
+    out = []
+    for d in reversed(dirs):  # root first, as Claude Code orders them
+        for name in MEMORY_NAMES:
+            rel = relative(root, os.path.join(d, name))
+            if rel is not None and os.path.isfile(os.path.join(root, rel)):
+                out.append(rel)
+    return out
+
+
+def _read(path: str) -> bytes | None:
+    try:
+        with open(path, "rb") as f:
+            data = f.read(MAX_FILE + 1)
+    except OSError:
+        return None
+    return data if len(data) <= MAX_FILE else None
+
+
+# --- sections and events -------------------------------------------------------------------------
+
+
+def section_hashes(hasher: Hasher, rel: str, data: bytes | None) -> dict[str, tuple[str, str]] | None:
+    """{native id: (content hash, text)} in file order; None when the file cannot be split."""
+    if data is None:
+        return None
+    try:
+        sections = split_sections(rel, data)
+    except NotUtf8Error:
+        return None
+    return {s.native_id: (hasher.content(s.text), s.text) for s in sections}
+
+
+def _native_pair(hasher: Hasher, native_id: str) -> dict[str, str] | None:
+    return _events.native(hasher, native_id)
+
+
+def file_load_event(
+    hasher: Hasher, store: dict[str, str], hashes: dict[str, tuple[str, str]]
+) -> dict[str, object]:
+    results: list[dict[str, object]] = []
+    for nid, (content_hash, _) in hashes.items():
+        pair = _native_pair(hasher, nid)
+        if pair is not None and len(results) < MAX_ITEMS:
+            results.append({"native_id": pair, "content_hash": content_hash, "rank": len(results) + 1})
+    return {
+        "kind": "memory.read",
+        "store": store,
+        "scope": {},
+        "op": "file_load",
+        "reader": "agent",
+        "results": results,
+    }
+
+
+def file_edit_outputs(
+    hasher: Hasher, before: dict[str, str], after: dict[str, tuple[str, str]]
+) -> list[dict[str, object]]:
+    """One output per changed section: ADD and UPDATE with the new hash, DELETE without one."""
+    outputs: list[dict[str, object]] = []
+    for nid, (content_hash, text) in after.items():
+        if before.get(nid) == content_hash:
+            continue
+        pair = _native_pair(hasher, nid)
+        if pair is None:
+            continue
+        out: dict[str, object] = {
+            "native_id": pair,
+            "event": "UPDATE" if nid in before else "ADD",
+            "content_hash": content_hash,
+        }
+        fps = hasher.fingerprints(text)
+        if fps:
+            out["fps"] = fps
+        outputs.append(out)
+    for nid in before:
+        if nid not in after:
+            pair = _native_pair(hasher, nid)
+            if pair is not None:
+                outputs.append({"native_id": pair, "event": "DELETE"})
+    return outputs[:MAX_ITEMS]
+
+
+# --- session file --------------------------------------------------------------------------------
+
+
+def session_dir(settings: Settings, root: str) -> str:
+    repo_key = hashlib.sha256(os.fsencode(root)).hexdigest()[:32]
+    return os.path.join(settings.spill_dir, "hook-sessions", repo_key)
+
+
+def session_file(settings: Settings, root: str, session_id: str) -> str:
+    name = (
+        session_id
+        if _SAFE_NAME.fullmatch(session_id)
+        else hashlib.sha256(session_id.encode()).hexdigest()[:32]
+    )
+    return os.path.join(session_dir(settings, root), name + ".json")
+
+
+@contextmanager
+def locked_session(path: str) -> Iterator[tuple[dict[str, object], IO[str]]]:
+    """The session file's state, locked against concurrent hooks (parallel tool calls); written
+    back when the block ends."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    fd = os.open(path, os.O_RDWR | os.O_CREAT, 0o600)
+    with os.fdopen(fd, "r+", encoding="utf-8") as f:
+        if fcntl is not None:
+            fcntl.flock(f, fcntl.LOCK_EX)
+        try:
+            state = json.loads(f.read() or "{}")
+        except ValueError:  # a torn write: start over
+            state = {}
+        if not isinstance(state, dict) or state.get("v") != 1 or not isinstance(state.get("files"), dict):
+            state = {"v": 1, "files": {}}
+        yield state, f
+        f.seek(0)
+        f.truncate()
+        f.write(json.dumps(state, separators=(",", ":")))
+        f.flush()
+
+
+# --- commands ------------------------------------------------------------------------------------
+
+
+class _Context:
+    def __init__(self, settings: Settings, hasher: Hasher, payload: dict[str, object], root: str) -> None:
+        self.settings, self.hasher, self.root = settings, hasher, root
+        self.session_id = str(payload["session_id"])
+        # MEMVOY_STORE_REF applies only as a `files=<ref>` pair: a single ref is meant for the
+        # agent's vector store and must not rename the repository.
+        pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
+        override = _storeref.StoreRefOverride(by_collection=pairs)
+        ref = _storeref.store_ref("git", {"url": origin_url(root)}, hasher, override)
+        self.store = {"kind": "git", "ref": ref}
+
+    def emit(self, event: dict[str, object] | None = None) -> None:
+        """Queue `event` (None: only the session's run.start, sent once per process)."""
+        agent, ref = self.settings.agent or DEFAULT_AGENT, self.session_id
+        if event is None:
+            _events.start_run(self.settings, call_agent=agent, framework_ref=ref, framework="claude_code")
+        else:
+            _events.emit(self.settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
+
+
+def session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str):
+        return
+    root = repo_root(cwd)
+    if root is None:
+        return
+    ctx = _Context(settings, hasher, payload, root)
+    ctx.emit()  # run.start even when no memory file is loaded (the commit trailer links to it)
+    with locked_session(session_file(settings, root, ctx.session_id)) as (state, _):
+        files = state["files"]
+        assert isinstance(files, dict)  # a resumed session keeps what it saw
+        for rel in loaded_files(root, cwd):
+            hashes = section_hashes(hasher, rel, _read(os.path.join(root, rel)))
+            if hashes is None:
+                continue
+            ctx.emit(file_load_event(hasher, ctx.store, hashes))
+            files[rel] = {nid: h for nid, (h, _) in hashes.items()}
+        state.update(session_id=ctx.session_id, updated=time.time())
+
+
+def post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") not in EDIT_TOOLS or not isinstance(tool_input, dict):
+        return
+    path = tool_input.get("file_path")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return
+    root = repo_root(os.path.dirname(path))
+    rel = None if root is None else relative(root, path)
+    if root is None or rel is None or not is_memory_path(rel):
+        return
+    ctx = _Context(settings, hasher, payload, root)
+    with locked_session(session_file(settings, root, ctx.session_id)) as (state, _):
+        files = state["files"]
+        assert isinstance(files, dict)
+        after = section_hashes(hasher, rel, _read(os.path.join(root, rel))) if os.path.exists(path) else {}
+        if after is None:
+            return
+        cached = files.get(rel)
+        if isinstance(cached, dict):
+            before = {k: v for k, v in cached.items() if isinstance(k, str) and isinstance(v, str)}
+        else:  # not seen in this session: the committed version, else a new file
+            head = section_hashes(hasher, rel, _git(root, "show", f"HEAD:{rel}"))
+            before = {nid: h for nid, (h, _) in (head or {}).items()}
+        outputs = file_edit_outputs(hasher, before, after)
+        if outputs:
+            ctx.emit(
+                {
+                    "kind": "memory.write",
+                    "store": ctx.store,
+                    "op": "file_edit",
+                    "scope": {},
+                    "outputs": outputs,
+                    "status": "ok",
+                }
+            )
+        files[rel] = {nid: h for nid, (h, _) in after.items()}
+        state.update(session_id=ctx.session_id, updated=time.time())
+
+
+COMMANDS = {"session-start": session_start, "post-tool-use": post_tool_use}
+
+
+def _payload(stream: IO[bytes]) -> dict[str, object] | None:
+    raw = stream.read(MAX_STDIN + 1)
+    if len(raw) > MAX_STDIN:
+        return None
+    try:
+        payload = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(payload, dict):
+        return None
+    sid = payload.get("session_id")
+    return payload if isinstance(sid, str) and 0 < len(sid) <= 256 else None
+
+
+def _quiet() -> None:
+    log = logging.getLogger("memvoy")
+    if os.environ.get("MEMVOY_HOOK_DEBUG") == "1":
+        log.addHandler(logging.StreamHandler(sys.stderr))
+        log.setLevel(logging.DEBUG)
+    else:
+        log.addHandler(logging.NullHandler())
+        log.propagate = False
+
+
+def run(command: str, stream: IO[bytes]) -> None:
+    fn = COMMANDS.get(command)
+    settings = _config.current()
+    if fn is None or not settings.enabled or settings.hasher is None:
+        return
+    payload = _payload(stream)
+    if payload is None:
+        return
+    try:
+        fn(settings, settings.hasher, payload)
+    finally:
+        producer = _producer.current()
+        if producer is not None:
+            producer.shutdown(SEND_BUDGET_S)
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    """Entry point of `memvoy-hook`. Always 0: a hook must never block or fail the session."""
+    _quiet()
+    args = list(sys.argv[1:] if argv is None else argv)
+    try:
+        run(args[0] if args else "", sys.stdin.buffer)
+    except Exception as exc:  # noqa: BLE001 - hook boundary: never fail the Claude Code session
+        logger.debug("memvoy-hook: failed (%s)", _events.error_class(exc))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

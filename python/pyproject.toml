@@ -14,6 +14,9 @@ dependencies = [
     "zstandard>=0.23,<1",  # batch compression on the sender thread (design 9.8)
 ]
 
+[project.scripts]
+memvoy-hook = "memvoy.git._hook:main"  # design 9.3 file/git memory (Claude Code hooks)
+
 [project.optional-dependencies]
 mem0 = ["mem0ai>=2,<3"]
 git = []  # memvoy-hook and the section splitter need only the core dependencies

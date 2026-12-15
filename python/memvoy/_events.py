@@ -132,10 +132,30 @@ def emit(
 ) -> None:
     """Fill the common fields and queue the event (plus `run.start` for a run seen for the first time).
     `text` holds the event's text fields, hashed later on the sender thread."""
+    started = start_run(settings, call_agent=call_agent, framework_ref=framework_ref, framework=framework)
+    if started is None:
+        return
+    producer, ts, agent, run = started
+    event.update({"ts": ts, "agent": agent, "run": run})
+    if text is not None and text.items:
+        producer.capture(event, text, text.size)
+    else:
+        producer.capture(event)
+
+
+def start_run(
+    settings: Settings,
+    *,
+    call_agent: str | None = None,
+    framework_ref: object = None,
+    framework: str = "none",
+) -> tuple[_producer.Producer, str, str, dict[str, str]] | None:
+    """Resolve the current agent and run and queue `run.start` if this producer has not seen the run.
+    Returns (producer, ts, agent, run) for the caller's event, or None when capture is off."""
     producer = _producer.get(settings)
     hasher = settings.hasher
     if producer is None or hasher is None:
-        return
+        return None
     agent, _ = _context.resolve_agent(call_agent, settings.agent)
     run = _context.resolve_run(
         producer_id=producer.id, agent_name=agent, hasher=hasher, framework_ref=framework_ref
@@ -153,11 +173,7 @@ def emit(
             _seen_runs[key] = None
             if len(_seen_runs) > MAX_SEEN_RUNS:
                 _seen_runs.popitem(last=False)
-    event.update({"ts": ts, "agent": agent, "run": run})
-    if text is not None and text.items:
-        producer.capture(event, text, text.size)
-    else:
-        producer.capture(event)
+    return producer, ts, agent, run
 
 
 def _on_run_end(run: _context.Run) -> None:
