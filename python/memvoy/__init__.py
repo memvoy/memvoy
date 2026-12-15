@@ -7,10 +7,11 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 
-from . import _config
+from . import _config, context
+from ._context import agent, run, source, wrap_executor
 from ._version import __version__
 
-__all__ = ["__version__", "configure"]
+__all__ = ["__version__", "agent", "configure", "context", "run", "source", "wrap_executor"]
 
 
 def configure(
