@@ -17,8 +17,12 @@ taken belongs to a dead process: the next SDK process on the host adopts it, upl
 original producer id and deletes it. Files are created as `<id>.spill.tmp`, locked, given their header
 and only then renamed, so a scanner never sees an unlocked file that is still being created.
 
-Directory mode 0700, file mode 0600. Not available without `fcntl` (Windows): spilling then fails and
-the events are reported as dropped.
+Durability: the file is fsynced before its rename, the directory after it, and each frame after it is
+appended, so a power loss does not turn a renamed file into an empty one that is deleted unsent.
+
+Directory mode 0700, file mode 0600. Only the spill directory itself is created or tightened to 0700;
+parent directories that `makedirs` creates get the default mode (the files inside stay private). Not
+available without `fcntl` (Windows): spilling then fails and the events are reported as dropped.
 """
 
 from __future__ import annotations
@@ -28,6 +32,7 @@ import hashlib
 import os
 import stat
 import struct
+import time
 from collections.abc import Sequence
 from contextlib import suppress
 from dataclasses import dataclass
@@ -48,7 +53,9 @@ SUFFIX = ".spill"
 TMP_SUFFIX = ".spill.tmp"
 MAX_HEADER_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 64 * MB
+STALE_TMP_S = 60.0  # a younger `.spill.tmp` may be between create and flock in another process
 _LEN = struct.Struct(">I")
+_datasync = getattr(os, "fdatasync", os.fsync)  # no fdatasync on macOS
 _FLAGS = os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
 
 
@@ -134,6 +141,14 @@ def _try_lock(fd: int) -> bool:
     return True
 
 
+def _fsync_dir(directory: str) -> None:
+    fd = os.open(directory, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def _pwrite_all(fd: int, data: bytes, offset: int) -> None:
     view = memoryview(data)
     while view:
@@ -154,6 +169,10 @@ class SpillFile:
         self.header_len = header_len
         self.size = size
         self.offset = header_len  # first frame not yet acknowledged
+        # Orphan upload bookkeeping (sender thread): highest seq seen in the file, and seq ranges the
+        # collector rejected (400), still to be reported in `batch.dropped` before the file is deleted.
+        self.highest = -1
+        self.rejected: list[list[int]] = []
 
     @property
     def pending(self) -> bool:
@@ -174,7 +193,9 @@ class SpillFile:
                 raise OSError("spill file is locked")
             header = orjson.dumps({"destination": dest, "producer": producer}) + b"\n"
             _pwrite_all(fd, header, 0)
+            os.fsync(fd)
             os.rename(tmp, path)
+            _fsync_dir(directory)
         except BaseException:
             os.close(fd)
             with suppress(OSError):
@@ -224,6 +245,7 @@ class SpillFile:
             raise SpillFullError("spill full")
         try:
             _pwrite_all(self.fd, frame, self.size)
+            _datasync(self.fd)
         except BaseException:
             with suppress(OSError):
                 os.ftruncate(self.fd, self.size)
@@ -231,22 +253,35 @@ class SpillFile:
         self.size += len(frame)
 
     def read(self, max_events: int) -> Chunk | None:
-        """Read whole frames from `offset` until at least `max_events` events or the end. None when no
-        complete frame is left (a crash can leave a torn last frame; it is ignored)."""
+        """Read whole frames from `offset`, at most `max_events` events (a single larger frame, written
+        with a bigger batch size, comes alone). A frame whose payload cannot be decoded is skipped; the
+        chunk may then hold no events and only move `end`. None when no complete frame is left (a crash
+        can leave a torn last frame; it is ignored). SpillCorruptError when the next frame length is
+        impossible: nothing after it can be located."""
         events: list[tuple[int, bytes]] = []
         highest, dropped, pos = -1, [], self.offset
-        while pos + _LEN.size <= self.size and len(events) < max_events:
+        while pos + _LEN.size <= self.size:
             (n,) = _LEN.unpack(os.pread(self.fd, _LEN.size, pos))
-            if n > MAX_FRAME_BYTES:
-                raise SpillCorruptError("bad spill frame")
+            if n == 0 or n > MAX_FRAME_BYTES:
+                if pos == self.offset:
+                    raise SpillCorruptError("bad spill frame length")
+                break  # deliver what came before it; the next read raises
             if pos + _LEN.size + n > self.size:
                 break  # torn frame at the end
             data = os.pread(self.fd, n, pos + _LEN.size)
             if len(data) != n:
                 break
-            more, h, d = _decode_frame(data)
+            try:
+                more, h, d = _decode_frame(data)
+            except SpillCorruptError:
+                pos += _LEN.size + n  # skip the damaged frame, keep the rest of the file
+                continue
+            if events and len(events) + len(more) > max_events:
+                break
             events.extend(more)
             highest, dropped, pos = max(highest, h), d, pos + _LEN.size + n
+            if len(events) >= max_events:
+                break
         if pos == self.offset:
             return None
         return Chunk(events, highest, dropped, pos)
@@ -281,6 +316,11 @@ def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
         if path == own:
             continue
         if name.endswith(TMP_SUFFIX):
+            try:
+                if time.time() - os.lstat(path).st_mtime < STALE_TMP_S:
+                    continue  # may be another process between create and flock
+            except FileNotFoundError:
+                continue
             stale = SpillFile.adopt(path)
             if stale is not None:
                 stale.close(unlink=True)

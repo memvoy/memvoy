@@ -8,9 +8,11 @@ import random
 import signal
 import socket
 import stat
+import struct
 import subprocess
 import sys
 import textwrap
+import threading
 from pathlib import Path
 
 import pytest
@@ -251,11 +253,15 @@ def test_orphan_without_a_valid_header_is_deleted_unsent(collector, tmp_path, he
     path = write_orphan(spill_dir, header, b"\x00\x00\x00\x05abcde")
     stale = spill_dir / "01STALE00000000000000000AA.spill.tmp"
     stale.write_bytes(b"{}\n")
+    old = stale.stat().st_mtime - _spill.STALE_TMP_S - 1
+    os.utime(stale, (old, old))
+    young = spill_dir / "01YOUNG00000000000000000AA.spill.tmp"  # maybe between create and flock
+    young.write_bytes(b"")
     p = make(collector.url, spill_dir)
     p.start()
     try:
         eventually(lambda: not path.exists() and not stale.exists())
-        assert collector.batches == []
+        assert collector.batches == [] and young.exists()
     finally:
         p.stop()
 
@@ -288,6 +294,162 @@ def test_orphan_of_another_token_is_left_for_its_owner(collector, tmp_path):
         found.close(unlink=False)
     finally:
         p.stop()
+
+
+def seq_event(seq: int) -> tuple[int, bytes]:
+    return seq, json.dumps(dict(event(seq), seq=seq), separators=(",", ":")).encode()
+
+
+def own_orphan(spill_dir: Path, donor: _producer.Producer, frames: list[bytes]) -> Path:
+    """An orphan written with the test token, holding `frames` (encoded, or raw bytes)."""
+    header = {"destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    return write_orphan(spill_dir, json.dumps(header).encode() + b"\n", b"".join(frames))
+
+
+def frame_of(seqs: range, highest: int = 29) -> bytes:
+    return _spill.encode_frame(zstandard.ZstdCompressor(), [seq_event(s) for s in seqs], highest, [])
+
+
+def uploaded(collector: Collector, producer_id: str) -> list[int]:
+    return sorted(
+        e["seq"]
+        for b in collector.batches
+        if b["_status"] == 202 and b["producer"]["id"] == producer_id
+        for e in b["events"]
+    )
+
+
+def test_replay_chunks_never_exceed_the_batch_size(tmp_path):
+    """Frames of 299 and 500 events with MEMVOY_BATCH_EVENTS=500 replay as two batches, not one of 799
+    (over the batch.json limit of 500, which a collector rejects)."""
+    spill_dir = tmp_path / "spill"
+    donor = make("http://127.0.0.1:9", tmp_path / "unused", batch_events=500)
+    sizes = [299, 500, 1, 600, 2]  # 600: a frame written by a producer with a bigger batch size
+    frames, start = [], 0
+    for n in sizes:
+        frames.append(frame_of(range(start, start + n), start + n - 1))
+        start += n
+    path = own_orphan(spill_dir, donor, frames)
+    found = _spill.find_orphan(str(spill_dir), None, donor._destination())
+    assert found is not None and found.path == str(path)
+    got = []
+    while (chunk := found.read(500)) is not None:
+        got.append(len(chunk.events))
+        found.advance(chunk.end)
+    found.close(unlink=False)
+    assert got == [299, 500, 1, 600, 2]
+
+
+DAMAGED = {
+    "undecodable": struct.pack(">I", 5) + b"xxxxx",
+    "wrong-shape": (lambda z: struct.pack(">I", len(z)) + z)(
+        zstandard.ZstdCompressor().compress(
+            b'{"highest_seq_assigned":1,"dropped":[],"events":[{"no_seq":1}]}'
+        )
+    ),
+}
+
+
+@pytest.mark.parametrize("bad", DAMAGED.values(), ids=DAMAGED.keys())
+def test_damaged_frame_is_skipped_and_the_rest_uploaded(collector, tmp_path, bad):
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), bad, frame_of(range(20, 30))])
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        assert uploaded(collector, ORPHAN_ID) == [*range(0, 10), *range(20, 30)]
+    finally:
+        p.stop()
+
+
+@pytest.mark.parametrize("length", [0, 2**31], ids=["zero", "huge"])
+def test_impossible_frame_length_keeps_the_frames_before_it(collector, tmp_path, length):
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(
+        spill_dir, donor, [frame_of(range(0, 10)), struct.pack(">I", length), frame_of(range(20, 30))]
+    )
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        assert uploaded(collector, ORPHAN_ID) == list(range(10))  # nothing after it can be located
+    finally:
+        p.stop()
+
+
+def test_orphan_split_by_413_is_kept_until_every_half_is_delivered(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(spill_dir, donor, [frame_of(range(0, 10))])
+    collector.script.extend([(413, {}, b""), (503, {"Retry-After": "0"}, b"")])
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        assert set(uploaded(collector, ORPHAN_ID)) == set(range(10))  # a resent half is a duplicate
+    finally:
+        p.stop()
+
+
+def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), frame_of(range(10, 20))])
+    collector.script.append((400, {}, b'{"error":"schema_invalid"}'))
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
+        assert [b["_status"] for b in mine] == [400, 202]
+        assert mine[1]["events"] == [] and mine[1]["batch"]["dropped"] == [[0, 19]]
+        assert mine[1]["batch"]["highest_seq_assigned"] == 29
+    finally:
+        p.stop()
+
+
+def test_spill_replays_while_live_traffic_continues(collector, tmp_path):
+    """Replay shares the line with steady live traffic: 500 spilled events at the 200 events/s cap
+    take about 2.5 s even though no flush ever finds the live queue empty."""
+    p = make(collector.url, tmp_path / "spill", flush_ms=50)
+    for i in range(500):
+        p.capture(event(i))
+    while events := p._take():
+        p._spill_batch(_producer._Batch(events))
+    stop = threading.Event()
+
+    def live() -> None:
+        i = 500
+        while not stop.is_set():
+            p.capture(event(i))
+            i += 1
+            stop.wait(0.02)  # about 50 events/s
+
+    t = threading.Thread(target=live)
+    t.start()
+    p.start()
+    try:
+        eventually(lambda: set(range(500)) <= set(uploaded(collector, p.id)), 6.0)
+        assert any(s >= 500 for s in uploaded(collector, p.id))
+    finally:
+        stop.set()
+        t.join()
+        p.stop()
+
+
+def test_spill_file_and_frames_are_synced_to_disk(tmp_path, monkeypatch):
+    synced: list[str] = []
+    real_fsync = os.fsync
+    monkeypatch.setattr(os, "fsync", lambda fd: (synced.append("fsync"), real_fsync(fd))[1])
+    monkeypatch.setattr(_spill, "_datasync", lambda fd: synced.append("data"))
+    spill = _spill.SpillFile.create(str(tmp_path / "spill"), {"id": ORPHAN_ID}, "dest")
+    assert synced == ["fsync", "fsync"]  # the file before its rename, the directory after it
+    spill.append(frame_of(range(3)), 1 << 20, str(tmp_path / "spill"))
+    assert synced[-1] == "data"
+    spill.close(unlink=True)
 
 
 def test_frame_roundtrip():
