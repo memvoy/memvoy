@@ -33,6 +33,7 @@ import json
 import logging
 import os
 import random
+import re
 import signal
 import socket
 import ssl
@@ -80,6 +81,7 @@ MAX_DEFERRED_CHARS = 16 * 1024 * 1024  # text waiting for sender-side hashing (s
 REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
 FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
+_SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.json producer.sdk
 SPILL_GRACE_S = 2.0  # at exit, after the send budget: time left to write the rest to the spill file
 
 
@@ -139,7 +141,9 @@ class Response:
 class HttpTransport:
     """One keep-alive connection to the collector, used only by the sender thread."""
 
-    def __init__(self, settings: Settings, deadline_s: float = REQUEST_DEADLINE_S) -> None:
+    def __init__(
+        self, settings: Settings, deadline_s: float = REQUEST_DEADLINE_S, user_agent: str = SDK_NAME
+    ) -> None:
         """Cheap: parses the endpoint only. The TLS context (which reads CA files) is built on the
         first connect, on the sender thread (P5)."""
         assert settings.endpoint is not None and settings.token is not None
@@ -152,7 +156,7 @@ class HttpTransport:
             "Authorization": "Bearer " + settings.token,
             "Content-Type": CONTENT_TYPE,
             "Content-Encoding": "zstd",
-            "User-Agent": SDK_NAME,
+            "User-Agent": user_agent,
         }
         self._tls_ca = settings.tls_ca
         self._ssl: ssl.SSLContext | None = None
@@ -290,7 +294,8 @@ class Producer:
         """`kind` and `sdk` go in the batch `producer` header: a connector instance is its own producer
         (design 10.1) with kind "connector" and no agent."""
         assert settings.enabled and settings.hasher is not None
-        assert kind in ("sdk", "connector")
+        if kind not in ("sdk", "connector") or not _SDK_LABEL.fullmatch(sdk):
+            raise ValueError("bad producer kind or sdk label")
         self.id = new_ulid()
         self.kind = kind
         self._sdk = sdk
@@ -413,6 +418,15 @@ class Producer:
             if self._thread.is_alive():
                 return
         self._close_files()
+
+    def wait_for_room(self, timeout: float) -> bool:
+        """Block until the queue has room for one more event (connectors, which may wait; the SDK
+        hot path never calls this). False after `timeout` s without room."""
+        with self._done:
+            return self._done.wait_for(
+                lambda: self._closing or len(self._queue) + self._in_flight < self._capacity,
+                max(0.0, timeout),
+            )
 
     def flush(self, timeout: float = 0.5) -> bool:
         """Send what is queued now and wait up to `timeout` s. True when every event captured so far
@@ -857,7 +871,7 @@ class Producer:
         self._last_send = time.monotonic()
         self._probe = False
         if self._transport is None:
-            self._transport = HttpTransport(self._settings)
+            self._transport = HttpTransport(self._settings, user_agent=self._sdk)
         try:
             resp = self._transport.post(self._compressor.compress(self._body(batch)), until)
         except (OSError, http.client.HTTPException) as exc:

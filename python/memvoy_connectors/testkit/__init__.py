@@ -30,6 +30,7 @@ class Harness(ABC):
 
     hasher: Hasher
     scopes: list[Mapping[str, str]]  # two distinct scopes the store supports, as discover() reports them
+    read_only_errors: tuple[type[BaseException], ...]  # how the store refuses a read-only write
 
     @abstractmethod
     def connector(self, throttle: Throttle | None = None) -> Connector:
@@ -85,14 +86,16 @@ def versions(observations: list[Observation]) -> dict[str, str]:
     }
 
 
-class ConnectorContract:
+class ConnectorContract(ABC):
     """Mixin of contract tests. Every event a test sees is passed to `validate`."""
 
-    def make_harness(self) -> Harness:
-        raise NotImplementedError
+    @abstractmethod
+    def make_harness(self) -> Harness: ...
 
+    @abstractmethod
     def validate(self, event: Mapping[str, object], schema: str) -> None:
-        """Check `event` against schemas/v1 (`schema` is "connector-manifest" or an event kind)."""
+        """Check `event` against schemas/v1 (`schema` is "connector-manifest" or an event kind);
+        raise on failure."""
 
     @contextlib.contextmanager
     def _harness(self) -> Iterator[Harness]:
@@ -105,6 +108,7 @@ class ConnectorContract:
     def _check(self, observations: list[Observation]) -> list[Observation]:
         for o in observations:
             assert o.event["kind"] == o.kind and "seq" not in o.event
+            assert "producer_ulid" not in o.event  # the host's emitter adds it to gaps
             orjson.dumps(o.event)
             self.validate(o.event, o.kind)
         return observations
@@ -173,9 +177,10 @@ class ConnectorContract:
 
     def test_read_only_credential_cannot_write(self) -> None:
         with self._harness() as h:
+            assert h.read_only_errors, "the harness must name the store's refusal error"
             try:
                 h.write_with_read_credentials()
-            except Exception:  # noqa: BLE001 - any refusal by the store passes
+            except h.read_only_errors:
                 return
             raise AssertionError("a write with the read-only credential succeeded")
 
@@ -323,6 +328,7 @@ class FakeHarness(Harness):
         self.hasher = hasher
         self.store = FakeStore()
         self.scopes = [{"user_id": "alpha"}, {"user_id": "beta"}]
+        self.read_only_errors = (PermissionError,)
 
     def connector(self, throttle: Throttle | None = None) -> FakeConnector:
         return FakeConnector({"store": self.store}, {"token": "ro"}, self.hasher, throttle)

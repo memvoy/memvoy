@@ -39,21 +39,22 @@ class Capabilities:
 
 @dataclass(frozen=True)
 class ScopeInfo:
-    native: Mapping[str, str]  # e.g. {"user_id": "engineering"}; sent as {v, h} pairs
+    native: Mapping[str, str] = field(repr=False)  # e.g. {"user_id": "engineering"}; sent as {v, h}
     est_count: int | None = None
 
 
 @dataclass(frozen=True)
 class Record:
-    """One memory version as read from the store. Transient: never persisted, and `text` is left out
-    of repr (and so of str, logs and tracebacks that format the record)."""
+    """One memory version as read from the store. Transient: never persisted. Every field is left out
+    of repr (and so of str, logs and tracebacks that format the record): text, and values that the
+    wire carries only hashed (a personal author) or only in the native table (ids, scope values)."""
 
-    native_id: str
+    native_id: str = field(repr=False)
     text: str = field(repr=False)
-    native_version_ref: str | None = None
-    store_ts: str | None = None
-    store_author: str | None = None  # store-native author; personal ones are sent as a keyed hash
-    scope: Mapping[str, str] = field(default_factory=dict)
+    native_version_ref: str | None = field(default=None, repr=False)
+    store_ts: str | None = field(default=None, repr=False)
+    store_author: str | None = field(default=None, repr=False)  # personal ones are sent as a keyed hash
+    scope: Mapping[str, str] = field(default_factory=dict, repr=False)
 
 
 @dataclass(frozen=True)

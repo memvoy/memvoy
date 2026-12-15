@@ -50,6 +50,7 @@ def builder(kind: str = "mem0") -> Builder:
     return Builder(HASHER, kind, f"pgvector:{HASHER.host_exact('db:5432/app')}:{HASHER.native('memories')}")
 
 
+T0 = "2026-12-12T15:00:00.000000Z"
 RECORD = Record(
     "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
     f"First sentence of the memory. {CANARY}",
@@ -71,7 +72,10 @@ def test_version_observed_hashes_like_the_sdk_and_validates():
     assert e["store_author"] == HASHER.native("jane@example.invalid")  # personal author: hash only
     assert (obs.id_hash, obs.native_value) == (e["native_id"]["h"], RECORD.native_id)  # type: ignore[index]
     wire = json.dumps(e)
-    assert CANARY not in wire and "jane@" not in wire and CANARY not in repr(RECORD) + repr(obs)
+    assert CANARY not in wire and "jane@" not in wire
+    reprs = repr(RECORD) + repr(obs) + repr(ScopeInfo({"user_id": "engineering"}, 3))
+    for value in (CANARY, "jane@", "engineering", RECORD.native_id, "07:02"):
+        assert value not in reprs
 
 
 def test_non_personal_author_is_a_native_pair_and_bad_refs_are_dropped():
@@ -95,6 +99,10 @@ def test_non_personal_author_is_a_native_pair_and_bad_refs_are_dropped():
         ("yesterday", None),
         (1734000000, None),
         ("", None),
+        ("2026-12-12 15:02:13", "2026-12-12T15:02:13.000000Z"),
+        ("2026-12-12T15:02:13+0000", None),  # 3.11+ fromisoformat takes these; one form on every version
+        ("20261212T150213Z", None),
+        ("2026-12-12T15:02:13.1234567Z", None),
     ],
 )
 def test_utc_ts(value, expected):
@@ -145,6 +153,52 @@ def test_unbuildable_input_raises_without_the_value(call):
     assert CANARY not in str(info.value) and "xxxx" not in str(info.value)
 
 
+@pytest.mark.parametrize(
+    "call",
+    [
+        lambda b: b.reconcile_done(started_at=T0, ended_at=T0, seen=-1, absent=0),
+        lambda b: b.reconcile_done(started_at=T0, ended_at=T0, seen=1, absent=True),
+        lambda b: b.reconcile_done(started_at="soon", ended_at=T0, seen=1, absent=0),
+        lambda b: b.gap("poll_window", count_exact=1.5),
+        lambda b: b.gap("poll_window", count_max=2**53),
+        lambda b: b.version_observed(
+            RECORD,
+            observation="poll",
+            precision="exact",
+            history="none",
+            run={"ref": "a b", "link_source": "explicit"},
+        ),
+        lambda b: b.version_observed(
+            RECORD,
+            observation="poll",
+            precision="exact",
+            history="none",
+            run={"ref": "r1", "link_source": "guess"},
+        ),
+        lambda b: b.version_observed(
+            RECORD,
+            observation="poll",
+            precision="exact",
+            history="none",
+            run={"ref": "r1", "link_source": "explicit", "x": "y"},
+        ),
+    ],
+)
+def test_pass_through_values_are_checked_before_they_can_cost_a_batch(call):
+    with pytest.raises(ValueError):
+        call(builder())
+
+
+def test_valid_run_is_sent_and_a_bad_estimate_is_left_out():
+    b = builder()
+    run = {"ref": "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB", "link_source": "explicit"}
+    e = b.version_observed(RECORD, observation="poll", precision="exact", history="none", run=run).event
+    check(e, "version.observed")
+    assert e["run"] == run
+    for est in (True, -1, 1.5, 2**53):
+        assert "est_count" not in b.store_observed(ScopeInfo({"user_id": "x"}, est)).event  # type: ignore[arg-type]
+
+
 def test_builder_rejects_unknown_store_kind_and_bad_ref():
     with pytest.raises(ValueError):
         Builder(HASHER, "redis", "x:y:z")
@@ -184,13 +238,68 @@ def test_emitter_is_its_own_connector_producer(tmp_path, monkeypatch):
             assert producer["kind"] == "connector" and "agent" not in producer
             assert producer["sdk"] == f"memvoy-connectors/{memvoy_connectors.__version__}"
             assert [e["seq"] for e in batch["events"]] == [0, 1]  # own seq per instance
+            assert batch["events"][1]["producer_ulid"] == producer["id"]  # the collector requires it on gaps
         assert {b["producer"]["id"] for b in collector.batches} == {em.producer_id for em in emitters}
         assert {h["Authorization"] for h in collector.headers} == {"Bearer tok-0", "Bearer tok-1"}
+        assert {h["User-Agent"] for h in collector.headers} == {
+            f"memvoy-connectors/{memvoy_connectors.__version__}"
+        }
         assert CANARY not in json.dumps(collector.batches)
         for em in emitters:
             em.shutdown(1.0)
     finally:
         collector.server.shutdown()
+
+
+def emitter(collector: Collector, tmp_path: Path, **kw: object) -> Emitter:
+    em = Emitter(endpoint=collector.url, token="tok", hmac_key=KEY, spill_dir=str(tmp_path), **kw)  # type: ignore[arg-type]
+    em._producer._flush_s = 0.01
+    return em
+
+
+def test_flush_is_false_when_the_collector_refused_a_batch(tmp_path):
+    collector = Collector()
+    collector.script = [(400, {}, b'{"error": "kind_not_allowed"}')]
+    try:
+        em = emitter(collector, tmp_path)
+        em.capture(builder().gap("poll_window", count_exact=1))
+        assert em.flush(5.0) is False  # the host must not commit its cursor
+        em.capture(builder().gap("poll_window", count_exact=2))
+        assert em.flush(5.0) is True  # the drop was reported once; later events are fine
+        em.shutdown(1.0)
+    finally:
+        collector.server.shutdown()
+
+
+def test_capture_waits_for_room_instead_of_dropping(tmp_path):
+    collector = Collector()
+    collector.body_delays = [0.05] * 20
+    try:
+        em = emitter(collector, tmp_path)
+        em._producer._capacity = 2
+        for i in range(8):
+            em.capture(builder().gap("poll_window", count_exact=i))
+        assert em.flush(10.0) is True
+        assert em.status()["dropped"] == 0 and collector.accepted_seqs() == list(range(8))
+        em.shutdown(1.0)
+        full = emitter(collector, tmp_path / "b", capture_wait_s=0.0)
+        full._producer._capacity = 1
+        full._producer._flush_s = 5.0  # nothing leaves the queue during the test
+        full.capture(builder().gap("poll_window", count_exact=1))
+        full.capture(builder().gap("poll_window", count_exact=2))
+        assert full.flush(5.0) is False  # one event was dropped after the (zero) wait
+        full.shutdown(1.0)
+    finally:
+        collector.server.shutdown()
+
+
+def test_producer_refuses_an_unknown_kind_or_sdk_label(tmp_path):
+    from memvoy import _config, _producer
+
+    settings = _config.resolve({}, {"endpoint": "https://c.test", "token": "t", "hmac_key": KEY})
+    for kw in ({"kind": "server"}, {"sdk": "no version"}):
+        with pytest.raises(ValueError):
+            _producer.Producer(settings, **kw)  # type: ignore[arg-type]
 
 
 def test_emitter_refuses_unusable_settings_without_echoing_them(tmp_path, caplog):

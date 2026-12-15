@@ -28,7 +28,13 @@ PRECISIONS = frozenset({"exact", "coarse"})
 HISTORIES = frozenset({"full", "partial", "none"})
 REF_TOKEN = re.compile(r"[\x21-\x7e]{1,256}")  # defs.json ref_token
 MAX_SCOPE_KEYS = 16  # defs.json scope maxProperties
-_FRACTION = re.compile(r"\.([0-9]{1,6})(?=[+-]|$)")
+RUN_LINKS = frozenset({"explicit", "otel", "framework", "unattributed"})  # defs.json run.link_source
+MAX_UINT53 = 2**53 - 1
+# One accepted form on every Python version (3.11+ fromisoformat accepts more than 3.10's).
+_ISO = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}:[0-9]{2})"
+    r"(?:\.([0-9]{1,6}))?([Zz]|[+-][0-9]{2}:[0-9]{2})?"
+)
 
 
 def utc_ts(value: object) -> str | None:
@@ -37,11 +43,13 @@ def utc_ts(value: object) -> str | None:
     if isinstance(value, datetime):
         parsed = value
     elif isinstance(value, str) and 0 < len(value) <= 64:
-        text = value[:-1] + "+00:00" if value.endswith(("Z", "z")) else value
-        # Python 3.10 parses only 3 or 6 fraction digits.
-        text = _FRACTION.sub(lambda m: "." + m.group(1).ljust(6, "0"), text, count=1)
+        m = _ISO.fullmatch(value)
+        if m is None:
+            return None
+        date, clock, fraction, offset = m.groups()
+        offset = "+00:00" if offset in ("Z", "z") else offset or ""
         try:
-            parsed = datetime.fromisoformat(text)
+            parsed = datetime.fromisoformat(f"{date}T{clock}.{(fraction or '').ljust(6, '0')}{offset}")
         except ValueError:
             return None
     else:
@@ -59,6 +67,19 @@ def _when(value: object) -> str:
     if ts is None:
         raise ValueError("not a timestamp")
     return ts
+
+
+def _uint(value: object, what: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or not 0 <= value <= MAX_UINT53:
+        raise ValueError(f"{what} must be a non-negative integer")
+    return value
+
+
+def _run(run: Mapping[str, str]) -> dict[str, str]:
+    ref, link = run.get("ref"), run.get("link_source")
+    if set(run) != {"ref", "link_source"} or not isinstance(ref, str) or not REF_TOKEN.fullmatch(ref):
+        raise ValueError("run must be {ref, link_source} with a ref token")
+    return {"ref": ref, "link_source": _check(str(link), RUN_LINKS, "run link source")}
 
 
 def _check(value: str, allowed: frozenset[str], what: str) -> str:
@@ -121,7 +142,7 @@ class Builder:
         native_id = self.native(record.native_id)
         event = self._event("version.observed")
         if run is not None:
-            event["run"] = dict(run)
+            event["run"] = _run(run)
         scope = self.scope(record.scope)
         if scope:
             event["scope"] = scope
@@ -165,8 +186,9 @@ class Builder:
             scoped = self.scope(scope.native)
             if scoped:
                 event["scope"] = scoped
-            if scope.est_count is not None and scope.est_count >= 0:
-                event["est_count"] = scope.est_count
+            est = scope.est_count
+            if isinstance(est, int) and not isinstance(est, bool) and 0 <= est <= MAX_UINT53:
+                event["est_count"] = est  # an estimate: left out rather than refused
         if manifest is not None:
             event["manifest"] = dict(manifest)
         return Observation("store.observed", event)
@@ -186,7 +208,12 @@ class Builder:
         if scoped:
             event["scope"] = scoped
         event.update(
-            {"started_at": _when(started_at), "ended_at": _when(ended_at), "seen": seen, "absent": absent}
+            {
+                "started_at": _when(started_at),
+                "ended_at": _when(ended_at),
+                "seen": _uint(seen, "seen"),
+                "absent": _uint(absent, "absent"),
+            }
         )
         event["status"] = "ok" if error is None else "error"
         if error is not None:
@@ -202,13 +229,15 @@ class Builder:
         time_from: str | datetime | None = None,
         time_to: str | datetime | None = None,
     ) -> Observation:
-        """A connector's own known loss (design 10.6). Times are ISO strings or datetimes (naive = UTC)."""
+        """A connector's own known loss (design 10.6). Times are ISO strings or datetimes (naive = UTC).
+        `producer_ulid` is added by `Emitter.capture`: the collector accepts a connector gap only when it
+        names the sending producer, which a connector never sees."""
         event: dict[str, object] = {"kind": "gap", "ts": self._clock(), "source": "connector"}
         event["reason"] = _check(reason, CONNECTOR_GAPS, "gap reason")
         if count_exact is not None:
-            event["count_exact"] = count_exact
+            event["count_exact"] = _uint(count_exact, "count_exact")
         if count_max is not None:
-            event["count_max"] = count_max
+            event["count_max"] = _uint(count_max, "count_max")
         if time_from is not None:
             event["time_from"] = _when(time_from)
         if time_to is not None:
@@ -221,7 +250,10 @@ class Emitter:
     `producer.kind` "connector" and no process-wide state (several emitters share one process).
 
     Spill files go to `spill_dir`; a restarted instance with the same token uploads what a dead one
-    left there. Raises ValueError (with a constant reason code) when the settings are unusable."""
+    left there. Raises ValueError (with a constant reason code) when the settings are unusable.
+
+    Unlike the SDK hot path, `capture` waits for room when the queue is full (up to `capture_wait_s`),
+    and `flush` reports drops, so the host never commits a cursor past an event that was lost."""
 
     def __init__(
         self,
@@ -232,6 +264,7 @@ class Emitter:
         spill_dir: str,
         tls_ca: str | None = None,
         transport: _producer.HttpTransport | None = None,
+        capture_wait_s: float = 60.0,
     ) -> None:
         overrides: dict[str, object] = {
             "endpoint": endpoint,
@@ -248,6 +281,8 @@ class Emitter:
             settings, transport=transport, kind="connector", sdk=CONNECTORS_SDK
         )
         self._producer.start()
+        self._capture_wait_s = capture_wait_s
+        self._dropped_mark = 0
 
     def __repr__(self) -> str:
         return f"<Emitter producer={self._producer.id}>"
@@ -257,13 +292,24 @@ class Emitter:
         return self._producer.id
 
     def capture(self, item: Observation | dict[str, object]) -> None:
-        """Queue one built observation (it gets the next seq). Never blocks on the network."""
-        event = item.event if isinstance(item, Observation) else item
-        self._producer.capture(dict(event))
+        """Queue one built observation (it gets the next seq). Waits while the queue is full; after
+        `capture_wait_s` the event is dropped and the next `flush` returns False."""
+        event = dict(item.event if isinstance(item, Observation) else item)
+        if event.get("kind") == "gap":
+            event["producer_ulid"] = self._producer.id
+        self._producer.wait_for_room(self._capture_wait_s)
+        self._producer.capture(event)
 
     def flush(self, timeout: float = 0.5) -> bool:
-        """True when everything captured so far is accepted by the collector."""
-        return self._producer.flush(timeout)
+        """True when everything captured so far is accepted by the collector and no event captured
+        since the previous flush was dropped (queue or spill full, or a batch the collector refused).
+        On False the host must not commit its cursor: it re-reads from the last committed one."""
+        accepted = self._producer.flush(timeout)
+        dropped = self._producer.dropped_total
+        if dropped != self._dropped_mark:
+            self._dropped_mark = dropped
+            return False
+        return accepted
 
     def shutdown(self, timeout: float | None = None) -> None:
         self._producer.shutdown(timeout)
