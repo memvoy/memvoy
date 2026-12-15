@@ -33,3 +33,7 @@ class SpillFullError(MemvoyError):
 
 class SpillCorruptError(MemvoyError, ValueError):
     """A spill file has a bad header or frame; the rest of it cannot be trusted."""
+
+
+class NotUtf8Error(MemvoyError, ValueError):
+    """A memory file is not valid UTF-8, so it has no sections."""

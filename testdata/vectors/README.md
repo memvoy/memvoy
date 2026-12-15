@@ -14,7 +14,8 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `entry/` | Salted payload hash, entry hash, chain links, edge values (§7.2) | Go, Python |
 | `merkle/` | RFC 6962 root and compact range for tree sizes 0-33 (§7.5, PC-11) | Go (plus `x/mod/sumdb/tlog`), Python |
 | `note/` | C2SP checkpoint body signed as a C2SP signed note (Ed25519) (§7.5) | Go (`x/mod/sumdb/note`), Python |
-| `store_ref/` | Mem0 `store.ref` natural key and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
+| `store_ref/` | `store.ref` natural key (Mem0 stores and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
+| `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 
 ## Rules
@@ -100,6 +101,21 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   pgvector URI, a missing host is `unparsed`, and everything after the authority is dropped, giving
   `<host>:<port>`. A path gives `path:` plus the absolute, normalized path (`os.path.abspath`:
   relative to the working directory, `.` and `..` resolved, repeated `/` collapsed except a leading `//`).
+- `git` (a repository; config `url` = the `origin` remote URL, collection default `files`): no URL gives
+  `default`. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
+  gives `path:` plus the strictly percent-decoded path normalized by `os.path.normpath` (no other
+  `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
+  or `git` (9418); anything else is `unparsed`. Its authority follows the pgvector URI rules (a missing
+  host is `unparsed`); the port is dropped when it is the scheme default, otherwise kept as `host:port`;
+  the path runs to the first `?` or `#`. Without `://`: a URL starting with `/` gives `path:` plus the
+  `os.path.normpath` of it; otherwise it is scp form `[user@]host:path`, where the part before the first
+  `:` contains no `/` and does not start with `[`, the host is the text after its last `@` (non-empty),
+  and the path contains no `@` (else `unparsed`, covering relative paths and `user:password@host:path`).
+  The repository path is split on `/`, empty segments dropped, one `.git` suffix removed from the last
+  segment; no segment left, or a segment that is empty, `.` or `..`, gives `unparsed`. Endpoint
+  `<host>[:<port>]/<segments joined by "/">`, case kept, so `git@github.com:o/r.git` and
+  `https://user:token@github.com/o/r` are both `github.com/o/r`. The user and password are never part of
+  the endpoint.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different
@@ -108,6 +124,30 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   the computed shape `^[a-z0-9_]{1,32}:k<kid>:<43 base64url>:k<kid>:<43 base64url>$` (kid 1-9999 without
   leading zeros, canonical base64url of 32 bytes). Any other whitespace or shape is invalid
   (`invalid_overrides` must be rejected). A collection without a pair uses the computed ref.
+
+**Sections (§9.3, DECISIONS 2026-12-15).** A memory file is split into sections; each section is one memory
+with `native_id = <path> "#" <slug>`, where the path is repo-relative POSIX, as given.
+- *Text*: the file bytes must be UTF-8 (`must_reject`: the file is skipped). Drop one leading U+FEFF, replace
+  every `\r\n` with `\n`, then split lines on `\n` only (a lone `\r` is an ordinary character).
+- *Fences*: outside a fence, a line of 0-3 spaces, then 3 or more `` ` `` or 3 or more `~`, then any text,
+  opens a fence, except that a backtick fence's remaining text may not contain `` ` ``. The fence closes at a
+  later line of 0-3 spaces, then at least as many of the same character, then only spaces and tabs;
+  an unclosed fence runs to the end of the file. The opening and closing lines are fenced lines.
+- *Headings*: a line outside a fence that is 0-3 spaces, then 1-6 `#`, then either the end of the line or
+  at least one space or tab. Its text is the rest with spaces and tabs stripped from both ends, after which
+  a final run of `#` that is the whole text or follows a space or tab is removed, and spaces and tabs are
+  stripped from the end again (`# A #` is `A`, `# A#` is `A#`, `### ###` is empty). Nothing else is a
+  heading: not Setext underlines, not `#` inside block quotes or lists, not 4-space-indented lines.
+- *Sections*: each heading line through the line before the next heading of any level (level = number of
+  `#`), and the preamble (lines before the first heading, level 0) when it is not empty. A section's text
+  is its lines joined with `\n`, then trailing spaces, tabs and `\n` removed.
+- *Slug*: the heading text with ASCII `A`-`Z` lowercased (no other case change), each space replaced by
+  `-`, and every character dropped except `-`, `_` and those whose Unicode 15.1.0 general category starts
+  with `L`, `M` or `N`. Repeats, in file order: the slug `""` is always taken by the preamble (present or
+  not); a slug already taken becomes `<slug>-<n>` with `n` counting up from that base's last `n` (starting
+  at 1) until the result is not taken. GitHub's anchors match for ASCII headings.
+- *Hashes*: `content_hash` = `content` keyed hash of the section text; `native_hash` = `native` keyed hash
+  of the native id (exact UTF-8, as every keyed hash). `store.ref` of the repository: provider `git` above.
 
 **Entries (§7.2).** `payload_hash = SHA-256(0x02 ‖ salt ‖ JCS(payload))`,
 `entry_hash = SHA-256(0x00 ‖ JCS(entry_object))`, `prev_hash` of seq 0 = 64 zeros, `at` is UTC with exactly six
