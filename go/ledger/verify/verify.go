@@ -19,6 +19,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"time"
 
 	"github.com/memvoy/memvoy/go/ledger"
 	"github.com/memvoy/memvoy/go/ledger/anchor"
@@ -210,7 +211,9 @@ type Options struct {
 	// Unanchored are checkpoints that were never anchored (e.g. from the
 	// database). Like Checkpoints, except that one signed before a
 	// ledger.restore and covering re-issued seqs may disagree with the new
-	// history: it is counted as lost, not failed (§7.11).
+	// history: it is counted as lost, not failed (§7.11). Only the latest
+	// restore before the checkpoint's tree size is consulted; losses that
+	// only an earlier restore explains fail closed.
 	Unanchored [][]byte
 	// Trusted are the keys valid at the start: the trust.json pin when
 	// verifying from seq 0, or the keys a previous full run reached when
@@ -493,10 +496,17 @@ func (v *run) checkpointAt(c checkpoint) (matched bool, err error) {
 
 // lost reports whether a checkpoint that disagrees with the history belongs
 // to the history a recorded restore lost (§7.11): never anchored, covering
-// re-issued seqs, and signed before the restore.
+// re-issued seqs, and signed before the restore. Checkpoint times have
+// whole seconds, so it must be signed before the second the restore entry
+// was written in; one from that same second is never acknowledged.
+//
+// Only the latest restore seen so far is consulted. A lost checkpoint that
+// only an earlier restore could explain fails closed (checkpoint_mismatch):
+// supply the unanchored checkpoints of one restore at a time, or verify
+// From an anchor after the earlier restore.
 func (v *run) lost(c checkpoint, cp ledger.Checkpoint) bool {
 	r := v.restore
-	if c.anchored || r == nil || cp.Size <= r.reissuedFrom || !cp.Time.Before(r.at) {
+	if c.anchored || r == nil || cp.Size <= r.reissuedFrom || !cp.Time.Before(r.at.Truncate(time.Second)) {
 		return false
 	}
 	r.res.LostCheckpoints++

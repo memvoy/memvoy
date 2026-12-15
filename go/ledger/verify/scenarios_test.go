@@ -352,6 +352,7 @@ type restoreFixture struct {
 	k                          testledger.Key
 	export                     []byte
 	cp20, lost30, cp36, late30 []byte
+	sameSecond30               []byte
 	plainFork                  []byte
 }
 
@@ -374,7 +375,10 @@ func restoreLedger(t *testing.T) restoreFixture {
 	ok(t, plain.Fill(10))
 	f.plainFork = plain.Export()
 	restored := base.Clone()
-	restored.SetClock(t0.Add(24 * time.Hour))
+	// The restore entry is written half a second into its second; a lost
+	// checkpoint stamped with that same second may be later than it.
+	restored.SetClock(t0.Add(24*time.Hour + 500*time.Millisecond))
+	f.sameSecond30 = must(old.Sign(f.k, t0.Add(24*time.Hour+900*time.Millisecond)))
 	ok(t, restored.Add("ledger.restore", restoreDoc(25, base.Hash(), 20, 25)))
 	ok(t, restored.Fill(10))
 	f.cp36 = must(restored.Sign(f.k, t0.Add(25*time.Hour)))
@@ -434,6 +438,7 @@ func TestRestoreTampering(t *testing.T) {
 			return o
 		}(), verify.CodeCheckpointMismatch, 30},
 		{"lost checkpoint signed after the restore", r.export, r.opts(t, r.late30), verify.CodeCheckpointMismatch, 30},
+		{"lost checkpoint signed in the restore's second, after it", r.export, r.opts(t, r.sameSecond30), verify.CodeCheckpointMismatch, 30},
 		{"divergence without a restore entry", r.plainFork, verify.Options{Trusted: vs(t, r.k), Origin: testledger.Origin, Checkpoints: [][]byte{r.cp20}, Unanchored: [][]byte{r.lost30}}, verify.CodeCheckpointMismatch, 30},
 		{"divergent anchored checkpoint before the restore point", r.export, func() verify.Options {
 			o := r.opts(t)

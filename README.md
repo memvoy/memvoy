@@ -36,3 +36,5 @@ memvoy-verify --key <verifier key> --origin memvoy.local/<install>/<tenant> --ch
 | 2 | Usage or I/O error |
 | 3 | Consistent, but entries after the last signed checkpoint (or all entries, if none was given) are not proven: anyone holding the export could have produced them. `--allow-unsigned-tail` turns this into 0 |
 
+A ledger that records a database restore (`ledger.restore`) is never reported as `OK`. The status line reads `ACKNOWLEDGED_RESTORE`, a `RESTORE` line names the restore point and the minimum number of unanchored entries lost, and stderr says `acknowledged_restore`. The exit status is 0 only if every entry is signed. A checkpoint that disagrees with the restored history is accepted only if it was never anchored, covers re-issued entries, and was signed before the second the restore was recorded. Only the latest restore is consulted: a lost checkpoint that only an earlier restore explains fails verification (fail closed).
+
