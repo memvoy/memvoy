@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
+from collections.abc import Iterator
 from importlib import resources
 
 import unicodedata2  # type: ignore[import-not-found]  # no type stubs published
@@ -22,6 +23,12 @@ _LINE_BREAK = re.compile("[\n\r\u2028\u2029]")  # after "\r\n" -> "\n"
 _BULLET = re.compile(_WS + "*(?:[-*+\u2022\u2023\u25e6\u25aa\xb7]|[0-9]{1,3}[.)])" + _WS + "+")
 _SENTENCE_END = re.compile("[.!?\u3002\uff01\uff1f]" + _WS + "+")
 _WS_RUN = re.compile(_WS + "+")
+# The same rules for a scan over the whole text: whitespace that cannot cross a line break.
+_WS_IN_LINE = "[\t\x0b\x0c \x85\xa0\u1680\u2000-\u200a\u202f\u205f\u3000]"
+_BULLET_IN_LINE = re.compile(
+    _WS_IN_LINE + "*(?:[-*+\u2022\u2023\u25e6\u25aa\xb7]|[0-9]{1,3}[.)])" + _WS_IN_LINE + "+"
+)
+_SCAN = re.compile("([\n\r\u2028\u2029])|[.!?\u3002\uff01\uff1f]" + _WS_IN_LINE + "+")
 # Characters str.split() treats as whitespace but Unicode White_Space does not (bidi B/S controls).
 # Otherwise str.split() splits on exactly White_Space, which no Unicode version since 6.3 has changed.
 _ASCII_NOT_WS = re.compile("[\x1c-\x1f]")
@@ -60,15 +67,24 @@ def casefold_table() -> dict[int, str]:
 
 def split(text: str) -> list[str]:
     """Lines, minus one leading bullet each, then split after . ! ? (or CJK forms) before whitespace."""
-    pieces: list[str] = []
-    for line in _LINE_BREAK.split(text.replace("\r\n", "\n")):
-        m = _BULLET.match(line)
-        start = m.end() if m else 0
-        for end in _SENTENCE_END.finditer(line, start):
-            pieces.append(line[start : end.start() + 1])  # keep the punctuation, drop the whitespace
-            start = end.end()
-        pieces.append(line[start:])
-    return pieces
+    return list(iter_split(text))
+
+
+def iter_split(text: str) -> Iterator[str]:
+    """`split`, lazily and in one pass: a caller that stops early (256 fingerprints) never scans the
+    rest of the text, even when it has no line break."""
+    text = text.replace("\r\n", "\n")
+    m = _BULLET_IN_LINE.match(text)
+    start = m.end() if m else 0
+    while (m := _SCAN.search(text, start)) is not None:
+        if m.lastindex == 1:  # line break: close the line, skip the next line's bullet
+            yield text[start : m.start()]
+            b = _BULLET_IN_LINE.match(text, m.end())
+            start = b.end() if b else m.end()
+        else:
+            yield text[start : m.start() + 1]  # keep the punctuation, drop the whitespace
+            start = m.end()
+    yield text[start:]
 
 
 def casefold(s: str) -> str:

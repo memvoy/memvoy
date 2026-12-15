@@ -1,0 +1,189 @@
+"""Common event fields and emission for store hooks (design 5.2, 5.4, 9.2, 9.5).
+
+`emit()` adds `ts`, `agent`, `run` and `op_id`, sends `run.start` the first time this producer sees a
+run, and queues the event. `TextJobs` defers content hashes and fingerprints to the sender thread
+(design 9.9: they cost ~14 us per sentence, far past the caller budget for long inputs). `safe()` is
+the hook boundary: a capture failure is counted and logged by class name, never raised into the caller
+(design 9.3, 9.7).
+"""
+
+from __future__ import annotations
+
+import logging
+import re
+import threading
+from collections import OrderedDict
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any
+
+from . import _config, _context, _producer
+from ._config import Settings
+from ._keys import Hasher
+
+logger = logging.getLogger(__name__)
+
+MAX_SEEN_RUNS = 10_000
+MODEL_LABEL = re.compile(r"[\x21-\x7e]+( [\x21-\x7e]+)?")  # defs.json model_label
+KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")  # defs.json key_name
+CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,127}")  # defs.json class_name
+
+_seen_lock = threading.Lock()
+_seen_runs: OrderedDict[tuple[str, str, str, str], None] = OrderedDict()  # (producer, agent, source, ref)
+failures = 0
+_failures_lock = threading.Lock()
+_warned_failure = False
+
+
+class TextJobs:
+    """Text fields of one event, hashed on the sender thread: `out[key]` = content hash, `out["fps"]` =
+    fingerprints (omitted when empty). The event is only serialized after `__call__` ran."""
+
+    def __init__(self, hasher: Hasher) -> None:
+        self.hasher = hasher
+        self.items: list[tuple[dict[str, object], str, str]] = []
+        self.size = 0
+
+    def add(self, text: object, out: dict[str, object], key: str = "content_hash") -> None:
+        if isinstance(text, str):
+            self.items.append((out, key, text))
+            self.size += len(text)
+
+    def __call__(self, event: dict[str, object]) -> None:
+        # No voluntary GIL releases here: CPython already hands a waiting caller thread the GIL after
+        # one switch interval (5 ms). A release more often than that gives a CPU-bound agent thread a
+        # whole switch interval each time (measured: 2-3x slower hashing at a 1-2.5 ms pace), and
+        # slower hashing means more events dropped at the deferred-text cap (review #45 round 3).
+        for out, key, text in self.items:
+            out[key] = self.hasher.content(text)
+            fps = self.hasher.fingerprints(text)
+            if fps:
+                out["fps"] = fps
+
+
+def now_ts() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def label(value: object) -> str | None:
+    """A model/prompt/library label if it fits the schema, else None (never truncated into a lie)."""
+    return value if isinstance(value, str) and len(value) <= 128 and MODEL_LABEL.fullmatch(value) else None
+
+
+def key_names(keys: object, limit: int = 64) -> list[str]:
+    """Metadata key names only (never values), schema-valid, at most `limit`."""
+    if not isinstance(keys, dict):
+        return []
+    return [k for k in keys if isinstance(k, str) and KEY_NAME.fullmatch(k)][:limit]
+
+
+def native(hasher: Hasher, value: object) -> dict[str, str] | None:
+    """A {v, h} pair for a store-native value (ids, scope values), or None if it cannot be one."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        value = str(value)
+    if not isinstance(value, str) or not 0 < len(value) <= 1024:
+        return None
+    return {"v": value, "h": hasher.native(value)}
+
+
+def scope(hasher: Hasher, values: dict[str, object]) -> dict[str, dict[str, str]]:
+    out: dict[str, dict[str, str]] = {}
+    for key, value in values.items():
+        pair = native(hasher, value)
+        if pair is not None:
+            out[key] = pair
+    return out
+
+
+def error_class(exc: BaseException) -> str:
+    name = type(exc).__name__
+    return name if CLASS_NAME.fullmatch(name) else "Exception"
+
+
+def safe(fn: Callable[..., None], *args: Any, **kwargs: Any) -> None:
+    """Run a capture function; never raise into the store call (design 9.3)."""
+    global failures, _warned_failure
+    try:
+        fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - SDK boundary: capture must never break the caller
+        with _failures_lock:
+            failures += 1
+            warn, _warned_failure = not _warned_failure, True
+        if warn:
+            logger.warning("memvoy: capture failed (%s); further failures are counted only", error_class(exc))
+
+
+def active() -> tuple[Settings, Hasher] | None:
+    """Current settings and hasher when the SDK is enabled; None means pure pass-through."""
+    settings = _config.current()
+    if not settings.enabled or settings.hasher is None:
+        return None
+    return settings, settings.hasher
+
+
+def emit(
+    settings: Settings,
+    event: dict[str, object],
+    *,
+    call_agent: str | None = None,
+    framework_ref: object = None,
+    framework: str = "none",
+    text: TextJobs | None = None,
+) -> None:
+    """Fill the common fields and queue the event (plus `run.start` for a run seen for the first time).
+    `text` holds the event's text fields, hashed later on the sender thread."""
+    producer = _producer.get(settings)
+    hasher = settings.hasher
+    if producer is None or hasher is None:
+        return
+    agent, _ = _context.resolve_agent(call_agent, settings.agent)
+    run = _context.resolve_run(
+        producer_id=producer.id, agent_name=agent, hasher=hasher, framework_ref=framework_ref
+    )
+    ts = now_ts()
+    key = (producer.id, agent, run["link_source"], run["ref"])
+    with _seen_lock:  # held while queueing run.start, so no event of the run gets a lower seq
+        if key not in _seen_runs:
+            start: dict[str, object] = {"kind": "run.start", "ts": ts, "agent": agent, "run": run}
+            explicit = _context.current_run()
+            if run["link_source"] == "explicit" and explicit is not None and explicit.parent_ref:
+                start["parent_run_ref"] = explicit.parent_ref
+            start["framework"] = framework if run["link_source"] == "framework" else "none"
+            producer.capture(start)
+            _seen_runs[key] = None
+            if len(_seen_runs) > MAX_SEEN_RUNS:
+                _seen_runs.popitem(last=False)
+    event.update({"ts": ts, "agent": agent, "run": run})
+    if text is not None and text.items:
+        producer.capture(event, text, text.size)
+    else:
+        producer.capture(event)
+
+
+def _on_run_end(run: _context.Run) -> None:
+    """`run.end` for an explicit run that produced memory activity in this process."""
+    producer = _producer.current()
+    if active() is None or producer is None:
+        return
+    with _seen_lock:  # forget the run, so a later run with the same ref gets its own run.start
+        keys = [k for k in _seen_runs if k[0] == producer.id and k[2] == "explicit" and k[3] == run.ref]
+        for k in keys:
+            del _seen_runs[k]
+    for agent in [k[1] for k in keys]:
+        end: dict[str, object] = {
+            "kind": "run.end",
+            "ts": now_ts(),
+            "agent": agent,
+            "run": {"ref": run.ref, "link_source": "explicit"},
+            "status": run.status or "unknown",
+        }
+        if run.error_class and CLASS_NAME.fullmatch(run.error_class):
+            end["error_class"] = run.error_class
+        producer.capture(end)
+
+
+def _run_end_listener(run: _context.Run) -> None:
+    safe(_on_run_end, run)
+
+
+_context.run_end_listeners.append(_run_end_listener)

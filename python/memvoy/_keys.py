@@ -138,12 +138,13 @@ class Hasher:
         return self._hash("sentence", _utf8(normalized), FINGERPRINT_BYTES)
 
     def fingerprints(self, text: str) -> list[str]:
-        """Sentence fingerprints: split, normalize, keep >= 12 code points, de-duplicate, cap at 256."""
+        """Sentence fingerprints: split, normalize, keep >= 12 code points, de-duplicate, cap at 256.
+        The text is split lazily, so a long one stops being scanned at the 256th fingerprint."""
         if not isinstance(text, str):
             raise HashInputError("expected str")
         fps: list[str] = []
         seen: set[str] = set()
-        for piece in _text.split(text):
+        for piece in _text.iter_split(text):
             normalized = _text.normalize(piece)
             if len(normalized) < _text.MIN_CHARS:
                 continue
