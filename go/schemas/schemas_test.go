@@ -329,8 +329,24 @@ func TestKinds(t *testing.T) {
 			t.Errorf("ledgered kinds lack %s", k)
 		}
 	}
-	if len(led) != 17 {
-		t.Errorf("%d ledgered kinds, want 17", len(led))
+	// Every audit.* kind is ledgered (by the server producer), the same set
+	// as on the wire.
+	var wireAudit, ledAudit []string
+	for _, k := range wire {
+		if strings.HasPrefix(k, "audit.") {
+			wireAudit = append(wireAudit, k)
+		}
+	}
+	for _, k := range led {
+		if strings.HasPrefix(k, "audit.") {
+			ledAudit = append(ledAudit, k)
+		}
+	}
+	if len(wireAudit) < 14 || !slices.Equal(wireAudit, ledAudit) {
+		t.Errorf("audit kinds: wire %v, ledgered %v", wireAudit, ledAudit)
+	}
+	if n := len(led) - len(ledAudit); n != 17 {
+		t.Errorf("%d ledgered kinds besides audit.*, want 17", n)
 	}
 	// v2 changes memory.read only: the same kinds in every form.
 	for _, f := range []Form{Wire, Ledgered, Batch} {

@@ -1,0 +1,8 @@
+{
+  "kind": "audit.view_content",
+  "actor": {"type": "user", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "target": {"type": "version", "id": "01JF3QA1B2C3D4E5F6G7H8J9KM"},
+  "result": "ok",
+  "match": "changed_since_read",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}

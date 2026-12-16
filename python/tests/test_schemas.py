@@ -434,6 +434,7 @@ def test_schema_version_only_on_batch():
 
 SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
 SERVER_KINDS += ["ledger.archive"]
+SERVER_KINDS += ["audit"]  # every audit.* kind, written only by the server producer
 
 
 @pytest.mark.parametrize("version", VERSIONS)
@@ -466,3 +467,14 @@ def test_v2_differs_from_v1_only_in_memory_read():
         if old != b.read_text(encoding="utf-8"):
             changed.append(rel)
     assert changed == ["events/memory.read.json", "ledger/memory.read.json"]
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_ledgered_audit_matches_wire(version):
+    """ledger/audit.json is events/audit.json under its own $id and title (no native values to swap)."""
+    vdir = ALL_SCHEMAS / f"v{version}"
+    wire, led = _load(vdir / "events" / "audit.json"), _load(vdir / "ledger" / "audit.json")
+    for doc in (wire, led):
+        doc.pop("$id")
+        doc.pop("title")
+    assert wire == led
