@@ -1,0 +1,11 @@
+{
+  "kind": "audit.access_rule_delete",
+  "actor": {"type": "user", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "access_rule": "01JF3QA1B2C3D4E5F6G7H8J9KM",
+  "access_rule_kind": "label",
+  "access_scope": "user",
+  "allowed_agents": ["support-bot", "triage"],
+  "access_targets": [{"id": "01JF4S00000000000000000001", "hashes": ["k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"], "value": "alice"}]
+}

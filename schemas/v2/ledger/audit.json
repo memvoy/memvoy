@@ -21,7 +21,9 @@
         "audit.verify_run",
         "audit.export",
         "audit.config_change",
-        "audit.access_mode"
+        "audit.access_mode",
+        "audit.access_rule_create",
+        "audit.access_rule_delete"
       ]
     },
     "actor": {
@@ -45,7 +47,22 @@
     "allowed_agents": {"type": "array", "items": {"$ref": "../defs.json#/$defs/agent_name"}, "maxItems": 64, "uniqueItems": true},
     "reason": {"enum": ["manual", "re-enrol"]},
     "access_rule": {"anyOf": [{"enum": ["all", "owner"]}, {"$ref": "../defs.json#/$defs/ulid"}]},
-    "access_mode": {"enum": ["detect", "enforce", "inherit"]}
+    "access_mode": {"enum": ["detect", "enforce", "inherit"]},
+    "access_rule_kind": {"enum": ["agent_private", "label"]},
+    "access_agent": {"$ref": "../defs.json#/$defs/agent_name"},
+    "access_scope": {"enum": ["memory", "user"]},
+    "access_targets": {
+      "type": "array", "minItems": 1, "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {"$ref": "../defs.json#/$defs/ulid"},
+          "hashes": {"type": "array", "minItems": 1, "maxItems": 8, "uniqueItems": true, "items": {"$ref": "../defs.json#/$defs/keyed_hash"}}
+        },
+        "required": ["id", "hashes"],
+        "additionalProperties": false
+      }
+    }
   },
   "required": ["kind", "actor", "result", "request_id"],
   "allOf": [
@@ -72,6 +89,29 @@
         "if": {"properties": {"access_rule": {"const": "all"}}, "required": ["access_rule"]},
         "then": {"properties": {"access_mode": {"enum": ["detect", "enforce"]}}}
       }
+    },
+    {
+      "$comment": "Creating or deleting an access rule (F2; Maruf, ask 306e62cf): the rule's ULID and kind, then its agent (agent_private) or its scope, allowed agents and targets (label): each target's Memvoy id (memory or scope ULID) with every keyed hash the rule holds for it, one per key id, so the ledger proves what a rule covered (DECISIONS 2026-12-16, ask d5efb3e7). No label text. The owner rule is built in, so it is never created or deleted.",
+      "if": {"properties": {"kind": {"enum": ["audit.access_rule_create", "audit.access_rule_delete"]}}, "required": ["kind"]},
+      "then": {
+        "required": ["access_rule", "access_rule_kind"],
+        "properties": {"access_rule": {"$ref": "../defs.json#/$defs/ulid"}},
+        "allOf": [
+          {
+            "if": {"properties": {"access_rule_kind": {"const": "agent_private"}}, "required": ["access_rule_kind"]},
+            "then": {"required": ["access_agent"], "not": {"anyOf": [{"required": ["access_scope"]}, {"required": ["allowed_agents"]}, {"required": ["access_targets"]}]}}
+          },
+          {
+            "if": {"properties": {"access_rule_kind": {"const": "label"}}, "required": ["access_rule_kind"]},
+            "then": {"required": ["access_scope", "allowed_agents", "access_targets"], "not": {"required": ["access_agent"]}}
+          }
+        ]
+      }
+    },
+    {
+      "$comment": "A created rule's own mode (inherit: the install mode). Later changes are audit.access_mode.",
+      "if": {"properties": {"kind": {"const": "audit.access_rule_create"}}, "required": ["kind"]},
+      "then": {"required": ["access_mode"]}
     },
     {
       "if": {"properties": {"kind": {"const": "audit.token_revoke"}}, "required": ["kind"]},

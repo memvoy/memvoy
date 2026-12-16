@@ -1,0 +1,10 @@
+{
+  "kind": "audit.access_rule_delete",
+  "actor": {"type": "user", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "access_rule": "01JF3QA1B2C3D4E5F6G7H8J9KM",
+  "access_rule_kind": "agent_private",
+  "access_agent": "billing-bot",
+  "access_scope": "user"
+}
