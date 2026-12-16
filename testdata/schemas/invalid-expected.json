@@ -94,5 +94,6 @@
   "events/audit/invalid-enrol-code-two-agents.json": {"json_path": "$.allowed_agents", "validator": "maxItems"},
   "events/audit/invalid-enrol-code-target-token.json": {"json_path": "$.target.type", "validator": "const"},
   "events/audit/invalid-token-grant-target-user.json": {"json_path": "$.target.type", "validator": "const"},
-  "ledger/audit/invalid-enrol-code-without-target.json": {"json_path": "$", "validator": "required"}
+  "ledger/audit/invalid-enrol-code-without-target.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-enrol-code-by-system.json": {"json_path": "$.actor.type", "validator": "const"}
 }
