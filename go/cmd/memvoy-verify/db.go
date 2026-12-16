@@ -7,6 +7,7 @@ import (
 	"io"
 	"math"
 	"regexp"
+	"sort"
 	"strings"
 	"time"
 
@@ -146,26 +147,33 @@ WHERE e.tenant_id = $1 AND e.seq >= $2 ORDER BY e.seq, e.at`, tenant, int64(min(
 
 // dbCheckpoints checks every checkpoint row from tree size start on and
 // returns the notes Run needs. Every row must hold a checkpoint body of this
-// origin at the row's own tree size, and a signature by a --key key, if it
-// has one, must verify (a key a rotation moved to is checked by Run). Run
-// gets only each key's first and last checkpoint: a later checkpoint by
-// the same key covers everything an earlier one does, the first proves a
-// rotation to that key, and the signer writes one every few seconds, too
-// many to hold all of them.
+// origin at the row's own tree size, and its signatures by --key keys must
+// verify (a key a rotation moved to is checked by Run). Only some rows reach
+// Run, which checks them against the tree: for each set of signers (read
+// from the note, not the key_id column), the first and the last. A later
+// checkpoint by the same signers covers everything an earlier one does, and
+// the first proves a rotation to them. The signer writes one every few
+// seconds, so rows are streamed and never held all at once: a middle row
+// signed by trusted keys over another root is not detected here.
 func dbCheckpoints(ctx context.Context, tx pgx.Tx, tenant, origin string, trusted note.Verifiers, start uint64) ([][]byte, error) {
-	rows, err := tx.Query(ctx, `SELECT tree_size, key_id, note FROM memvoy.checkpoint WHERE tenant_id = $1 AND tree_size >= $2 ORDER BY tree_size`,
+	rows, err := tx.Query(ctx, `SELECT tree_size, note FROM memvoy.checkpoint WHERE tenant_id = $1 AND tree_size >= $2 ORDER BY tree_size`,
 		tenant, int64(min(start, math.MaxInt64)))
 	if err != nil {
 		return nil, dbError("read checkpoints", err)
 	}
 	defer rows.Close()
-	type pick struct{ first, last int }
-	var notes [][]byte
-	keys := map[string]*pick{}
+	if trusted == nil {
+		trusted = note.VerifierList()
+	}
+	type kept struct {
+		firstSize, lastSize int64
+		first, last         []byte
+	}
+	signers := map[string]*kept{}
 	for rows.Next() {
 		var size int64
-		var key, msg string
-		if err := rows.Scan(&size, &key, &msg); err != nil {
+		var msg string
+		if err := rows.Scan(&size, &msg); err != nil {
 			return nil, dbError("read checkpoints", err)
 		}
 		bad := func(why string) error {
@@ -184,32 +192,48 @@ func dbCheckpoints(ctx context.Context, tx pgx.Tx, tenant, origin string, truste
 		case size < 0 || cp.Size != uint64(size):
 			return nil, bad(fmt.Sprintf("holds a checkpoint of tree size %d", cp.Size))
 		}
-		if trusted != nil {
-			_, err := note.Open([]byte(msg), trusted)
-			var other *note.UnverifiedNoteError
-			if err != nil && !errors.As(err, &other) {
-				return nil, bad("has an invalid signature")
-			}
+		n, err := note.Open([]byte(msg), trusted)
+		var unknown *note.UnverifiedNoteError
+		switch {
+		case errors.As(err, &unknown):
+			n = unknown.Note // no --key signature: Run decides
+		case err != nil:
+			return nil, bad("has an invalid signature")
 		}
-		notes = append(notes, []byte(msg))
-		if p := keys[key]; p != nil {
-			p.last = len(notes) - 1
+		var ids []string
+		for _, sig := range append(append([]note.Signature(nil), n.Sigs...), n.UnverifiedSigs...) {
+			ids = append(ids, fmt.Sprintf("%s+%08x", sig.Name, sig.Hash))
+		}
+		sort.Strings(ids)
+		key := strings.Join(ids, " ")
+		b := []byte(msg)
+		if k := signers[key]; k != nil {
+			k.lastSize, k.last = size, b
 		} else {
-			keys[key] = &pick{len(notes) - 1, len(notes) - 1}
+			signers[key] = &kept{size, size, b, b}
 		}
 	}
 	if err := rows.Err(); err != nil {
 		return nil, dbError("read checkpoints", err)
 	}
-	keep := make([]bool, len(notes))
-	for _, p := range keys {
-		keep[p.first], keep[p.last] = true, true
+	type sized struct {
+		size int64
+		msg  []byte
 	}
-	var out [][]byte
-	for i, n := range notes {
-		if keep[i] {
-			out = append(out, n)
+	var picked []sized
+	seen := map[int64]bool{}
+	for _, k := range signers {
+		for _, x := range []sized{{k.firstSize, k.first}, {k.lastSize, k.last}} {
+			if !seen[x.size] { // tree_size is the table's key: one row per size
+				seen[x.size] = true
+				picked = append(picked, x)
+			}
 		}
+	}
+	sort.Slice(picked, func(i, j int) bool { return picked[i].size < picked[j].size })
+	out := make([][]byte, len(picked))
+	for i, x := range picked {
+		out[i] = x.msg
 	}
 	return out, nil
 }

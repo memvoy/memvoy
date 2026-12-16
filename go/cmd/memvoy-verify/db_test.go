@@ -216,6 +216,19 @@ func TestDB(t *testing.T) {
 				"', compact_range = ARRAY[" + strings.Join(hs, ",") + "]",
 		}
 	}
+	// A note of this log at size 120 signed by a key nobody trusts.
+	other, err := testledger.NewKey("other", 7)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ob := testledger.NewBuilder()
+	if err := ob.Fill(120); err != nil {
+		t.Fatal(err)
+	}
+	otherNote, err := ob.Sign(other, ob.Clock())
+	if err != nil {
+		t.Fatal(err)
+	}
 	noteDB := "NOTE entries 0..200 are signed only by checkpoints stored in the database"
 	cases := []dbCase{
 		{name: "ok", args: db(), code: exitOK,
@@ -271,6 +284,12 @@ func TestDB(t *testing.T) {
 			stdout: []string{"FAIL checkpoint tree_size=160: checkpoint row holds a checkpoint of tree size 150"}, stderr: "checkpoint_invalid"},
 		{name: "middle checkpoint signature broken", tamper: []string{`UPDATE memvoy.checkpoint SET note = regexp_replace(note, '— (\S+) (\S{8})\S{4}', '— \1 \2AAAA') WHERE tree_size = 150`},
 			args: db(), code: exitFailed, stdout: []string{"FAIL checkpoint tree_size=150: checkpoint row has an invalid signature"}, stderr: "checkpoint_invalid"},
+
+		// The key_id column is not trusted: rows are grouped by the
+		// signers in the note, so a row signed by an unknown key reaches Run.
+		{name: "middle checkpoint by an unknown key", tamper: []string{`INSERT INTO memvoy.checkpoint (tenant_id, tree_size, merkle_root, head_hash, compact_range, note, key_id, signed_at)
+VALUES ('` + testledger.Tenant + `', 120, '\x00', '\x00', '{}', $n$` + string(otherNote) + `$n$, '` + testledger.KeyName + `', now())`},
+			args: db(), code: exitFailed, stdout: []string{"FAIL checkpoint tree_size=120"}, stderr: "checkpoint_"},
 
 		// Archived (dropped) days: the run says so; a start past them works.
 		{name: "archived", tamper: []string{"DELETE FROM memvoy.ledger_entry WHERE seq < 60"}, args: db(), code: exitFailed,

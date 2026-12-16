@@ -48,7 +48,7 @@ PGPASSWORD=... memvoy-verify --key <verifier key> --origin memvoy.local/<install
 ```
 
 How `--db` works:
-- It reads the tenant's entries, payloads and stored checkpoints in one read-only snapshot. Every stored checkpoint row must hold a well-formed checkpoint of this log at its own tree size, with a valid signature.
+- It reads the tenant's entries, payloads and stored checkpoints in one read-only snapshot. Every stored checkpoint row must hold a well-formed checkpoint of this log at its own tree size, and its signatures by `--key` keys must verify. Only the first and last checkpoint of each set of signers are checked against the tree itself.
 - Stored checkpoints prove what `--key` signed. They don't prove completeness: whoever controls the database can delete its newest entries and checkpoint rows together. When no `--checkpoint` you pass reaches the end, the run prints a `NOTE` naming the entries proven only by stored checkpoints. Pass the latest anchored note with `--checkpoint` to rule out that kind of rollback.
 - `ledger_head` must match the verified chain (`head_mismatch` otherwise).
 - The archive job drops archived days from the database. If entries the run needs are gone, the run fails with `entries_archived` and names the first seq still held. Verify the archive separately, then run `--db` with `--from-checkpoint` at a checkpoint of at least that size.
