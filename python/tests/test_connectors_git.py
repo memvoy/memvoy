@@ -607,6 +607,9 @@ def test_a_force_push_sends_sections_of_the_dropped_history_absent(tmp_path):
     git(work, "push", "-q", "--force", "origin", "main")
     git(origin, "gc", "-q", "--prune=now")
     seen, last = drain(c, cursor)
+    gaps = [o for o in seen if o.kind == "gap"]
+    assert [g.event["reason"] for g in gaps] == ["history_rewritten"]
+    seen = [o for o in seen if o.kind != "gap"]
     assert sorted((o.kind, o.native_value) for o in checked(seen)) == [
         ("record.absent", "CLAUDE.md#secret"),
         ("version.observed", "CLAUDE.md#keep"),
@@ -615,7 +618,6 @@ def test_a_force_push_sends_sections_of_the_dropped_history_absent(tmp_path):
     assert git(tmp_path / "mirror", "config", "gc.auto").strip() == "0"
 
 
-@pytest.mark.xfail(reason="the history_rewritten gap is F (#37b), waiting on Q4", strict=True)
 def test_a_force_push_reports_a_history_rewritten_gap(tmp_path):
     repo = new_repo(tmp_path / "repo")
     commit(repo, {"CLAUDE.md": "# A\na\n"})
@@ -626,6 +628,9 @@ def test_a_force_push_reports_a_history_rewritten_gap(tmp_path):
     commit(repo, {"CLAUDE.md": "# A\nc\n"})
     batch = c.changes(cursor)
     assert old and [g.event["reason"] for g in batch.gaps] == ["history_rewritten"]
+    (gap,) = checked(batch.gaps)
+    assert gap.event["source"] == "connector" and "producer_ulid" not in gap.event  # the Emitter adds it
+    assert c.changes(batch.next_cursor).gaps == []  # once, not on every later poll
 
 
 def test_a_failed_fetch_of_a_known_repository_does_not_ask_again(tmp_path, monkeypatch):
@@ -691,6 +696,8 @@ def test_a_rewrite_names_no_author_or_run_for_changes_the_head_did_not_make(tmp_
     run = _context.framework_run_ref(HASHER, "carol-session")
     head = commit(repo, {"README.md": "carol"}, f"carol\n\n{gitc.TRAILER}: {run}")
     seen = checked(drain(c, cursor)[0])
+    assert [o.event["reason"] for o in seen if o.kind == "gap"] == ["history_rewritten"]
+    seen = [o for o in seen if o.kind != "gap"]
     assert sorted((o.kind, o.native_value) for o in seen) == [
         ("record.absent", "CLAUDE.md#b"),
         ("version.observed", "CLAUDE.md#a"),
@@ -709,6 +716,9 @@ def test_a_force_push_back_to_an_older_commit(tmp_path):
     cursor = c.start_cursor()
     git(repo, "reset", "-q", "--hard", old)
     seen, last = drain(c, cursor)
+    gaps = [o for o in seen if o.kind == "gap"]
+    assert [g.event["reason"] for g in gaps] == ["history_rewritten"]
+    seen = [o for o in seen if o.kind != "gap"]
     assert last == old
     assert sorted((o.kind, o.native_value, o.event.get("content_hash")) for o in checked(seen)) == [
         ("record.absent", "CLAUDE.md#b", None),
@@ -746,3 +756,63 @@ def test_a_commit_dated_past_year_9999_is_observed_without_a_time(tmp_path):
 def test_cursor_lost_is_the_contract_error():
     assert issubclass(gitc.CursorLost, memvoy_connectors.CursorInvalid)
     assert issubclass(gitc.CursorLost, gitc.GitError)
+
+
+# --- renames (F, #37b; design 10.3 "Renames", 11.2 supersedes) ------------------------------------
+
+
+def walk_after(tmp_path: Path, before: str, after: str) -> list[Observation]:
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"CLAUDE.md": before})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    commit(repo, {"CLAUDE.md": after})
+    return checked(drain(c, cursor)[0])
+
+
+def test_a_renamed_heading_with_the_same_body_supersedes_the_old_section(tmp_path):
+    body = "Run make -j. Use the cache."
+    seen = walk_after(
+        tmp_path,
+        f"# Build\n{body}\n\n# Tests\nRun pytest.\n",
+        f"# Building\n{body}\n\n# Tests\nRun pytest.\n",
+    )
+    assert [(o.kind, o.native_value) for o in seen] == [
+        ("version.observed", "CLAUDE.md#building"),
+        ("record.absent", "CLAUDE.md#build"),
+    ]
+    assert seen[0].event["supersedes"] == {"v": "CLAUDE.md#build", "h": HASHER.native("CLAUDE.md#build")}
+    assert seen[0].event["content_hash"] == HASHER.content(f"# Building\n{body}")
+
+
+@pytest.mark.parametrize(
+    ("before", "after"),
+    [
+        ("# Build\nRun make.\n", "# Building\nRun make -j.\n"),  # the body changed too
+        ("# Build\n", "# Building\n"),  # no body
+        ("# A\nsame\n\n# B\nsame\n", "# C\nsame\n\n# D\nsame\n"),  # ambiguous
+        ("# A\nsame\n", "# A\nsame\n\n# B\nsame\n"),  # a copy: nothing was removed
+        ("Preamble text.\n", "Preamble text, edited.\n"),  # the preamble has no heading
+    ],
+    ids=["body-changed", "empty-body", "ambiguous", "copy", "preamble"],
+)
+def test_no_supersedes_without_an_unambiguous_rename(tmp_path, before, after):
+    seen = walk_after(tmp_path, before, after)
+    assert seen and all("supersedes" not in o.event for o in seen)
+
+
+@pytest.mark.parametrize("page", [100, 1])  # 1: the merge re-sends the section, still without supersedes
+def test_a_merge_commit_names_no_rename(tmp_path, monkeypatch, page):
+    monkeypatch.setattr(gitc, "MAX_COMMITS", page)
+    repo = new_repo(tmp_path / "repo")
+    commit(repo, {"CLAUDE.md": "# Build\nbody\n", "README.md": "a"})
+    c = connector(str(repo), tmp_path / "mirror")
+    cursor = c.start_cursor()
+    git(repo, "checkout", "-q", "-b", "side")
+    side = commit(repo, {"CLAUDE.md": "# Building\nbody\n"})
+    git(repo, "checkout", "-q", "main")
+    commit(repo, {"README.md": "b"})
+    git(repo, "merge", "-q", "--no-ff", "-m", "merge", "side")
+    seen = checked(drain(c, cursor)[0])
+    renamed = [o for o in seen if "supersedes" in o.event]
+    assert [o.event["native_version_ref"] for o in renamed] == [side]  # the commit that renamed it

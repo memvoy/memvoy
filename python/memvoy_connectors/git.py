@@ -32,9 +32,14 @@ become structure or a git argument. Revisions follow `--end-of-options`.
 A cursor that is not an ancestor of the new head (a force push, another default branch) is diffed tree
 to tree: changed sections are sent with the new head's SHA and sections only the dropped history had are
 sent absent. The mirror never prunes (gc.auto 0), so the old commit stays readable; a cursor whose commit
-is missing anyway raises `CursorLost`, a `contract.CursorInvalid` (re-snapshotting on it is a host
-follow-up). The rewrite's versions carry no author or run and are `coarse`: the new head did not
-necessarily make them. The `history_rewritten` gap and heading renames are F (#37b).
+is missing anyway raises `CursorLost`, a `contract.CursorInvalid` (the host re-snapshots). The rewrite's
+versions carry no author or run and are `coarse`: the new head did not necessarily make them. The batch
+also carries `gap(history_rewritten)`, from which the control plane raises a `force_push` finding.
+
+A heading renamed in a (non-merge) commit with its body unchanged is sent as the new section's
+version.observed with `supersedes` = the old native id (design 11.2), followed by the old id's
+record.absent. Only an unambiguous match counts: a non-empty body that exactly one removed and exactly
+one added section of the same file have.
 
 Needs git >= 2.30 (`rev-parse --end-of-options`).
 
@@ -372,7 +377,13 @@ class GitConnector(Connector):
     # ---- observations --------------------------------------------------------------------------
 
     def _version(
-        self, section: Section, commit: Commit | None, ref: str, mode: str, exact: bool = True
+        self,
+        section: Section,
+        commit: Commit | None,
+        ref: str,
+        mode: str,
+        exact: bool = True,
+        supersedes: str | None = None,
     ) -> Observation:
         record = Record(
             section.native_id,
@@ -388,6 +399,7 @@ class GitConnector(Connector):
             precision="exact" if commit and exact else "coarse",  # a snapshot skips earlier history
             history="full",
             run=run,
+            supersedes=supersedes,
         )
 
     def _walk(self, graph: Sequence[tuple[str, tuple[str, ...]]]) -> list[Observation]:
@@ -408,13 +420,18 @@ class GitConnector(Connector):
                 hashes = {nid: self.hasher.content(s.text) for nid, s in current.items()}
                 before = [self._hashes(p.get(path)) for p in parents]
                 last = emitted.setdefault(path, {})
+                # A heading renamed in this commit, body unchanged (not across a merge: which parent?)
+                renamed = {} if merge or not parents else _renames(parents[0].get(path) or {}, current)
                 for nid in dict.fromkeys([*hashes, *(n for b in before for n in b)]):
                     new = hashes.get(nid)
                     # A commit's own change is against its parent; a merge's against the last event sent
                     # for the section, else against each parent.
                     olds = [last[nid]] if merge and nid in last else [b.get(nid) for b in before] or [None]
                     if new is not None and any(old != new for old in olds):
-                        out.append(self._version(current[nid], commit, commit.sha, "poll"))
+                        replaced = renamed.get(nid)
+                        out.append(
+                            self._version(current[nid], commit, commit.sha, "poll", supersedes=replaced)
+                        )
                         last[nid] = new
                     elif new is None and any(old is not None for old in olds):
                         out.append(self.builder.record_absent(nid, observation="poll", store_ts=commit.time))
@@ -424,7 +441,7 @@ class GitConnector(Connector):
     def _rewritten(self, base: str, target: str) -> list[Observation]:
         """The cursor is not an ancestor of the new head (a force push, or another default branch): the
         sections are diffed tree to tree, so a section only the dropped history had is sent absent.
-        The changes are attributed to the new head. The `history_rewritten` gap is F (#37b)."""
+        Only native_version_ref and store_ts are the new head's (no author, no run, `coarse`)."""
         head = self._commit(target, ())
         commit = Commit(target, (), head.time, "", None)  # no author or run: never a wrong exact link
         paths = self._diff_paths(base, target)
@@ -483,7 +500,8 @@ class GitConnector(Connector):
                 except GitError:
                     raise CursorLost("the cursor commit is not in the mirror") from None
                 if not self._is_ancestor(base, target):
-                    return ChangeBatch(self._rewritten(base, target), target)
+                    gap = self.builder.gap("history_rewritten")  # the control plane raises force_push
+                    return ChangeBatch(self._rewritten(base, target), target, [gap])
         graph = self._graph(target, base)
         start = next((i + 1 for i, (sha, _) in enumerate(graph) if sha == last), 0)
         page = graph[start : start + MAX_COMMITS]
@@ -509,6 +527,27 @@ class GitConnector(Connector):
         except GitError:
             return None  # e.g. a ref that is not in the mirror
         return Record(native_id, section.text, commit) if section else None
+
+
+def _body(section: Section) -> str:
+    """A section's text below its heading line ("" for the preamble or a heading alone)."""
+    if section.level == 0:
+        return ""
+    return section.text.partition("\n")[2]
+
+
+def _renames(old: Sections, new: Sections) -> dict[str, str]:
+    """{new native id: old native id} for headings renamed with an identical, non-empty body: the old
+    section is gone, the new one is new, and no other gone or new section of the file has that body."""
+    gone: dict[str, list[str]] = {}
+    for nid, section in old.items():
+        if nid not in new and _body(section):
+            gone.setdefault(_body(section), []).append(nid)
+    added: dict[str, list[str]] = {}
+    for nid, section in new.items():
+        if nid not in old and _body(section):
+            added.setdefault(_body(section), []).append(nid)
+    return {a[0]: gone[b][0] for b, a in added.items() if len(a) == 1 and len(gone.get(b, [])) == 1}
 
 
 def _parse_cursor(cursor: str | None) -> tuple[str, str | None, str | None]:

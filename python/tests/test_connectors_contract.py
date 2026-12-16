@@ -197,6 +197,21 @@ def test_pass_through_values_are_checked_before_they_can_cost_a_batch(call):
         call(builder())
 
 
+def test_supersedes_is_a_native_pair_and_checked():
+    b = builder("git")
+    o = b.version_observed(
+        Record("CLAUDE.md#new", "# New\nbody"), observation="poll", precision="exact", history="full",
+        supersedes="CLAUDE.md#old",
+    )  # fmt: skip
+    check(o.event, "version.observed")
+    assert o.event["supersedes"] == {"v": "CLAUDE.md#old", "h": b.hasher.native("CLAUDE.md#old")}
+    with pytest.raises(ValueError):
+        b.version_observed(
+            Record("a", "t"), observation="poll", precision="exact", history="full", supersedes=""
+        )
+    check(b.gap("history_rewritten").event, "gap")
+
+
 def test_valid_run_is_sent_and_a_bad_estimate_is_left_out():
     b = builder()
     run = {"ref": "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB", "link_source": "explicit"}
@@ -265,22 +280,31 @@ def emitter(collector: Collector, tmp_path: Path, **kw: object) -> Emitter:
     return em
 
 
-def test_flush_is_false_when_the_collector_refused_a_batch(tmp_path):
+REJECTED = (400, {}, b'{"error": "kind_not_allowed"}')
+
+
+def test_flush_is_false_while_the_collector_refuses_a_batch_and_nothing_is_dropped(tmp_path):
     collector = Collector()
-    collector.script = [(400, {}, b'{"error": "kind_not_allowed"}')]
+    collector.script = [REJECTED] * 1000
     try:
         em = emitter(collector, tmp_path)
+        em._producer._backoff_base_s = 0.01
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False  # the host must not commit its cursor
-        assert em.status()["dropped"] == 1 and em.status()["last_reject"] == "kind_not_allowed"
+        assert em.flush(0.5) is False  # the host must not commit its cursor
+        assert em.status()["dropped"] == 0 and em.status()["last_reject"] == "kind_not_allowed"
+        collector.script.clear()  # fixed (an upgraded collector, a corrected token)
         em.capture(builder().gap("poll_window", count_exact=2))
-        assert em.flush(5.0) is True  # the drop was reported once; later events are fine
+        assert em.flush(5.0) is True  # kept and retried: both arrive
+        counts = sorted(
+            e["count_exact"] for b in collector.batches if b["_status"] == 202 for e in b["events"]
+        )
+        assert counts == [1, 2] and em.status()["dropped"] == 0
         em.shutdown(1.0)
     finally:
         collector.server.shutdown()
 
 
-COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Classify, on the discard path
+COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Classify (kept and retried)
     "agent_not_allowed",
     "invalid_body",
     "invalid_json",
@@ -295,11 +319,11 @@ COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Clas
 @pytest.mark.parametrize("code", COLLECTOR_400_CODES)
 def test_last_reject_reports_each_collector_code(tmp_path, code):
     collector = Collector()
-    collector.script = [(400, {}, b'{"error": "%s"}' % code.encode())]
+    collector.script = [(400, {}, b'{"error": "%s"}' % code.encode())] * 100
     try:
         em = emitter(collector, tmp_path)
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False and em.status()["last_reject"] == code
+        assert em.flush(0.5) is False and em.status()["last_reject"] == code
         em.shutdown(1.0)
     finally:
         collector.server.shutdown()
@@ -308,11 +332,11 @@ def test_last_reject_reports_each_collector_code(tmp_path, code):
 @pytest.mark.parametrize("body", [b'{"error": "rate_limited_new"}', b'{"error": "Kind X Refused"}', b"{}"])
 def test_last_reject_is_one_of_the_collector_codes(tmp_path, body):
     collector = Collector()
-    collector.script = [(400, {}, body)]
+    collector.script = [(400, {}, body)] * 100
     try:
         em = emitter(collector, tmp_path)
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False
+        assert em.flush(0.5) is False
         assert em.status()["last_reject"] == "unknown"
         em.shutdown(1.0)
     finally:
