@@ -23,6 +23,7 @@
   "connector-manifest/invalid-reconcile-enum.json": {"json_path": "$.limits", "validator": "additionalProperties"},
   "events/audit/invalid-ulid-overflow.json": {"json_path": "$.request_id", "validator": "pattern"},
   "events/audit/invalid-unknown-action.json": {"json_path": "$.kind", "validator": "enum"},
+  "events/gap/invalid-history-rewritten-from-producer.json": {"json_path": "$.source", "validator": "const"},
   "events/gap/invalid-unknown-reason.json": {"json_path": "$.reason", "validator": "enum"},
   "events/memory.read/invalid-query-text.json": {"json_path": "$", "validator": "unevaluatedProperties"},
   "events/memory.read/invalid-score-above-2-53.json": {"json_path": "$.results[0].score", "validator": "maximum"},
@@ -51,6 +52,7 @@
   "events/tool.action/invalid-uppercase-span.json": {"json_path": "$.span_id", "validator": "pattern"},
   "events/version.observed/invalid-author-plain-email.json": {"json_path": "$.store_author", "validator": "oneOf"},
   "events/version.observed/invalid-git-author-native-pair.json": {"json_path": "$.store_author", "validator": "oneOf"},
+  "events/version.observed/invalid-supersedes-plain.json": {"json_path": "$.supersedes", "validator": "type"},
   "ledger-entry/invalid-entry-millis.json": {"json_path": "$.entry.at", "validator": "pattern"},
   "ledger-entry/invalid-redacted-with-salt.json": {"json_path": "$.salt", "validator": "type"},
   "ledger/ledger.archive/invalid-day.json": {"json_path": "$.day", "validator": "pattern"},
@@ -73,5 +75,6 @@
   "ledger/run.start/invalid-no-seq.json": {"json_path": "$", "validator": "required"},
   "ledger/tool.action/invalid-no-action-id.json": {"json_path": "$", "validator": "required"},
   "ledger/version.observed/invalid-native-id-pair.json": {"json_path": "$.native_id", "validator": "type"},
+  "ledger/version.observed/invalid-supersedes-pair.json": {"json_path": "$.supersedes", "validator": "type"},
   "view-grant/invalid-mixed-target.json": {"json_path": "$.target", "validator": "oneOf"}
 }
