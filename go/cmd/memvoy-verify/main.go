@@ -4,13 +4,21 @@
 //
 //	memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]...
 //	              [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail]
-//	              EXPORT.jsonl|- | --segments DIR
+//	              EXPORT.jsonl|- | --segments DIR | --db DSN
 //
 // --from-checkpoint and --range start verification at an anchored
 // checkpoint (<size>.note and its <size>.range sidecar) instead of seq 0;
 // --key must then name the keys valid at that checkpoint. --segments reads
 // the anchored segment objects (<first>-<last>.jsonl.zst) in DIR instead of
 // an export.
+//
+// --db reads a live Memvoy database instead (a Postgres connection string;
+// use the read-only login memvoy_readonly), in one read-only snapshot: the
+// entries of the --origin tenant, its stored checkpoints (as unanchored: a
+// database alone can drop them), and ledger_head, which must be the head of
+// the verified chain. It needs --key and --origin. Archived days are no
+// longer in the database: if entries the run needs were dropped, it fails
+// with entries_archived; start --from-checkpoint after them.
 //
 // Results go to stdout; on failure a stable code goes to stderr. Exit status:
 // 0 verified and every entry covered by a signed checkpoint, 1 verification
@@ -74,18 +82,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fromCP := fs.String("from-checkpoint", "", "start at this anchored checkpoint note instead of seq 0 (needs --range)")
 	rangeFile := fs.String("range", "", "the .range sidecar of --from-checkpoint")
 	segDir := fs.String("segments", "", "read the anchored segments (<first>-<last>.jsonl.zst) in this directory instead of an export")
+	dsn := fs.String("db", "", "read the live database at this Postgres connection string (read-only login) instead of an export; needs --key and --origin")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail] EXPORT.jsonl|- | --segments DIR")
+		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail] EXPORT.jsonl|- | --segments DIR | --db DSN")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if (*segDir == "" && fs.NArg() != 1) || (*segDir != "" && fs.NArg() != 0) {
+	sources := 0
+	for _, set := range []bool{*segDir != "", *dsn != "", fs.NArg() > 0} {
+		if set {
+			sources++
+		}
+	}
+	if sources != 1 || fs.NArg() > 1 {
 		fs.Usage()
 		return exitUsage
 	}
-	opts, err := options(keys, checkpoints, *origin, *fromCP, *rangeFile)
+	opts, err := options(keys, checkpoints, *origin, *fromCP, *rangeFile, *dsn != "")
 	opts.AllowUnsignedTail = *allowTail
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "usage_error")
@@ -94,6 +109,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	var src verify.Source
 	switch {
+	case *dsn != "":
+		// verifyDB runs verify itself, inside its database snapshot.
 	case *segDir != "":
 		segs, err := segments(*segDir)
 		if err != nil {
@@ -113,17 +130,33 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		src = verify.ExportSource(f)
 	}
 
-	res, err := verify.Run(ctx, src, opts)
+	var res verify.Result
+	if *dsn != "" {
+		res, err = verifyDB(ctx, *dsn, opts)
+	} else {
+		res, err = verify.Run(ctx, src, opts)
+	}
 	var fail *verify.Failure
 	switch {
 	case errors.As(err, &fail):
-		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", fail.Error())
+		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", failText(fail))
 		_, _ = fmt.Fprintln(stderr, fail.Code)
 		return exitFailed
+	case errors.Is(err, errEmptyDB):
+		_, _ = fmt.Fprintf(stdout, "EMPTY %s %s (a new install, or the wrong --origin)\n", err.Error(), opts.Origin)
+		_, _ = fmt.Fprintln(stderr, "empty_database")
+		return exitIncomplete
+	case errors.Is(err, errBadDSN):
+		_, _ = fmt.Fprintf(stdout, "ERROR %s\n", err.Error())
+		_, _ = fmt.Fprintln(stderr, "usage_error")
+		return exitUsage
 	case errors.Is(err, verify.ErrConfig):
 		_, _ = fmt.Fprintln(stderr, "usage_error")
 		return exitUsage
 	case err != nil:
+		if *dsn != "" {
+			_, _ = fmt.Fprintf(stdout, "ERROR %s\n", err.Error()) // DSN-free by construction
+		}
 		_, _ = fmt.Fprintln(stderr, "io_error")
 		return exitUsage
 	}
@@ -158,6 +191,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintf(stdout, "%s %sentries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
 			status, from, res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
 	}
+	if *dsn != "" && pinnedThrough(opts) < res.SignedThrough {
+		// The database's own checkpoints prove what --key signed, but whoever
+		// controls the database can delete its newest entries and checkpoint
+		// rows together: completeness needs a checkpoint from elsewhere.
+		_, _ = fmt.Fprintf(stdout, "NOTE entries %d..%d are signed only by checkpoints stored in the database: this proves what --key signed, not that no later entries were removed; pass --checkpoint with the latest anchored note to prove completeness\n",
+			pinnedThrough(opts), res.SignedThrough-1)
+	}
 	if !complete {
 		_, _ = fmt.Fprintf(stdout, "UNSIGNED %sentries=%d..%d not covered by any checkpoint\n", from, res.SignedThrough, res.Entries-1)
 		if res.SignedThrough == 0 {
@@ -174,9 +214,40 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitOK
 }
 
-func options(keys, files []string, origin, fromCP, rangeFile string) (verify.Options, error) {
+// pinnedThrough is the largest tree size of a checkpoint given on the
+// command line (--checkpoint, --from-checkpoint), unverified: Run has
+// already matched each against the ledger.
+func pinnedThrough(opts verify.Options) uint64 {
+	var top uint64
+	cps := opts.Checkpoints
+	if opts.From != nil {
+		cps = append(cps[:len(cps):len(cps)], opts.From.Checkpoint)
+	}
+	for _, b := range cps {
+		if size, ok := noteSize(b); ok {
+			top = max(top, size)
+		}
+	}
+	return top
+}
+
+// failText is a failure's stdout text. The database run's own codes name
+// what they are about, not an entry.
+func failText(f *verify.Failure) string {
+	switch f.Code {
+	case codeHeadMismatch:
+		return "ledger_head: " + f.Msg
+	case codeEntriesArchived:
+		return "database: " + f.Msg
+	}
+	return f.Error()
+}
+
+// options builds the verify options from the flags. A database run (db)
+// always checks the database's checkpoints, so it needs --key and --origin.
+func options(keys, files []string, origin, fromCP, rangeFile string, db bool) (verify.Options, error) {
 	opts := verify.Options{Origin: origin}
-	signed := len(files) > 0 || fromCP != ""
+	signed := len(files) > 0 || fromCP != "" || db
 	if (fromCP == "") != (rangeFile == "") {
 		return opts, errors.New("--from-checkpoint and --range go together")
 	}

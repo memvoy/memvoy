@@ -39,6 +39,23 @@ memvoy-verify --key <verifier key valid at that checkpoint> --origin memvoy.loca
 
 `--segments` reads every `<first>-<last>.jsonl.zst` object in the directory (regular files only; they must be contiguous) instead of an export. `--from-checkpoint` also works with an export file. With `--from-checkpoint`, `--key` must name the keys trusted at that checkpoint (after any earlier key rotation), and `--checkpoint` files older than it are rejected as a usage error: they cannot be checked from there. Every verdict line then carries `from=<size>`, because the run proves only what follows that checkpoint.
 
+To check a live Memvoy database directly, give a Postgres connection string for its read-only login (`memvoy_readonly`). Keep the password out of the command line, where `ps` and shell history can see it: use `PGPASSWORD` or `~/.pgpass`. For a remote host, use `sslmode=verify-full`, because the default `prefer` silently falls back to plaintext:
+
+```sh
+PGPASSWORD=... memvoy-verify --key <verifier key> --origin memvoy.local/<install>/<tenant> \
+  --checkpoint checkpoints/<latest anchored size>.note \
+  --db 'postgres://memvoy_readonly@<host>/<db>?sslmode=verify-full'
+```
+
+How `--db` works:
+- It reads the tenant's entries, payloads and stored checkpoints in one read-only snapshot. Every stored checkpoint row must hold a well-formed checkpoint of this log at its own tree size, and its signatures by `--key` keys must verify. Only the first and last checkpoint of each set of signers are checked against the tree itself.
+- Stored checkpoints prove what `--key` signed. They don't prove completeness: whoever controls the database can delete its newest entries and checkpoint rows together. When no `--checkpoint` you pass reaches the end, the run prints a `NOTE` naming the entries proven only by stored checkpoints. Pass the latest anchored note with `--checkpoint` to rule out that kind of rollback.
+- `ledger_head` must match the verified chain (`head_mismatch` otherwise).
+- The archive job drops archived days from the database. If entries the run needs are gone, the run fails with `entries_archived` and names the first seq still held. Verify the archive separately, then run `--db` with `--from-checkpoint` at a checkpoint of at least that size.
+- A tenant with nothing in the database (a new install, or the wrong `--origin`) prints `EMPTY` and exits 3.
+- Database errors are printed as an `ERROR` line with the SQLSTATE only. The connection string is never printed.
+- The run holds one snapshot open, and that blocks the archive job's day drop until the run ends. It gives up after waiting 10 s for a lock. For large ledgers, run it against a replica or off-peak.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Every entry is consistent and covered by a signed checkpoint from a trusted key |
