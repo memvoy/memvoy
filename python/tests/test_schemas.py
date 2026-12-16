@@ -1,9 +1,10 @@
-"""Schema checks for schemas/v1 (issue #1).
+"""Schema checks for every schemas/v<N> (issue #1; v2: DECISIONS 2026-12-16).
 
 - every schema is valid JSON Schema 2020-12 and every $ref resolves;
 - every object node is closed (allowlist) unless marked open or mixin;
-- every example under testdata/schemas/<schema>/valid-*.json validates,
-  and every invalid-*.json is rejected.
+- every example under testdata/schemas/<schema>/valid-*.json validates in
+  every version, and every invalid-*.json is rejected; testdata/schemas-v2
+  holds the examples only v2 accepts or rejects, checked against v2.
 """
 
 from __future__ import annotations
@@ -17,8 +18,13 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCHEMAS = ROOT / "schemas" / "v1"
+ALL_SCHEMAS = ROOT / "schemas"
+VERSIONS = ledgerschemas.VERSIONS
+SCHEMAS = ALL_SCHEMAS / "v1"  # the lint unit tests' base; schema files come from every version
 EXAMPLES = ROOT / "testdata" / "schemas"
+EXAMPLES_V2 = ROOT / "testdata" / "schemas-v2"
+# (examples root, versions it must hold in): shared examples hold in every version.
+EXAMPLE_SETS = [(EXAMPLES, VERSIONS), (EXAMPLES_V2, [2])]
 CANARY = "CANARY-7f3a"
 
 
@@ -26,24 +32,29 @@ def _load(path: pathlib.Path):
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-SCHEMA_FILES = sorted(SCHEMAS.rglob("*.json"))
+SCHEMA_FILES = sorted(ALL_SCHEMAS.glob("v[0-9]*/**/*.json"))
 REGISTRY = Registry().with_resources((s["$id"], Resource.from_contents(s)) for s in map(_load, SCHEMA_FILES))
 
 
-def _validator(rel: str) -> Draft202012Validator:
-    schema = _load(SCHEMAS / f"{rel}.json")
+def _validator(rel: str, version: int = 1) -> Draft202012Validator:
+    schema = _load(ALL_SCHEMAS / f"v{version}" / f"{rel}.json")
     return Draft202012Validator(schema, registry=REGISTRY, format_checker=None)
 
 
 def _rel(path: pathlib.Path) -> str:
-    return path.relative_to(SCHEMAS).with_suffix("").as_posix()
+    """v<N>/<path under the version> without .json."""
+    return path.relative_to(ALL_SCHEMAS).with_suffix("").as_posix()
+
+
+def test_schema_versions():
+    assert VERSIONS == [1, 2]
 
 
 @pytest.mark.parametrize("path", SCHEMA_FILES, ids=_rel)
 def test_schema_is_valid_2020_12(path):
     schema = _load(path)
     assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
-    assert schema["$id"].endswith("/schemas/v1/" + path.relative_to(SCHEMAS).as_posix())
+    assert schema["$id"].endswith("/schemas/" + path.relative_to(ALL_SCHEMAS).as_posix())
     Draft202012Validator.check_schema(schema)
 
 
@@ -62,7 +73,6 @@ def _object_nodes(node, where="#"):
 EXEMPT = ("x-memvoy-open", "x-memvoy-mixin")
 
 
-DEFS = SCHEMAS / "defs.json"
 # Map values that are strings must be one of these id formats (or an enum/const).
 ID_DEFS = frozenset({"ulid", "uuid", "sha256_hex", "keyed_hash", "fingerprint", "key_name"})
 # native {v, h} is the wire's one sanctioned carrier of a plaintext native id (design 5.2): the
@@ -83,7 +93,7 @@ def _def_name(ref: str, here: pathlib.Path) -> str | None:
     """The defs.json definition a $ref names, or None if it points anywhere else."""
     file, _, frag = ref.partition("#")
     path = (here.parent / file).resolve() if file else here
-    if path != DEFS or not frag.startswith("/$defs/"):
+    if path.name != "defs.json" or path.parent.parent != ALL_SCHEMAS or not frag.startswith("/$defs/"):
         return None
     name = frag.removeprefix("/$defs/")
     return name if "/" not in name else None
@@ -320,35 +330,62 @@ def test_open_markers_only_on_batch_envelope():
     opened = [
         (_rel(p), w) for p in SCHEMA_FILES for w, n in _object_nodes(_load(p)) if n.get("x-memvoy-open")
     ]
-    assert opened == [("batch", "#"), ("batch", "#/properties/producer"), ("batch", "#/properties/batch")]
+    markers = ("#", "#/properties/producer", "#/properties/batch")
+    want = [(f"v{v}/batch", w) for v in VERSIONS for w in markers]
+    assert opened == want
 
 
-EXAMPLE_FILES = sorted(p for p in EXAMPLES.rglob("*.json") if p.parent != EXAMPLES)
-EXPECTED = _load(EXAMPLES / "invalid-expected.json")
+def _examples(root: pathlib.Path) -> list[pathlib.Path]:
+    return sorted(p for p in root.rglob("*.json") if p.parent != root)
+
+
+EXAMPLE_CASES = [(root, v, p) for root, versions in EXAMPLE_SETS for v in versions for p in _examples(root)]
 
 
 def _example_id(path: pathlib.Path) -> str:
-    return path.relative_to(EXAMPLES).as_posix()
+    return path.relative_to(ROOT / "testdata").as_posix()
 
 
-def test_every_schema_has_a_valid_example():
-    covered = {p.parent.relative_to(EXAMPLES).as_posix() for p in EXAMPLES.rglob("valid-*.json")}
-    missing = {_rel(p) for p in SCHEMA_FILES} - covered - {"defs"}
+def _case_id(case) -> str:
+    root, v, path = case
+    return f"v{v}:{_example_id(path)}"
+
+
+def _schema_of(root: pathlib.Path, path: pathlib.Path) -> str:
+    return path.parent.relative_to(root).as_posix()
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_every_schema_has_a_valid_example(version):
+    roots = [root for root, versions in EXAMPLE_SETS if version in versions]
+    covered = {_schema_of(root, p) for root in roots for p in root.rglob("valid-*.json")}
+    vdir = ALL_SCHEMAS / f"v{version}"
+    have = {p.relative_to(vdir).with_suffix("").as_posix() for p in vdir.rglob("*.json")}
+    missing = have - covered - {"defs"}
     assert not missing
 
 
-@pytest.mark.parametrize("path", EXAMPLE_FILES, ids=_example_id)
-def test_example(path):
-    rel = path.parent.relative_to(EXAMPLES).as_posix()
-    v = _validator(rel)
+@pytest.mark.parametrize("case", EXAMPLE_CASES, ids=_case_id)
+def test_example(case):
+    root, version, path = case
+    v = _validator(_schema_of(root, path), version)
     errors = list(v.iter_errors(_load(path)))
     if path.name.startswith("valid-"):
         assert not errors, [e.message for e in errors]
     else:
         assert path.name.startswith("invalid-")
-        want = EXPECTED[_example_id(path)]
+        want = _load(root / "invalid-expected.json")[path.relative_to(root).as_posix()]
         got = {(e.json_path, e.validator) for e in _flatten(errors)}
         assert (want["json_path"], want["validator"]) in got, sorted(got)
+
+
+V2_VALID = [p for p in _examples(EXAMPLES_V2) if p.name.startswith("valid-")]
+
+
+@pytest.mark.parametrize("path", V2_VALID, ids=_example_id)
+def test_v2_examples_are_v2_only(path):
+    """A valid v2-only example shows a v2 change: v1 rejects it (else it belongs in testdata/schemas)."""
+    assert not _validator(_schema_of(EXAMPLES_V2, path), 1).is_valid(_load(path))
 
 
 def _flatten(errors):
@@ -357,9 +394,10 @@ def _flatten(errors):
         yield from _flatten(e.context or [])
 
 
-def test_expected_errors_match_fixtures():
-    invalid = {_example_id(p) for p in EXAMPLE_FILES if p.name.startswith("invalid-")}
-    assert set(EXPECTED) == invalid
+@pytest.mark.parametrize("root", [EXAMPLES, EXAMPLES_V2], ids=lambda r: r.name)
+def test_expected_errors_match_fixtures(root):
+    invalid = {p.relative_to(root).as_posix() for p in _examples(root) if p.name.startswith("invalid-")}
+    assert set(_load(root / "invalid-expected.json")) == invalid
 
 
 def test_rejection_messages_never_echo_canary_values():
@@ -368,10 +406,10 @@ def test_rejection_messages_never_echo_canary_values():
     jsonschema puts the offending instance into .message, so the collector must log only
     error paths and keywords. This test pins the safe fields the collector will use.
     """
-    for path in EXAMPLE_FILES:
+    for root, version, path in EXAMPLE_CASES:
         if not path.name.startswith("invalid-"):
             continue
-        v = _validator(path.parent.relative_to(EXAMPLES).as_posix())
+        v = _validator(_schema_of(root, path), version)
         for e in _flatten(v.iter_errors(_load(path))):
             safe = f"{e.json_path} {e.validator}"
             assert CANARY not in safe
@@ -398,13 +436,33 @@ SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key
 SERVER_KINDS += ["ledger.archive"]
 
 
+@pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("kind", ledgerschemas.WIRE_KINDS)
-def test_ledger_schemas_are_derived_from_wire(kind):
-    """schemas/v1/ledger/<wire kind>.json must equal the derivation (run ledgerschemas.py --write)."""
-    committed = (SCHEMAS / "ledger" / f"{kind}.json").read_text(encoding="utf-8")
-    assert committed == ledgerschemas.render(kind), "run: python -I python/tests/ledgerschemas.py --write"
+def test_ledger_schemas_are_derived_from_wire(kind, version):
+    """schemas/v<N>/ledger/<wire kind>.json must equal the derivation (run ledgerschemas.py --write)."""
+    committed = (ALL_SCHEMAS / f"v{version}" / "ledger" / f"{kind}.json").read_text(encoding="utf-8")
+    fix = "run: python -I python/tests/ledgerschemas.py --write"
+    assert committed == ledgerschemas.render(kind, version), fix
 
 
-def test_every_ledgered_kind_has_a_schema():
-    have = {p.stem for p in (SCHEMAS / "ledger").glob("*.json")}
+@pytest.mark.parametrize("version", VERSIONS)
+def test_every_ledgered_kind_has_a_schema(version):
+    have = {p.stem for p in (ALL_SCHEMAS / f"v{version}" / "ledger").glob("*.json")}
     assert have == set(ledgerschemas.WIRE_KINDS) | set(SERVER_KINDS)
+
+
+def test_v2_differs_from_v1_only_in_memory_read():
+    """v2 is v1 plus memory.read paging (DECISIONS 2026-12-16); any other change needs its own decision."""
+    v1, v2 = ALL_SCHEMAS / "v1", ALL_SCHEMAS / "v2"
+    files = sorted({p.relative_to(d).as_posix() for d in (v1, v2) for p in d.rglob("*.json")})
+    changed = []
+    for rel in files:
+        a, b = v1 / rel, v2 / rel
+        if not (a.exists() and b.exists()):
+            changed.append(rel)
+            continue
+        old = a.read_text(encoding="utf-8").replace("/schemas/v1/", "/schemas/v2/")
+        old = old.replace("Memvoy v1 schemas", "Memvoy v2 schemas")
+        if old != b.read_text(encoding="utf-8"):
+            changed.append(rel)
+    assert changed == ["events/memory.read.json", "ledger/memory.read.json"]

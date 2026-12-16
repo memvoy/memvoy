@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger-entry.json",
+  "title": "Ledger entry + payload envelope: one line of an anchor segment or ledger export (design 7.2, 7.4, 7.6)",
+  "type": "object",
+  "properties": {
+    "entry": {
+      "type": "object",
+      "properties": {
+        "alg": {"const": "sha256"},
+        "at": {
+          "description": "Server time, UTC, exactly microseconds",
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}\\.[0-9]{6}Z$"
+        },
+        "kind": {"type": "string", "pattern": "^[a-z][a-z_]*(\\.[a-z][a-z_]*)*$"},
+        "payload_hash": {"$ref": "defs.json#/$defs/sha256_hex"},
+        "prev_hash": {"$ref": "defs.json#/$defs/sha256_hex"},
+        "refs": {"type": "array", "items": {"$ref": "defs.json#/$defs/ulid"}, "uniqueItems": true},
+        "schema_version": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+        "seq": {"$ref": "defs.json#/$defs/seq"},
+        "tenant": {"$ref": "defs.json#/$defs/uuid"},
+        "v": {"const": 1},
+        "entry_hash": {"$ref": "defs.json#/$defs/sha256_hex"}
+      },
+      "required": [
+        "alg",
+        "at",
+        "kind",
+        "payload_hash",
+        "prev_hash",
+        "refs",
+        "schema_version",
+        "seq",
+        "tenant",
+        "v",
+        "entry_hash"
+      ],
+      "additionalProperties": false
+    },
+    "salt": {
+      "description": "32-byte salt, standard base64; null after redaction",
+      "oneOf": [{"type": "string", "pattern": "^[A-Za-z0-9+/]{43}=$"}, {"type": "null"}]
+    },
+    "payload": {
+      "description": "RFC 8785 canonical payload bytes, standard base64; null after redaction",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^([A-Za-z0-9+/]{4})*([A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$",
+          "minLength": 4
+        },
+        {"type": "null"}
+      ]
+    },
+    "redacted_by": {"$ref": "defs.json#/$defs/ulid"}
+  },
+  "required": ["entry", "salt", "payload"],
+  "additionalProperties": false,
+  "if": {"properties": {"payload": {"type": "null"}}},
+  "then": {"properties": {"salt": {"type": "null"}}, "required": ["redacted_by"]},
+  "else": {"properties": {"salt": {"type": "string"}, "redacted_by": false}}
+}

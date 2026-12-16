@@ -117,6 +117,20 @@
    "hash": "k1:Y00kiGWAWGvjxQwfITZHjRrSEs8Cu2PjvfQ6Fl3F80E"
   },
   {
+   "purpose": "native",
+   "note": "git author email: whole address case-folded (Unicode 15.1.0 full folding)",
+   "input": "Dev.Person@Example.COM",
+   "normalized": "dev.person@example.com",
+   "hash": "k1:3cAlcOICqI6zS8kyemSEEsrXLoOrfXmkQJf3oyh2gco"
+  },
+  {
+   "purpose": "native",
+   "note": "git author email: whole address case-folded (Unicode 15.1.0 full folding)",
+   "input": "ÉLODIE.Straße@Exämple.org",
+   "normalized": "élodie.strasse@exämple.org",
+   "hash": "k1:JLPEB1gMXkLuCfSKyqKDWVabD-ltKTHm5NLnSRV74dA"
+  },
+  {
    "purpose": "filters",
    "input_json": {
     "b": [

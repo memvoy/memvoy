@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/store.observed.json",
+  "title": "store.observed as ledgered (derived from events/store.observed.json; native values are native_id ULIDs)",
+  "$ref": "../defs.json#/$defs/ledger_common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "store.observed"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "scope": {"$ref": "../defs.json#/$defs/ledger_scope"},
+    "est_count": {"oneOf": [{"$ref": "../defs.json#/$defs/uint53"}, {"type": "null"}]},
+    "manifest": {"$ref": "../connector-manifest.json"}
+  },
+  "required": ["kind", "seq", "ts", "store"],
+  "unevaluatedProperties": false
+}

@@ -1,0 +1,15 @@
+{
+  "seq": 41,
+  "kind": "memory.read",
+  "ts": "2026-12-12T16:40:02.018330Z",
+  "agent": "coding",
+  "op_id": "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB",
+  "run": {"ref": "01JF3RA1C9QW8E7R6T5Y4U3IAB", "link_source": "explicit"},
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "op": "get_all",
+  "scope": {"user_id": {"v": "engineering", "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"}},
+  "reader": "agent",
+  "page": {"index": 1, "count": 3},
+  "total_results": 2400,
+  "results": [{"content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk", "rank": 1001}, {"native_id": {"v": "0c4d2b9a-5e1f-4a7b-8c3d-6e9f0a1b2c3d", "h": "k1:iuaIvk6aAWquq3BORNMVAiAwJM__tHSi096QwGY3eW4"}, "rank": 1002}]
+}

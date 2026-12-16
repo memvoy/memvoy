@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/command.json",
+  "title": "Command body (design 14.2). Signed with Ed25519 over 'memvoy-command-v1\\n' || JCS(command); travels as {command, signature, key_name}.",
+  "type": "object",
+  "properties": {
+    "v": {"const": 1},
+    "id": {"$ref": "defs.json#/$defs/ulid"},
+    "tenant": {"$ref": "defs.json#/$defs/uuid"},
+    "aud": {"type": "string", "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"},
+    "kind": {"enum": ["ping", "restore", "erase", "redact", "merge", "relink"]},
+    "plan_hash": {"$ref": "defs.json#/$defs/sha256_hex"},
+    "steps": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "step": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
+          "op": {"enum": ["ping", "restore", "erase", "purge_history", "probe", "redact", "merge", "relink"]},
+          "store_id": {"$ref": "defs.json#/$defs/ulid"},
+          "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
+          "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
+          "to_version_ref": {"$ref": "defs.json#/$defs/ref_token"},
+          "expect": {
+            "type": "object",
+            "properties": {
+              "current_content_hash": {"oneOf": [{"$ref": "defs.json#/$defs/keyed_hash"}, {"const": "absent"}]},
+              "after_content_hash": {"oneOf": [{"$ref": "defs.json#/$defs/keyed_hash"}, {"type": "null"}]}
+            },
+            "required": ["current_content_hash"],
+            "additionalProperties": false
+          }
+        },
+        "required": ["step", "op"],
+        "additionalProperties": false,
+        "if": {"properties": {"op": {"const": "restore"}}},
+        "then": {"required": ["store_id", "connector_id", "native_id", "to_version_ref", "expect"]}
+      }
+    },
+    "requested_by": {"$ref": "defs.json#/$defs/ulid"},
+    "approvals": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "by": {"$ref": "defs.json#/$defs/ulid"},
+          "at": {"$ref": "defs.json#/$defs/timestamp"},
+          "reason_code": {"$ref": "defs.json#/$defs/reason_code"}
+        },
+        "required": ["by", "at", "reason_code"],
+        "additionalProperties": false
+      }
+    },
+    "issued_at": {"$ref": "defs.json#/$defs/timestamp"},
+    "not_after": {"$ref": "defs.json#/$defs/timestamp"},
+    "nonce": {"$ref": "defs.json#/$defs/nonce16"}
+  },
+  "required": [
+    "v",
+    "id",
+    "tenant",
+    "aud",
+    "kind",
+    "plan_hash",
+    "steps",
+    "requested_by",
+    "approvals",
+    "issued_at",
+    "not_after",
+    "nonce"
+  ],
+  "additionalProperties": false
+}

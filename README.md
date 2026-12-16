@@ -7,9 +7,10 @@ Memvoy stores metadata only: ids, keyed hashes, versions, lineage, reads and act
 
 | Path | What |
 |---|---|
-| `schemas/v1/` | JSON Schema 2020-12 wire formats: ingest batch, events, command (+ approval note), view grant, connector manifest, ledger entry. Source of truth for Go and Python. |
-| `schemas/v1/ledger/` | Payloads as stored in the ledger: wire kinds derived from `events/` (native values become `native_id` ULIDs), server kinds written by hand |
-| `testdata/schemas/` | Examples each schema must accept (`valid-*`) or reject (`invalid-*`, with the expected error path and keyword in `invalid-expected.json`) |
+| `schemas/v<N>/` | JSON Schema 2020-12 wire formats, one directory per schema version: ingest batch, events, command (+ approval note), view grant, connector manifest, ledger entry. Source of truth for Go and Python. v2 is v1 plus `memory.read` paging (`page`, `total_results`) and an optional result `content_hash`; every v1 document is valid v2. The server accepts v1 and v2. |
+| `schemas/v<N>/ledger/` | Payloads as stored in the ledger: wire kinds derived from `events/` (native values become `native_id` ULIDs), server kinds written by hand |
+| `testdata/schemas/` | Examples every schema version must accept (`valid-*`) or reject (`invalid-*`, with the expected error path and keyword in `invalid-expected.json`) |
+| `testdata/schemas-v2/` | Examples only v2 accepts or rejects; v1 rejects each `valid-*` one |
 | `testdata/vectors/` | Golden vectors that Go and Python must reproduce byte for byte |
 | `python/memvoy/` | Python SDK (`pip install memvoy`) |
 | `python/memvoy_connectors/` | Store connectors and their contract test kit |

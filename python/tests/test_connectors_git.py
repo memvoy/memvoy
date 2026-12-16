@@ -241,7 +241,7 @@ def test_commit_walk_joins_the_hook_and_links_the_run(tmp_path):
         assert o.event["store"] == {"kind": "git", "ref": repo_store_ref(url, HASHER)}
         assert o.event["native_id"] == {"v": o.native_value, "h": HASHER.native(str(o.native_value))}
         assert o.event["native_version_ref"] == sha and o.event["store_ts"] == f"{stamp}.000000Z"
-        assert o.event["store_author"] == HASHER.native(EMAIL)
+        assert o.event["store_author"] == HASHER.native("dev.person@example.com")  # EMAIL, case-folded
         assert o.event["run"] == {"ref": run, "link_source": "framework"}
         assert (o.event["observation"], o.event["precision"], o.event["history"]) == ("poll", "exact", "full")
     (absent,) = [o for o in seen if o.kind == "record.absent"]

@@ -1,9 +1,10 @@
-"""Derive schemas/v1/ledger/<kind>.json for the wire kinds from schemas/v1/events/ (issue #15).
+"""Derive schemas/v<N>/ledger/<kind>.json for the wire kinds from schemas/v<N>/events/ (issue #15).
 
 A ledgered wire event is the post-upcast event with every native {v,h} pair replaced by the ULID of
 its native_id row, `kind` (and, for producer events, `seq` and `ts`) required, and server-assigned
 ids added (`read_id`, `action_id`). Deriving keeps the two copies from drifting; the server-only
-kinds (producer.*, ledger.*) are written by hand in schemas/v1/ledger/.
+kinds (producer.*, ledger.*) are written by hand in schemas/v<N>/ledger/. Every version directory
+is derived the same way.
 specs/m02-ledger-formats.md §1, §3; design §8.4.
 
     python -I python/tests/ledgerschemas.py --write
@@ -17,8 +18,12 @@ import pathlib
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
-SCHEMAS = ROOT / "schemas" / "v1"
-BASE = "https://github.com/memvoy/memvoy/schemas/v1/ledger/"
+VERSIONS = sorted(int(p.name[1:]) for p in (ROOT / "schemas").glob("v[0-9]*"))
+
+
+def schemas_dir(version: int) -> pathlib.Path:
+    return ROOT / "schemas" / f"v{version}"
+
 
 WIRE_KINDS = [
     "run.start",
@@ -49,10 +54,10 @@ def _swap(node):
     return node
 
 
-def derive(kind: str) -> dict:
-    wire = json.loads((SCHEMAS / "events" / f"{kind}.json").read_text(encoding="utf-8"))
+def derive(kind: str, version: int = 1) -> dict:
+    wire = json.loads((schemas_dir(version) / "events" / f"{kind}.json").read_text(encoding="utf-8"))
     out = _swap(copy.deepcopy(wire))
-    out["$id"] = BASE + f"{kind}.json"
+    out["$id"] = f"https://github.com/memvoy/memvoy/schemas/v{version}/ledger/{kind}.json"
     out["title"] = f"{kind} as ledgered (derived from events/{kind}.json; native values are native_id ULIDs)"
     required = list(out["required"])
     extra = ["kind"] if kind == "gap" else ["kind", "seq", "ts"]
@@ -82,13 +87,14 @@ def fmt(v, ind=0) -> str:
     return "[\n" + ",\n".join(pad + fmt(x, ind + 2) for x in v) + "\n" + " " * ind + "]"
 
 
-def render(kind: str) -> str:
-    return fmt(derive(kind)) + "\n"
+def render(kind: str, version: int = 1) -> str:
+    return fmt(derive(kind, version)) + "\n"
 
 
 if __name__ == "__main__":
     if sys.argv[1:] != ["--write"]:
         sys.exit("usage: ledgerschemas.py --write")
-    (SCHEMAS / "ledger").mkdir(exist_ok=True)
-    for k in WIRE_KINDS:
-        (SCHEMAS / "ledger" / f"{k}.json").write_text(render(k), encoding="utf-8")
+    for v in VERSIONS:
+        (schemas_dir(v) / "ledger").mkdir(exist_ok=True)
+        for k in WIRE_KINDS:
+            (schemas_dir(v) / "ledger" / f"{k}.json").write_text(render(k, v), encoding="utf-8")

@@ -16,9 +16,10 @@ calls read the mirror. The cursor is the last processed commit SHA ("" for an em
 `changes()` walks new commits oldest first in topological order and diffs each changed memory file's
 sections against the commit's parent: `version.observed` for a new or changed section
 (native_version_ref = commit SHA, store_ts = commit time, store_author = keyed hash of the author email,
-run = the `Memvoy-Run` trailer) and `record.absent` for a removed one. A merge is compared with what this
-call last sent for the section, else with every parent (a section the parents disagree on is sent again
-with the merge SHA), so the last event of a section matches the head whatever the walk order. A walk of
+case-folded whole so every capitalisation of an address hashes alike, run = the `Memvoy-Run` trailer) and
+`record.absent` for a removed one. A merge is compared with what this call last sent for the section,
+else with every parent (a section the parents disagree on is sent again with the merge SHA), so the
+last event of a section matches the head whatever the walk order. A walk of
 more than `MAX_COMMITS` commits is paged with the cursor `<base>..<target>@<last processed SHA>`: the
 last SHA alone would not do, as `last..head` brings back side-branch commits already walked. A memory
 file over 4 MiB or not UTF-8, a path that is not UTF-8, and a section whose native id is over 1,024

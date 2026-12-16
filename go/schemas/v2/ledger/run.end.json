@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/run.end.json",
+  "title": "run.end as ledgered (derived from events/run.end.json; native values are native_id ULIDs)",
+  "$ref": "../defs.json#/$defs/ledger_common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "run.end"},
+    "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
+    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"},
+    "status": {"enum": ["ok", "error", "cancelled", "unknown"]},
+    "error_class": {"$ref": "../defs.json#/$defs/class_name"}
+  },
+  "required": ["kind", "seq", "ts", "run", "status"],
+  "unevaluatedProperties": false,
+  "if": {"properties": {"status": {"const": "ok"}}, "required": ["status"]},
+  "then": {"not": {"required": ["error_class"]}}
+}
