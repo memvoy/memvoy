@@ -37,6 +37,7 @@ ASSIGNED_IDS = {"memory.read": "read_id", "tool.action": "action_id"}
 REPLACE = {
     "../defs.json#/$defs/native": "../defs.json#/$defs/ulid",
     "../defs.json#/$defs/scope": "../defs.json#/$defs/ledger_scope",
+    "../defs.json#/$defs/common": "../defs.json#/$defs/ledger_common",
 }
 
 
