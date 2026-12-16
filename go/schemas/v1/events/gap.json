@@ -16,7 +16,8 @@
         "stream_retention",
         "poll_window",
         "checkpoint_lost",
-        "rejected_batch"
+        "rejected_batch",
+        "history_rewritten"
       ]
     },
     "count_exact": {"oneOf": [{"$ref": "../defs.json#/$defs/uint53"}, {"type": "null"}]},
@@ -27,5 +28,8 @@
     "revises": {"$ref": "../defs.json#/$defs/ulid"}
   },
   "required": ["kind", "source", "reason"],
-  "unevaluatedProperties": false
+  "unevaluatedProperties": false,
+  "$comment": "history_rewritten: a git connector saw a force push (the previous head is not an ancestor of the new one, design 10.6); the control plane raises a force_push finding.",
+  "if": {"properties": {"reason": {"const": "history_rewritten"}}, "required": ["reason"]},
+  "then": {"properties": {"source": {"const": "connector"}}}
 }

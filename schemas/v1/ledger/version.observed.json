@@ -18,6 +18,10 @@
       "oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"$ref": "../defs.json#/$defs/ulid"}, {"type": "null"}]
     },
     "alias_of": {"$ref": "../defs.json#/$defs/keyed_hash"},
+    "supersedes": {
+      "description": "The native id this version replaces under a new id, e.g. a git section whose heading changed with an unchanged body (design 10.6): a supersedes edge from the old version",
+      "$ref": "../defs.json#/$defs/ulid"
+    },
     "observation": {"enum": ["poll", "snapshot", "stream", "reconcile"]},
     "precision": {"enum": ["exact", "coarse"]},
     "history": {"enum": ["full", "partial", "none"]}
