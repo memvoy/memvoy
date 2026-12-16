@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/gap.json",
   "title": "gap as ledgered (derived from events/gap.json; native values are native_id ULIDs)",
-  "$ref": "../defs.json#/$defs/common",
+  "$ref": "../defs.json#/$defs/ledger_common",
   "type": "object",
   "properties": {
     "kind": {"const": "gap"},

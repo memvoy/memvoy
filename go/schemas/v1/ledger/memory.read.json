@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/memory.read.json",
   "title": "memory.read as ledgered (derived from events/memory.read.json; native values are native_id ULIDs)",
-  "$ref": "../defs.json#/$defs/common",
+  "$ref": "../defs.json#/$defs/ledger_common",
   "type": "object",
   "properties": {
     "kind": {"const": "memory.read"},
