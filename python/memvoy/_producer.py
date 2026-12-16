@@ -160,6 +160,7 @@ class Response:
     status: int
     retry_after: str | None = None
     body: bytes = b""
+    etag: str | None = None
 
 
 class HttpTransport:
@@ -204,11 +205,11 @@ class HttpTransport:
         then fails with RequestDeadlineError (a TimeoutError)."""
         return self._request("POST", self._path, body, self._headers, until, MAX_RESPONSE_BYTES)
 
-    def get(self, path: str, until: float | None = None) -> Response:
-        """GET `path` under the endpoint's base path, like `post` (the collector's capabilities)."""
-        return self._request(
-            "GET", self._base + path, None, self._get_headers, until, _capabilities.MAX_BYTES
-        )
+    def get(self, path: str, until: float | None = None, etag: str | None = None) -> Response:
+        """GET `path` under the endpoint's base path, like `post` (the collector's capabilities);
+        `etag` goes in If-None-Match."""
+        headers = self._get_headers if etag is None else {**self._get_headers, "If-None-Match": etag}
+        return self._request("GET", self._base + path, None, headers, until, _capabilities.MAX_BYTES)
 
     def _request(
         self,
@@ -249,7 +250,7 @@ class HttpTransport:
                 # The watchdog shut the socket: http.client may have taken EOF as the end of the
                 # headers or body, so a 202 or a 400 code read now could be a truncated reply.
                 raise RequestDeadlineError("request deadline exceeded")
-            result = Response(resp.status, resp.getheader("Retry-After"), data)
+            result = Response(resp.status, resp.getheader("Retry-After"), data, resp.getheader("ETag"))
             if resp.will_close or not resp.isclosed():
                 self.close()  # server closes, or an oversized body we did not read
             return result
@@ -393,6 +394,7 @@ class Producer:
         self._omitter = _capabilities.Omitter()
         self._caps_due = 0.0  # time.monotonic() of the next capabilities fetch (0: before the next send)
         self._caps_logged: set[str] = set()
+        self._caps_etag: str | None = None  # of the last 200, sent as If-None-Match
 
     # ---- caller thread ---------------------------------------------------------------------------
 
@@ -758,18 +760,23 @@ class Producer:
                 logger.warning("memvoy: spill truncate failed (%s)", type(exc).__name__)
 
     def _spill_batch(self, batch: _Batch) -> None:
-        """Move a live batch from memory to the spill file; drop it (exact seqs) if that fails."""
-        if batch.counted:
-            with self._lock:
-                self._in_flight -= len(batch.events)
-            batch.counted = False
+        """Move a live batch from memory to the spill file; drop it (exact seqs) if that fails. The
+        events leave `_in_flight` only once written: status() never shows them nowhere."""
         if batch.source is not None:  # still in its file: read again later
+            self._uncount(batch)
             self._settled(batch, False)
             return
         if batch.events and not self._append_frame(batch.events):
             with self._lock:
                 self.dropped_total += len(batch.events)
             self._add_dropped([s for s, _ in batch.events])
+        self._uncount(batch)
+
+    def _uncount(self, batch: _Batch) -> None:
+        if batch.counted:
+            with self._lock:
+                self._in_flight -= len(batch.events)
+            batch.counted = False
 
     def _append_frame(self, events: list[tuple[int, bytes]]) -> bool:
         """One spill frame: the events plus every drop not yet acknowledged. False if it failed."""
@@ -982,8 +989,12 @@ class Producer:
         """Ask the collector what it accepts (sender thread). A network error propagates: the send
         fails as it would have. A 404 (a collector older than the endpoint) means unknown: nothing is
         left out. Any other answer keeps the current plan and asks again later."""
-        resp = transport.get(_capabilities.PATH, until)
+        resp = transport.get(_capabilities.PATH, until, self._caps_etag)
         now = time.monotonic()
+        if resp.status == 304:  # unchanged since the last 200: keep the plan
+            self._caps_due = now + _capabilities.REFRESH_S
+            return
+        self._caps_etag = None
         if resp.status == 404:
             self._omitter.plan = _capabilities.EMPTY
             self._caps_due = now + _capabilities.REFRESH_S
@@ -995,13 +1006,12 @@ class Producer:
                 versions = None
             if versions is not None:
                 kinds = versions.get(SCHEMA_VERSION)
-                if kinds is None:  # its batches get unsupported_schema_version, retried hourly
+                if SCHEMA_VERSION not in versions:  # its batches get unsupported_schema_version, hourly
                     self._log_once(
                         "version", "memvoy: collector does not accept schema version %d", SCHEMA_VERSION
                     )
-                    self._omitter.plan = _capabilities.EMPTY
-                else:
-                    self._omitter.plan = _capabilities.plan(kinds)
+                self._omitter.plan = _capabilities.EMPTY if kinds is None else _capabilities.plan(kinds)
+                self._caps_etag = resp.etag
                 self._caps_due = now + _capabilities.REFRESH_S
                 return
         self._log_once(

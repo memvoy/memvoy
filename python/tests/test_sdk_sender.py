@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 import pytest
@@ -51,6 +52,7 @@ class Collector:
         self.capabilities: bytes | None = None
         self.caps_script: list[tuple[int, bytes]] = []
         self.gets: list[str] = []  # paths of GET requests, in order
+        self.if_none_match: list[str | None] = []  # per GET
         self.log: list[str] = []  # "GET" or "POST", in order
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
@@ -73,8 +75,14 @@ class Collector:
                         status, body = 200, collector.capabilities
                     else:
                         status, body = 404, b'{"error":"not_found"}'
+                    collector.if_none_match.append(self.headers.get("If-None-Match"))
                     collector.cond.notify_all()
+                etag = f'"{zlib.crc32(body)}"'
+                if status == 200 and self.headers.get("If-None-Match") == etag:
+                    status, body = 304, b""
                 self.send_response(status)
+                if status in (200, 304):
+                    self.send_header("ETag", etag)
                 self.send_header("Content-Type", "application/json")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
@@ -230,12 +238,14 @@ def caps(drop: dict[str, set[str]] | None = None, versions: tuple[int, ...] = (1
     """A capabilities body listing every field this SDK sends, minus `drop` (kind -> fields; an empty
     set drops the kind)."""
     kinds = {}
-    for kind, (fields, _) in _schema_fields.EVENT_FIELDS.items():
+    for kind, (fields, required) in _schema_fields.EVENT_FIELDS.items():
         gone = (drop or {}).get(kind)
         if gone == set():
             continue
-        kinds[kind] = sorted(fields - (gone or set()))
-    return json.dumps({"versions": {str(v): {"kinds": kinds} for v in versions}}).encode()
+        kinds[kind] = {"fields": sorted(fields - (gone or set())), "required": sorted(required)}
+    doc = {"schema_versions": list(versions), "current_schema_version": versions[-1]}
+    doc["kinds"] = {str(v): kinds for v in versions}
+    return json.dumps(doc).encode()
 
 
 def test_capabilities_leave_out_optional_fields_the_collector_lacks(collector, started, caplog):
@@ -290,7 +300,10 @@ def test_the_spill_file_keeps_fields_left_out_for_an_older_collector(collector, 
 
 def test_capabilities_unknown_or_unusable_send_events_unchanged(collector, started, caplog, monkeypatch):
     monkeypatch.setattr(_capabilities, "RETRY_S", 0.05)
-    collector.caps_script = [(500, b""), (200, b'{"versions": {"1": {"kinds": {"run.start": "x"}}}}')]
+    collector.caps_script = [
+        (500, b""),
+        (200, b'{"schema_versions": [1], "kinds": {"1": {"run.start": ["x"]}}}'),
+    ]
     p = started(make(collector, batch_events=1))
     p.capture(event(0))
     collector.wait_for(lambda bs: len(bs) == 1)
@@ -313,25 +326,28 @@ def test_capabilities_are_fetched_again_hourly(collector, started, monkeypatch):
     p = started(make(collector, batch_events=1))
     p.capture(event(0))
     collector.wait_for(lambda bs: len(bs) == 1)
-    collector.capabilities = caps()
     time.sleep(0.1)
     p.capture(event(1))
-    collector.wait_for(lambda bs: len(bs) == 2)
-    assert "framework" not in collector.batches[0]["events"][0]
-    assert collector.batches[1]["events"][0]["framework"] == "none"
+    collector.wait_for(lambda bs: len(bs) == 2)  # unchanged: a 304, the plan kept
+    assert collector.if_none_match[1] is not None  # the 200's ETag
+    collector.capabilities = caps()
+    time.sleep(0.1)
+    p.capture(event(2))
+    collector.wait_for(lambda bs: len(bs) == 3)
+    assert ["framework" in b["events"][0] for b in collector.batches] == [False, False, True]
+    assert collector.if_none_match[0] is None and len(collector.gets) == 3
 
 
 def test_a_network_error_fetching_capabilities_fails_the_send_like_a_post(collector, started):
-    collector.caps_script = [(200, b"")]  # placeholder; the first GET is cut below
     p = make(collector)
     real = _producer.HttpTransport.get
     calls = {"n": 0}
 
-    def flaky(self, path, until=None):
+    def flaky(self, path, until=None, etag=None):
         calls["n"] += 1
         if calls["n"] == 1:
             raise ConnectionResetError("cut")
-        return real(self, path, until)
+        return real(self, path, until, etag)
 
     _producer.HttpTransport.get = flaky  # type: ignore[method-assign]
     try:
@@ -348,12 +364,17 @@ def test_a_network_error_fetching_capabilities_fails_the_send_like_a_post(collec
     [
         b"",
         b"[]",
-        b'{"versions": {}}',
-        b'{"versions": {"1": {"kinds": {}}, "1": {"kinds": {}}}}',
-        b'{"versions": {"v1": {"kinds": {}}}}',
-        b'{"versions": {"1": {"kinds": {"gap": [1]}}}}',
-        b'{"versions": {"1": {"kinds": []}}}',
-        rb'{"versions": {"\u0661": {"kinds": {}}}}',  # an Arabic-Indic digit
+        b'{"schema_versions": [], "kinds": {}}',
+        b'{"schema_versions": [1], "schema_versions": [1], "kinds": {}}',
+        b'{"schema_versions": ["1"], "kinds": {}}',
+        b'{"schema_versions": [true], "kinds": {}}',
+        b'{"schema_versions": [1]}',
+        b'{"schema_versions": [1], "kinds": {"v1": {}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": ["kind"]}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": {"fields": [1]}}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": {"fields": ["kind"], "required": "kind"}}}}',
+        b'{"schema_versions": [1], "kinds": {"1": []}}',
+        rb'{"schema_versions": [1], "kinds": {"\u0661": {}}}',  # an Arabic-Indic digit
     ],
 )
 def test_capabilities_parse_strictly(body):
@@ -362,14 +383,13 @@ def test_capabilities_parse_strictly(body):
 
 
 def test_capabilities_plan():
-    assert _capabilities.plan(_capabilities.parse(caps())[1]).empty
+    assert _capabilities.plan(_capabilities.parse(caps())[1] or {}).empty
     p = _capabilities.plan(
-        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}))[1]
+        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}))[1] or {}
     )
     assert p.omit == {"gap": {"revises", "time_to"}} and p.hold == {"run.end": "run.end.status"}
-    assert _capabilities.parse(b'{"versions": {"1": {"kinds": {"gap": ["kind"]}}}, "x": 1}') == {
-        1: {"gap": frozenset({"kind"})}
-    }
+    body = b'{"schema_versions": [1, 2], "kinds": {"1": {"gap": {"fields": ["kind"]}}}, "x": 1}'
+    assert _capabilities.parse(body) == {1: {"gap": frozenset({"kind"})}, 2: None}  # 2: not listed
 
 
 def test_schema_field_table_is_generated_from_the_schemas():
