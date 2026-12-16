@@ -36,6 +36,16 @@
           "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
           "rank": {"$ref": "../defs.json#/$defs/uint53"},
           "score": {"$ref": "../defs.json#/$defs/bounded_number"},
+          "blocked": {
+            "description": "Enforce mode (F2): the SDK guard's verdict on this result. mode enforce: dropped before the agent saw it (still recorded); detect: would have been dropped. rule_id: owner (built-in) or the rule's ULID.",
+            "type": "object",
+            "properties": {
+              "rule_id": {"anyOf": [{"const": "owner"}, {"$ref": "../defs.json#/$defs/ulid"}]},
+              "mode": {"enum": ["detect", "enforce"]}
+            },
+            "required": ["rule_id", "mode"],
+            "additionalProperties": false
+          },
           "score_details": {
             "type": "object",
             "propertyNames": {"enum": ["vector", "bm25", "rerank", "recency"]},

@@ -1,0 +1,15 @@
+{
+  "seq": 41,
+  "kind": "memory.read",
+  "ts": "2026-12-12T16:40:02.018330Z",
+  "agent": "coding",
+  "run": {"ref": "01JF3RA1C9QW8E7R6T5Y4U3IAB", "link_source": "explicit"},
+  "store": {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"},
+  "op": "search",
+  "scope": {"user_id": {"v": "engineering", "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"}},
+  "query_hash": "k1:jjXCzTv2ZBvbDiBQt2kyy7LmA0oN2swdm-qCprpX988",
+  "top_k": 5,
+  "reranked": false,
+  "reader": "agent",
+  "results": [{"native_id": {"v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90", "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"}, "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk", "rank": 1, "score": 0.83, "score_details": {"vector": 0.79, "bm25": 0.12}, "blocked": {"rule_id": "owner"}}]
+}
