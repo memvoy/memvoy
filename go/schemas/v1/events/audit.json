@@ -13,6 +13,7 @@
         "audit.role_grant",
         "audit.role_revoke",
         "audit.token_grant",
+        "audit.enrol_code_create",
         "audit.token_revoke",
         "audit.connector_create",
         "audit.connector_update",
@@ -53,11 +54,16 @@
     {
       "$comment": "An ingest token grant names the token (target), its kind, its allowed agents and why; a revoke names the token, its kind and why (DECISIONS 2026-12-16, ask 7d479d45).",
       "if": {"properties": {"kind": {"const": "audit.token_grant"}}, "required": ["kind"]},
-      "then": {"required": ["target", "token_kind", "allowed_agents", "reason"]}
+      "then": {"required": ["target", "token_kind", "allowed_agents", "reason"], "properties": {"target": {"properties": {"type": {"const": "token"}}}}}
+    },
+    {
+      "$comment": "Issuing an enrolment code names the code (target) and the one agent name it binds; the actor is the user. With token_grant (actor enrol = this code) the ledger holds user -> code -> token -> revoke.",
+      "if": {"properties": {"kind": {"const": "audit.enrol_code_create"}}, "required": ["kind"]},
+      "then": {"required": ["target", "allowed_agents"], "properties": {"target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
     },
     {
       "if": {"properties": {"kind": {"const": "audit.token_revoke"}}, "required": ["kind"]},
-      "then": {"required": ["target", "token_kind", "reason"]}
+      "then": {"required": ["target", "token_kind", "reason"], "properties": {"target": {"properties": {"type": {"const": "token"}}}}}
     }
   ],
   "additionalProperties": false
