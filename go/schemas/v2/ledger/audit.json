@@ -62,7 +62,11 @@
         "required": ["id", "hashes"],
         "additionalProperties": false
       }
-    }
+    },
+    "verify_status": {"enum": ["ok", "failed", "incomplete", "error"]},
+    "verify_full": {"type": "boolean"},
+    "verify_code": {"$ref": "../defs.json#/$defs/key_name"},
+    "verify_through_seq": {"type": "integer", "minimum": 0}
   },
   "required": ["kind", "actor", "result", "request_id"],
   "allOf": [
@@ -105,6 +109,17 @@
             "if": {"properties": {"access_rule_kind": {"const": "label"}}, "required": ["access_rule_kind"]},
             "then": {"required": ["access_scope", "allowed_agents", "access_targets"], "not": {"required": ["access_agent"]}}
           }
+        ]
+      }
+    },
+    {
+      "$comment": "A ledger verify run (memvoy-control verify, design 7.8): its outcome, whether it was a full or a tail check, the failure or incomplete code (failed: the check that failed; incomplete: unsigned_tail, anchor_lag or acknowledged_restore) and, when known, the last seq it checked. The actor is the user who started it (API) or system (CLI, scheduled job). result is ok when verify ran, whatever it found; error when it could not run (then verify_status is error too). Ledger health's last_verify reads the newest one.",
+      "if": {"properties": {"kind": {"const": "audit.verify_run"}}, "required": ["kind"]},
+      "then": {
+        "required": ["verify_status", "verify_full"],
+        "allOf": [
+          {"if": {"properties": {"verify_status": {"enum": ["failed", "incomplete"]}}, "required": ["verify_status"]}, "then": {"required": ["verify_code"]}},
+          {"if": {"properties": {"verify_status": {"const": "ok"}}, "required": ["verify_status"]}, "then": {"not": {"required": ["verify_code"]}}}
         ]
       }
     },
