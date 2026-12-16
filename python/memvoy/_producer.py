@@ -9,8 +9,10 @@ batch envelope (5.1), compresses with zstd and POSTs to /v1/ingest. Responses:
   400       discard the events and report their seqs as dropped; `unsupported_schema_version` keeps
             the batch and retries hourly
   413       split the batch in two and resend; a single event that is still too large is dropped
-  401, 429, 503, other statuses, network errors: write the batch to the spill file and back off with
-            full jitter, honouring Retry-After; while backing off, the queue goes to the spill file
+  401, 403, 429, 503, other statuses, network errors: write the batch to the spill file and back off
+            with full jitter, honouring Retry-After; while backing off, the queue goes to the spill
+            file. 403 `agent_unverified` (a multi-name agent token, refused unless the operator allows
+            unverified agents) gets its own warning
 A spill file that is full or unwritable drops the events and reports their seqs in `batch.dropped`.
 When the collector is healthy and the live queue is empty, the spill is replayed at <= 200 events/s with
 priority `spill`, then orphan spill files of dead processes are uploaded under their own producer id
@@ -924,7 +926,13 @@ class Producer:
             self._discard(batch)
             logger.warning("memvoy: dropped an event larger than the collector limit")
         else:
-            self._retry_later(batch, parse_retry_after(resp.retry_after))
+            unverified = resp.status == 403 and error_code(resp.body) == "agent_unverified"
+            if unverified and self._attempt == 0:
+                logger.warning(
+                    "memvoy: collector refuses this token's agent names (agent_unverified): use a "
+                    "per-agent token; events are kept in the spill file and retried"
+                )
+            self._retry_later(batch, parse_retry_after(resp.retry_after), quiet=unverified)
 
     def _acknowledged(self, batch: _Batch) -> None:
         if batch.counted:
@@ -958,9 +966,11 @@ class Producer:
             self.dropped_total += len(batch.events)
         self._add_dropped([s for s, _ in batch.events])
 
-    def _retry_later(self, batch: _Batch, retry_after: float | None, delay: float | None = None) -> None:
+    def _retry_later(
+        self, batch: _Batch, retry_after: float | None, delay: float | None = None, quiet: bool = False
+    ) -> None:
         """Back off. A batch read from a spill file stays there; any other goes to the own spill."""
-        if self._attempt == 0:
+        if self._attempt == 0 and not quiet:
             logger.warning(
                 "memvoy: send failed (status %s, %s); retrying with backoff",
                 self.last_status,
