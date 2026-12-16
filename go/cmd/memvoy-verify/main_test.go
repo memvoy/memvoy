@@ -70,6 +70,7 @@ func TestCLI(t *testing.T) {
 		{"truncated tail with checkpoint", l.Export[:l.LineStarts[150]], append(withCP, "-"), exitFailed, "FAIL checkpoint tree_size=201: export ends at 150 entries", "export_truncated"},
 		{"checkpoint without key", nil, []string{"--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
 		{"checkpoint without origin", nil, []string{"--key", l.VerifierKey, "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
+		{"same key twice", nil, append([]string{"--key", l.VerifierKey}, append(append([]string{}, withCP...), export)...), exitOK, "OK entries=201 signed_through=201 ", ""},
 		{"key without checkpoint", nil, []string{"--key", l.VerifierKey, "--origin", testledger.Origin, export}, exitUsage, "", "usage_error"},
 		{"malformed origin", nil, []string{"--key", l.VerifierKey, "--origin", "memvoy.local/x/y", "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},
 		{"bad key string", nil, []string{"--key", "nope", "--origin", testledger.Origin, "--checkpoint", cp1, export}, exitUsage, "", "usage_error"},

@@ -268,12 +268,24 @@ func options(keys, files []string, origin, fromCP, rangeFile string, db bool) (v
 		}
 		opts.From = &verify.Start{Checkpoint: cp, Range: rg}
 	}
+	// A key given twice is the same key: keep one, or the verifier list is
+	// ambiguous and no signature opens. Two different keys with the same
+	// name and hash are a usage error.
 	var vs []note.Verifier
+	given := map[string]string{} // name+hash -> key
 	for _, k := range keys {
 		v, err := note.NewVerifier(k)
 		if err != nil {
 			return opts, fmt.Errorf("verifier key: %w", err)
 		}
+		id := fmt.Sprintf("%s+%08x", v.Name(), v.KeyHash())
+		if prev, ok := given[id]; ok {
+			if prev != k {
+				return opts, errors.New("two different --key values with the same name and hash")
+			}
+			continue
+		}
+		given[id] = k
 		vs = append(vs, v)
 	}
 	if len(vs) > 0 {

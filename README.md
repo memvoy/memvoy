@@ -54,6 +54,8 @@ How `--db` works:
 - The archive job drops archived days from the database. If entries the run needs are gone, the run fails with `entries_archived` and names the first seq still held. Verify the archive separately, then run `--db` with `--from-checkpoint` at a checkpoint of at least that size.
 - A tenant with nothing in the database (a new install, or the wrong `--origin`) prints `EMPTY` and exits 3.
 - Database errors are printed as an `ERROR` line with the SQLSTATE only. The connection string is never printed.
+- Signatures on checkpoint rows are checked against the keys given with `--key`. A row signed only by a key that a rotation moved to is checked against the ledger only when it is the first or last row of its signer. The rows in between have their format checked, but not their signature. Don't pass a later key with `--key` just to have those checked: `--key` sets the keys trusted from the start.
+- Checking every stored checkpoint row's signature costs time: a run from seq 0 over a large ledger takes about three times as long as reading its entries alone. Use `--from-checkpoint` to verify only what follows an anchored checkpoint.
 - The run holds one snapshot open, and that blocks the archive job's day drop until the run ends. It gives up after waiting 10 s for a lock. For large ledgers, run it against a replica or off-peak.
 
 | Exit | Meaning |
