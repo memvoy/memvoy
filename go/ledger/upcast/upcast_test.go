@@ -63,7 +63,8 @@ func TestUpcast(t *testing.T) {
 		{"negative", r, "test.rename", -1, v1, "", ErrUnsupportedVersion},
 		{"default v1", Default(), "run.end", 1, other, string(other), nil},
 		{"default v0", Default(), "run.end", 0, other, "", ErrUnsupportedVersion},
-		{"default v2", Default(), "run.end", 2, other, "", ErrUnsupportedVersion},
+		{"default v2", Default(), "run.end", 2, other, string(other), nil},
+		{"default v3", Default(), "run.end", 3, other, "", ErrUnsupportedVersion},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -78,13 +79,47 @@ func TestUpcast(t *testing.T) {
 	}
 }
 
-func TestDefaultIsEmptyV1(t *testing.T) {
+func TestDefaultIsV2WithoutUpcasters(t *testing.T) {
 	r := Default()
-	if r.Current() != CurrentSchemaVersion || CurrentSchemaVersion != 1 || len(r.Keys()) != 0 {
+	if r.Current() != CurrentSchemaVersion || CurrentSchemaVersion != 2 || len(r.Keys()) != 0 {
 		t.Fatalf("Default: current %d, keys %v", r.Current(), r.Keys())
 	}
-	if !r.Accepts(1) || r.Accepts(0) || r.Accepts(2) {
-		t.Fatal("v1 must accept only version 1")
+	if !r.Accepts(1) || !r.Accepts(2) || r.Accepts(0) || r.Accepts(3) {
+		t.Fatal("v2 must accept versions 1 and 2 only")
+	}
+}
+
+// With no upcaster, a v1 payload is ledgered as it is: every v1 wire
+// fixture must then be valid v2, or v2 needs an upcaster for that kind.
+func TestV1PayloadsAreValidV2(t *testing.T) {
+	repo := filepath.Join("..", "..", "..")
+	ex := filepath.Join(repo, "testdata", "schemas", "events")
+	v2 := filepath.Join(repo, "schemas", "v2")
+	n := 0
+	err := filepath.WalkDir(ex, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() || !strings.HasPrefix(d.Name(), "valid-") {
+			return err
+		}
+		kind := filepath.Base(filepath.Dir(path))
+		if kind == "audit" {
+			return nil // one schema for every audit.* kind; covered by the schemas package
+		}
+		doc := read(t, path)
+		out, err := Default().Upcast(kind, 1, doc)
+		if err != nil || !bytes.Equal(out, doc) {
+			t.Errorf("%s: upcast changed or failed: %v", path, err)
+		}
+		if err := validate(v2, kind, out); err != nil {
+			t.Errorf("%s: not valid v2: %v", path, err)
+		}
+		n++
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n < 15 {
+		t.Fatalf("only %d v1 fixtures checked", n)
 	}
 }
 

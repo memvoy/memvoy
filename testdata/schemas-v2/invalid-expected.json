@@ -1,0 +1,11 @@
+{
+  "events/memory.read/invalid-page-count-zero.json": {"json_path": "$.page.count", "validator": "minimum"},
+  "events/memory.read/invalid-page-extra-field.json": {"json_path": "$.page", "validator": "additionalProperties"},
+  "events/memory.read/invalid-page-without-count.json": {"json_path": "$.page", "validator": "required"},
+  "events/memory.read/invalid-page-without-op-id.json": {"json_path": "$", "validator": "dependentRequired"},
+  "events/memory.read/invalid-page-without-total-results.json": {"json_path": "$", "validator": "dependentRequired"},
+  "events/memory.read/invalid-result-without-native-id.json": {"json_path": "$.results[0]", "validator": "required"},
+  "events/memory.read/invalid-total-results-negative.json": {"json_path": "$.total_results", "validator": "minimum"},
+  "ledger/memory.read/invalid-native-pair.json": {"json_path": "$.results[0].native_id", "validator": "type"},
+  "ledger/memory.read/invalid-page-without-op-id.json": {"json_path": "$", "validator": "dependentRequired"}
+}

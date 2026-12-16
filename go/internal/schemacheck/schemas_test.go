@@ -17,9 +17,20 @@ import (
 
 var (
 	repo     = filepath.Join("..", "..", "..")
-	schemas  = filepath.Join(repo, "schemas", "v1")
 	examples = filepath.Join(repo, "testdata", "schemas")
+	// examplesV2 holds the fixtures only schema v2 has.
+	examplesV2 = filepath.Join(repo, "testdata", "schemas-v2")
 )
+
+// fixtureSets: the shared fixtures hold in every version; the v2 ones in v2.
+var fixtureSets = []struct {
+	root     string
+	versions []int
+	atLeast  int
+}{
+	{examples, []int{1, 2}, 50},
+	{examplesV2, []int{2}, 4},
+}
 
 func readJSON(t *testing.T, path string) any {
 	t.Helper()
@@ -34,9 +45,11 @@ func readJSON(t *testing.T, path string) any {
 	return v
 }
 
-// compiler registers every schema under its $id so cross-file $refs resolve offline.
-func compiler(t *testing.T) (*jsonschema.Compiler, map[string]string) {
+// compiler registers every schema of a version under its $id so cross-file
+// $refs resolve offline.
+func compiler(t *testing.T, version int) (*jsonschema.Compiler, map[string]string) {
 	t.Helper()
+	schemas := filepath.Join(repo, "schemas", "v"+strconv.Itoa(version))
 	c := jsonschema.NewCompiler()
 	ids := map[string]string{}
 	err := filepath.WalkDir(schemas, func(p string, d fs.DirEntry, err error) error {
@@ -110,7 +123,17 @@ func collect(e *jsonschema.ValidationError, parent []string, inNames bool, out m
 }
 
 func TestFixtures(t *testing.T) {
-	c, ids := compiler(t)
+	for _, set := range fixtureSets {
+		for _, v := range set.versions {
+			t.Run(filepath.Base(set.root)+"/v"+strconv.Itoa(v), func(t *testing.T) {
+				fixturesHold(t, set.root, v, set.atLeast)
+			})
+		}
+	}
+}
+
+func fixturesHold(t *testing.T, examples string, version, atLeast int) {
+	c, ids := compiler(t, version)
 	raw, err := os.ReadFile(filepath.Join(examples, "invalid-expected.json"))
 	if err != nil {
 		t.Fatal(err)
@@ -176,7 +199,7 @@ func TestFixtures(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if seen < 50 {
+	if seen < atLeast {
 		t.Fatalf("only %d fixtures found", seen)
 	}
 }

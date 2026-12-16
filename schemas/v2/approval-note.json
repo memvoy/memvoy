@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/approval-note.json",
+  "title": "Approval note: the approver's free-text reason, kept outside the signed command so it can be redacted without breaking the command signature. Stored only with the command row; never ledgered.",
+  "type": "object",
+  "properties": {
+    "v": {"const": 1},
+    "command_id": {"$ref": "defs.json#/$defs/ulid"},
+    "by": {"$ref": "defs.json#/$defs/ulid"},
+    "at": {"$ref": "defs.json#/$defs/timestamp"},
+    "reason_text": {"type": "string", "minLength": 1, "maxLength": 512}
+  },
+  "required": ["v", "command_id", "by", "at", "reason_text"],
+  "additionalProperties": false
+}

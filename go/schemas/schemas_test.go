@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,13 +17,39 @@ import (
 
 var (
 	repo     = filepath.Join("..", "..")
-	source   = filepath.Join(repo, "schemas", "v1")
 	examples = filepath.Join(repo, "testdata", "schemas")
+	// examplesV2 holds fixtures only v2 has: each valid one fails v1.
+	examplesV2 = filepath.Join(repo, "testdata", "schemas-v2")
 )
 
-// TestEmbeddedCopyMatchesSource is the CI check that go/schemas/v1 is a
-// byte-identical copy of schemas/v1.
+// TestEmbeddedCopyMatchesSource is the CI check that each go/schemas/v<N>
+// is a byte-identical copy of schemas/v<N>, and that Versions lists every
+// version directory.
 func TestEmbeddedCopyMatchesSource(t *testing.T) {
+	dirs, err := filepath.Glob(filepath.Join(repo, "schemas", "v*"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var have []int
+	for _, d := range dirs {
+		v, err := strconv.Atoi(strings.TrimPrefix(filepath.Base(d), "v"))
+		if err != nil {
+			t.Fatalf("%s: not a version directory", d)
+		}
+		have = append(have, v)
+	}
+	slices.Sort(have)
+	if !slices.Equal(have, Versions) {
+		t.Fatalf("schemas/ has versions %v, Versions is %v", have, Versions)
+	}
+	for _, v := range Versions {
+		root := "v" + strconv.Itoa(v)
+		t.Run(root, func(t *testing.T) { embeddedCopyMatches(t, root) })
+	}
+}
+
+func embeddedCopyMatches(t *testing.T, root string) {
+	source := filepath.Join(repo, "schemas", root)
 	want := map[string][]byte{}
 	err := filepath.WalkDir(source, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
@@ -30,14 +57,14 @@ func TestEmbeddedCopyMatchesSource(t *testing.T) {
 		}
 		rel, _ := filepath.Rel(source, p)
 		b, err := os.ReadFile(p)
-		want["v1/"+filepath.ToSlash(rel)] = b
+		want[root+"/"+filepath.ToSlash(rel)] = b
 		return err
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := map[string][]byte{}
-	err = fs.WalkDir(FS(), "v1", func(p string, d fs.DirEntry, err error) error {
+	err = fs.WalkDir(FS(), root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() {
 			return err
 		}
@@ -50,12 +77,12 @@ func TestEmbeddedCopyMatchesSource(t *testing.T) {
 	}
 	for p, b := range want {
 		if g, ok := got[p]; !ok || !bytes.Equal(g, b) {
-			t.Errorf("%s differs from schemas/v1; run: go generate ./schemas (in go/)", p)
+			t.Errorf("%s differs from schemas/%s; run: go generate ./schemas (in go/)", p, root)
 		}
 	}
 	for p := range got {
 		if _, ok := want[p]; !ok {
-			t.Errorf("%s is not in schemas/v1; run: go generate ./schemas (in go/)", p)
+			t.Errorf("%s is not in schemas/%s; run: go generate ./schemas (in go/)", p, root)
 		}
 	}
 	if len(want) < 30 {
@@ -76,18 +103,22 @@ type fixture struct {
 	path string
 }
 
-// fixtures lists the wire, ledger and batch fixtures with their form and kind.
-func fixtures(t *testing.T) []fixture {
+// fixtures lists the wire, ledger and batch fixtures under root with their
+// form and kind.
+func fixtures(t *testing.T, root string) []fixture {
 	t.Helper()
 	var out []fixture
 	for _, form := range []Form{Wire, Ledgered} {
 		dir := map[Form]string{Wire: "events", Ledgered: "ledger"}[form]
-		kinds, err := os.ReadDir(filepath.Join(examples, dir))
+		kinds, err := os.ReadDir(filepath.Join(root, dir))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
 		if err != nil {
 			t.Fatal(err)
 		}
 		for _, k := range kinds {
-			paths, _ := filepath.Glob(filepath.Join(examples, dir, k.Name(), "*.json"))
+			paths, _ := filepath.Glob(filepath.Join(root, dir, k.Name(), "*.json"))
 			for _, p := range paths {
 				kind := k.Name()
 				if kind == "audit" {
@@ -97,25 +128,50 @@ func fixtures(t *testing.T) []fixture {
 			}
 		}
 	}
-	paths, _ := filepath.Glob(filepath.Join(examples, "batch", "*.json"))
+	paths, _ := filepath.Glob(filepath.Join(root, "batch", "*.json"))
 	for _, p := range paths {
 		out = append(out, fixture{Batch, "batch", p})
 	}
 	return out
 }
 
-func run(f fixture, doc []byte) error {
+func run(f fixture, version int, doc []byte) error {
 	switch f.form {
 	case Wire:
-		return ValidateWire(f.kind, 1, doc)
+		return ValidateWire(f.kind, version, doc)
 	case Ledgered:
-		return ValidateLedgered(f.kind, 1, doc)
+		return ValidateLedgered(f.kind, version, doc)
 	}
-	return ValidateBatch(1, doc)
+	return ValidateBatch(version, doc)
 }
 
+// The shared fixtures hold in every version (every v1 document is a valid
+// v2 one, and v2 rejects what v1 rejects); the v2 ones in v2.
 func TestFixtures(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join(examples, "invalid-expected.json"))
+	for _, v := range Versions {
+		t.Run("v"+strconv.Itoa(v), func(t *testing.T) { fixturesHold(t, examples, v, 80) })
+	}
+	fixturesHold(t, examplesV2, 2, 4)
+}
+
+// v2-only valid fixtures are v2 features: v1 rejects each one.
+func TestV2FixturesFailV1(t *testing.T) {
+	for _, f := range fixtures(t, examplesV2) {
+		if !strings.HasPrefix(filepath.Base(f.path), "valid-") {
+			continue
+		}
+		doc, err := os.ReadFile(f.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run(f, 1, doc) == nil {
+			t.Errorf("%s is valid v1: move it to testdata/schemas", f.path)
+		}
+	}
+}
+
+func fixturesHold(t *testing.T, root string, version, atLeast int) {
+	raw, err := os.ReadFile(filepath.Join(root, "invalid-expected.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -126,19 +182,19 @@ func TestFixtures(t *testing.T) {
 	if err := json.Unmarshal(raw, &expected); err != nil {
 		t.Fatal(err)
 	}
-	fs := fixtures(t)
-	if len(fs) < 80 {
+	fs := fixtures(t, root)
+	if len(fs) < atLeast {
 		t.Fatalf("only %d fixtures found", len(fs))
 	}
 	for _, f := range fs {
-		rel, _ := filepath.Rel(examples, f.path)
+		rel, _ := filepath.Rel(root, f.path)
 		rel = filepath.ToSlash(rel)
 		t.Run(rel, func(t *testing.T) {
 			doc, err := os.ReadFile(f.path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = run(f, doc)
+			err = run(f, version, doc)
 			if strings.HasPrefix(filepath.Base(f.path), "valid-") {
 				if err != nil {
 					t.Fatalf("rejected: %v", err)
@@ -157,7 +213,10 @@ func TestFixtures(t *testing.T) {
 			if !errors.As(err, &ve) || !errors.Is(err, ErrInvalid) {
 				t.Fatalf("accepted or wrong error: %v", err)
 			}
-			want := expected[rel]
+			want, ok := expected[rel]
+			if !ok {
+				t.Fatal("invalid fixture missing from invalid-expected.json")
+			}
 			is := Issue{Pointer: jsonPathToPointer(want.JSONPath), Keyword: want.Validator}
 			if !slices.Contains(ve.Issues, is) {
 				t.Fatalf("want %+v among %+v", is, ve.Issues)
@@ -186,7 +245,8 @@ func TestValidateRejects(t *testing.T) {
 		want    error
 	}{
 		{"valid", Ledgered, "ledger.redact", 1, g, nil},
-		{"version 2", Ledgered, "ledger.redact", 2, g, ErrUnsupportedVersion},
+		{"version 2", Ledgered, "ledger.redact", 2, g, nil},
+		{"version 3", Ledgered, "ledger.redact", 3, g, ErrUnsupportedVersion},
 		{"version 0", Ledgered, "ledger.redact", 0, g, ErrUnsupportedVersion},
 		{"unknown kind", Ledgered, "ledger.nope", 1, g, ErrUnknownKind},
 		{"wire form has no ledger.redact", Wire, "ledger.redact", 1, g, ErrUnknownKind},
@@ -272,7 +332,15 @@ func TestKinds(t *testing.T) {
 	if len(led) != 17 {
 		t.Errorf("%d ledgered kinds, want 17", len(led))
 	}
-	if _, err := Kinds(Wire, 2); !errors.Is(err, ErrUnsupportedVersion) {
-		t.Fatal("version 2 accepted")
+	// v2 changes memory.read only: the same kinds in every form.
+	for _, f := range []Form{Wire, Ledgered, Batch} {
+		k1, err1 := Kinds(f, 1)
+		k2, err2 := Kinds(f, 2)
+		if err1 != nil || err2 != nil || !slices.Equal(k1, k2) {
+			t.Errorf("%s kinds: v1 %v (%v), v2 %v (%v)", f, k1, err1, k2, err2)
+		}
+	}
+	if _, err := Kinds(Wire, 3); !errors.Is(err, ErrUnsupportedVersion) {
+		t.Fatal("version 3 accepted")
 	}
 }
