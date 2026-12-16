@@ -319,17 +319,40 @@ def stamp(harness: PgHarness, native_id: str, ts: str) -> None:
     )
 
 
+def db_today() -> str:
+    with psycopg.connect(DSN) as conn:
+        row = conn.execute("SELECT to_char(now() AT TIME ZONE 'utc', 'YYYY-MM-DD')").fetchone()
+    assert row is not None
+    return str(row[0])
+
+
 def test_cursor_orders_timestamps_bytewise(harness):
     """The cursor order must not depend on the database's collation (en_US and "C" disagree on a
-    lower-case "t"), and a stamp that sorts above the bound (lower-case "t") is never polled."""
+    lower-case "t"). Compared byte-wise, a stamp of today with a lower-case "t" sorts above the bound
+    (now minus the lag), so it is not polled while its day lasts; snapshot and reconcile see it."""
+    today = db_today()
     first = harness.write("Collation one.", {"user_id": "alpha"})
     second = harness.write("Collation two.", {"user_id": "alpha"})
-    stamp(harness, first, "2026-12-15T10:00:01+00:00")
-    stamp(harness, second, "2026-12-15t10:00:00+00:00")
+    stamp(harness, first, "2026-01-01T10:00:01+00:00")
+    stamp(harness, second, f"{today}t00:00:00+00:00")
     c = harness.connector()
-    assert c.start_cursor() == f"u:2026-12-15T10:00:01+00:00|{first}"
+    assert c.start_cursor() == f"u:2026-01-01T10:00:01+00:00|{first}"
     assert [o.native_value for o in c.changes(None).observations] == [first]
     assert [o.native_value for o in c.snapshot_all()] == sorted([first, second])  # snapshot still lists it
+
+
+def test_a_past_lower_case_t_stamp_is_polled_after_its_days_other_rows(harness):
+    """A lower-case "t" stamp of an earlier day is below the bound, so it is polled; byte order puts it
+    after every upper-case "T" row of that day. Those rows were already below the bound, so a cursor
+    that passes them loses nothing they had not already given."""
+    upper = harness.write("Upper-case T.", {"user_id": "alpha"})
+    lower = harness.write("Lower-case t.", {"user_id": "alpha"})
+    stamp(harness, upper, "2026-01-01T23:00:00+00:00")
+    stamp(harness, lower, "2026-01-01t01:00:00+00:00")
+    c = harness.connector()
+    assert c.start_cursor() == f"u:2026-01-01t01:00:00+00:00|{lower}"
+    seen, _ = drain(c, None)
+    assert [o.native_value for o in seen] == [upper, lower]
 
 
 @pytest.mark.parametrize("bad", ["now", "2099-01-01T00:00:00+00:00", "not a time"])
