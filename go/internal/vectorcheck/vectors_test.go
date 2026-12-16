@@ -36,6 +36,45 @@ func load(t *testing.T, group string, v any) {
 	}
 }
 
+// casefold applies the vendored Unicode 15.1.0 full case folding table (testdata/unicode), the one
+// the SDKs use for sentence fingerprints and git author emails.
+func casefold(t *testing.T, s string) string {
+	t.Helper()
+	b, err := os.ReadFile(filepath.Join("..", "..", "..", "testdata", "unicode", "casefold-15.1.0.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	table := map[rune]string{}
+	for _, line := range strings.Split(string(b), "\n") {
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		from, to, ok := strings.Cut(line, "; ")
+		cp, err := strconv.ParseUint(from, 16, 32)
+		if !ok || err != nil {
+			t.Fatalf("casefold table line %q", line)
+		}
+		var out []rune
+		for _, f := range strings.Fields(to) {
+			r, err := strconv.ParseUint(f, 16, 32)
+			if err != nil {
+				t.Fatalf("casefold table line %q", line)
+			}
+			out = append(out, rune(r))
+		}
+		table[rune(cp)] = string(out)
+	}
+	var sb strings.Builder
+	for _, r := range s {
+		if f, ok := table[r]; ok {
+			sb.WriteString(f)
+		} else {
+			sb.WriteRune(r)
+		}
+	}
+	return sb.String()
+}
+
 // canon canonicalizes raw JSON bytes (never a re-marshalled map, which would
 // hide duplicate keys and lone surrogates). cyberphone rejects duplicates,
 // lone surrogates, invalid UTF-8, NaN and overflow; numbers whose value is
@@ -210,6 +249,11 @@ func TestKeys(t *testing.T) {
 				t.Errorf("host normalization: got %q want %q", n, h.Normalized)
 			}
 			data = []byte(n)
+		case h.Purpose == "native" && h.Normalized != "":
+			if n := casefold(t, *h.Input); n != h.Normalized {
+				t.Errorf("email folding: got %q want %q", n, h.Normalized)
+			}
+			data = []byte(h.Normalized)
 		default:
 			data = []byte(*h.Input)
 		}

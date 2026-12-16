@@ -71,6 +71,13 @@ def normalize_host(host: str) -> str:
     return (host[:-1] if host.endswith(".") else host).translate(_UPPER_ASCII)
 
 
+def normalize_email(email: str) -> str:
+    """A git author email before keyed hashing: the whole address case-folded (Unicode 15.1.0 full
+    folding, the vendored table the sentence fingerprints use), so an erasure request finds every
+    capitalisation of it. No other change (no NFC, no trimming)."""
+    return _text.casefold(email)
+
+
 def _utf8(s: str) -> bytes:
     if not isinstance(s, str):
         raise HashInputError("expected str")

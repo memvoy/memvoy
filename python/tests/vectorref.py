@@ -428,6 +428,7 @@ def gen_keys() -> dict:
     args = jsonable(args_in)
     filters = {"b": [1, 2], "a": "CANARY filter"}
     host_raw = "Build-01.Example.COM."
+    emails = ["Dev.Person@Example.COM", "ÉLODIE.Straße@Exämple.org"]
     hashes = [
         h("content", "CANARY memory text é中"),
         h("content", "CANARY café", note="NFC input"),
@@ -450,6 +451,16 @@ def gen_keys() -> dict:
             "normalized": normalize_host(host_raw),
             "hash": keyed_hash(k["host"], 1, normalize_host(host_raw).encode()),
         },
+        *(
+            {
+                "purpose": "native",
+                "note": "git author email: whole address case-folded (Unicode 15.1.0 full folding)",
+                "input": e,
+                "normalized": casefold(e),
+                "hash": keyed_hash(k["native"], 1, casefold(e).encode()),
+            }
+            for e in emails
+        ),
         {
             "purpose": "filters",
             "input_json": filters,

@@ -73,6 +73,9 @@ def test_keyed_hashes_match_vector(case):
     elif purpose == "host":
         assert _keys.normalize_host(case["input"]) == case["normalized"]
         got = h.host(case["input"])
+    elif "normalized" in case:  # a git author email
+        assert purpose == "native" and _keys.normalize_email(case["input"]) == case["normalized"]
+        got = h.native(_keys.normalize_email(case["input"]))
     else:
         got = getattr(h, purpose)(case["input"])
     assert got == case["hash"]
