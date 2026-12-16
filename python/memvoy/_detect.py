@@ -16,13 +16,13 @@ Families and confidence:
   and brand length. A plain digit run right after an id or order label (user_id:, "id":, order #) is an
   id, unless a card word is next to it. Numbers with two or fewer distinct digits or with sequential
   digits are rejected (that also drops well-known test numbers such as 4111 1111 1111 1111 and
-  4242 4242 4242 4242).
+  4242 4242 4242 4242). Also high for a valid IBAN (length table + mod-97; the category is IBAN_CATEGORY),
+  so the read-time check covers bank account numbers.
 - gov_id (high): US SSN (ddd-dd-dddd or ddd dd dddd, SSA rules), UK NINO, and next to a context word
   Canadian SIN (Luhn) and Indian Aadhaar (Verhoeff). A bare 9-digit run is not a gov_id.
 - email (high): local@labels.tld, not in a URL's userinfo, not a file name such as icon@2x.png.
 - phone: high for E.164 (+, 8-15 digits); low for national numbers written with separators.
-- finance: high for a valid IBAN (length table + mod-97; category in IBAN_CATEGORY); low for English
-  topic words.
+- finance (low only): English topic words (an IBAN is payment_card, see above).
 - health (low only): English topic words.
 Topic words need two distinct terms of a topic or one strong term, matched as whole words.
 
@@ -46,8 +46,8 @@ from collections.abc import Collection
 
 CATEGORIES = ("credential", "payment_card", "gov_id", "email", "phone", "health", "finance")
 HIGH, LOW = "high", "low"
-# The category a valid IBAN is reported under (one place: a pending decision may move it to payment_card).
-IBAN_CATEGORY = "finance"
+# The category a valid IBAN is reported under: payment_card, so blocking reads cover it (ask 35facb00).
+IBAN_CATEGORY = "payment_card"
 
 _KNOWN = frozenset(CATEGORIES)
 _NUMBER_CATEGORIES = frozenset(("payment_card", "gov_id", "phone"))
