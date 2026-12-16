@@ -10,5 +10,8 @@
   "ledger/memory.read/invalid-page-without-op-id.json": {"json_path": "$", "validator": "dependentRequired"},
   "events/memory.read/invalid-blocked-unknown-mode.json": {"json_path": "$.results[0].blocked.mode", "validator": "enum"},
   "events/memory.read/invalid-blocked-rule-text.json": {"json_path": "$.results[0].blocked.rule_id", "validator": "anyOf"},
-  "events/memory.read/invalid-blocked-without-mode.json": {"json_path": "$.results[0].blocked", "validator": "required"}
+  "events/memory.read/invalid-blocked-without-mode.json": {"json_path": "$.results[0].blocked", "validator": "required"},
+  "events/memory.read/invalid-blocked-without-cause.json": {"json_path": "$.results[0].blocked", "validator": "required"},
+  "events/memory.read/invalid-blocked-rules-unavailable.json": {"json_path": "$.results[0].blocked.rule_id", "validator": "anyOf"},
+  "events/memory.read/invalid-blocked-unknown-cause.json": {"json_path": "$.results[0].blocked.cause", "validator": "enum"}
 }

@@ -11,5 +11,5 @@
   "top_k": 5,
   "reranked": false,
   "reader": "agent",
-  "results": [{"native_id": {"v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90", "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"}, "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk", "rank": 1, "score": 0.83, "score_details": {"vector": 0.79, "bm25": 0.12}, "blocked": {"rule_id": "owner", "mode": "block"}}]
+  "results": [{"native_id": {"v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90", "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"}, "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk", "rank": 1, "score": 0.83, "score_details": {"vector": 0.79, "bm25": 0.12}, "blocked": {"rule_id": "owner", "mode": "block", "cause": "rule"}}]
 }
