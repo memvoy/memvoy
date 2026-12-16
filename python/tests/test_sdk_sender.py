@@ -235,6 +235,24 @@ def test_retryable_responses_resend_the_same_events(collector, started, reply):
     assert p.status()["dropped"] == 0
 
 
+def test_403_agent_unverified_is_kept_retried_and_named_in_the_warning(collector, started, caplog):
+    """platform#67: a multi-name agent token gets 403 agent_unverified; the events wait in the spill
+    file (not dropped) until the operator fixes the token, and the warning says why."""
+    caplog.set_level(logging.WARNING, logger="memvoy")
+    body = b'{"error": "agent_unverified", "hint": "use a per-agent token"}'
+    collector.script.extend([(403, {}, body), (403, {}, body)])
+    p = started(make(collector, batch_events=3))
+    for i in range(3):
+        p.capture(event(i))
+    collector.wait_for(lambda bs: any(b["_status"] == 202 for b in bs))
+    assert collector.accepted_seqs() == [0, 1, 2]
+    eventually(lambda: p.status()["in_flight"] == 0)
+    assert p.status()["dropped"] == 0
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert sum("agent_unverified" in w for w in warnings) == 1  # once per back-off episode
+    assert not any("send failed" in w for w in warnings)
+
+
 def test_413_splits_and_single_event_is_dropped(collector, started):
     too_large = (413, {}, b'{"error":"too_large","max_events":500,"max_bytes":8388608}')
     collector.script.extend([too_large, (202, {}, b"{}"), too_large])  # 4 -> [0,1] ok, [2,3] too large
