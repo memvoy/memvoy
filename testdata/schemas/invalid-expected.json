@@ -79,5 +79,7 @@
   "view-grant/invalid-mixed-target.json": {"json_path": "$.target", "validator": "oneOf"},
   "events/audit/invalid-role-grant-without-role.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-role-revoke-without-role.json": {"json_path": "$", "validator": "required"},
-  "events/audit/invalid-unknown-role.json": {"json_path": "$.role", "validator": "enum"}
+  "events/audit/invalid-unknown-role.json": {"json_path": "$.role", "validator": "enum"},
+  "ledger/audit/invalid-role-grant-without-role.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"}
 }

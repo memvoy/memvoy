@@ -115,7 +115,7 @@ func ValidateBatch(version int, doc []byte) error {
 }
 
 // Kinds returns the kinds a form has schemas for at version, sorted. Wire
-// lists "audit.*" kinds individually.
+// and Ledgered list "audit.*" kinds individually.
 func Kinds(form Form, version int) ([]string, error) {
 	all, err := compiled()
 	if err != nil {
@@ -359,13 +359,13 @@ func compileVersion(root string) (map[Form]map[string]*jsonschema.Schema, error)
 		if err != nil {
 			return nil, err
 		}
-		if form == Wire && name == "audit" {
+		if name == "audit" && form != Batch {
 			kinds, err := auditKinds(root + "/" + rel)
 			if err != nil {
 				return nil, err
 			}
 			for _, k := range kinds {
-				set[Wire][k] = sch
+				set[form][k] = sch
 			}
 			continue
 		}
@@ -374,8 +374,8 @@ func compileVersion(root string) (map[Form]map[string]*jsonschema.Schema, error)
 	return set, nil
 }
 
-// auditKinds reads the audit.* kinds from events/audit.json's kind enum:
-// one schema covers them all (design 5.12). file is the path under FS
+// auditKinds reads the audit.* kinds from an audit.json's kind enum (wire
+// or ledgered): one schema covers them all (design 5.12). file is the path under FS
 // without .json.
 func auditKinds(file string) ([]string, error) {
 	b, err := files.ReadFile(file + ".json")
