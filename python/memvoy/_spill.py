@@ -1,7 +1,8 @@
 """Spill files (design 9.8; criterion 5).
 
-`<spill_dir>/<producer_id>.spill`: a JSON header line `{"v": 1, "destination": D, "producer": P}`, then frames
-`[u32 big-endian length][zstd payload]`. A payload is the JSON object
+`<spill_dir>/<producer_id>.spill` (a held file: `<producer_id>.<ulid>.spill`): a JSON header line
+`{"v": 1, "destination": D, "producer": P}`, then frames `[u32 big-endian length][zstd payload]`.
+A payload is the JSON object
 `{"highest_seq_assigned": H, "dropped": [[from, to], ...], "events": [...]}`: the events of one batch
 plus what the producer knew when it wrote them, so a crashed producer's file can still be uploaded with
 exact numbering. Metadata only: the events are the same allowlisted events the sender posts.
@@ -182,6 +183,10 @@ class SpillFile:
         # collector rejected (400), still to be reported in `batch.dropped` before the file is deleted.
         self.highest = -1
         self.rejected: list[list[int]] = []
+        # A held file (`create(..., name=...)`): events the collector refused one by one, kept and
+        # retried hourly. `round_end`: the retry round in progress covers frames before this offset.
+        self.held = False
+        self.round_end = header_len
 
     @property
     def pending(self) -> bool:
@@ -192,9 +197,12 @@ class SpillFile:
         return self.size - self.header_len
 
     @classmethod
-    def create(cls, directory: str, producer: dict[str, object], dest: str) -> SpillFile:
+    def create(
+        cls, directory: str, producer: dict[str, object], dest: str, name: str | None = None
+    ) -> SpillFile:
+        """`name` (default: the producer id) for a second file of one producer: a held file."""
         ensure_dir(directory)
-        path = os.path.join(directory, str(producer["id"]) + SUFFIX)
+        path = os.path.join(directory, (name or str(producer["id"])) + SUFFIX)
         tmp = path[: -len(SUFFIX)] + TMP_SUFFIX
         fd = os.open(tmp, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
         try:

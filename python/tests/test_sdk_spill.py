@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 import zstandard
-from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually
+from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually, next_round
 
 from memvoy import _config, _events, _producer, _spill
 from memvoy._errors import SpillCorruptError
@@ -459,6 +459,63 @@ def test_rejected_orphan_batch_stays_in_its_file_and_is_retried(collector, tmp_p
         assert all(b["batch"]["dropped"] == [] for b in mine)
     finally:
         p.stop()
+
+
+def test_orphan_with_a_poison_event_is_finished_and_the_event_held(collector, tmp_path):
+    """Review of memvoy#79 finding 3: a dead producer's file with one event the collector refuses is
+    still uploaded and deleted; that event is held under the dead producer's id, not reported lost,
+    and goes out (under that id) once the collector takes it."""
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), frame_of(range(10, 20))])
+    bad = b'{"error":"kind_not_allowed","event_seq":13}'
+    collector.refuse = lambda b: (400, {}, bad) if any(e["seq"] == 13 for e in b["events"]) else None
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        assert uploaded(collector, ORPHAN_ID) == [s for s in range(20) if s != 13]
+        mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
+        assert all(b["batch"]["dropped"] == [] for b in mine)  # not a gap
+        eventually(lambda: p.status()["held"] == 1)
+        [held] = p._held.values()
+        assert held.producer["id"] == ORPHAN_ID and os.path.exists(held.path)
+        collector.refuse = None
+        next_round(p)
+        eventually(lambda: 13 in uploaded(collector, ORPHAN_ID))
+        late = [b for b in collector.batches if b["_status"] == 202 and 13 in [e["seq"] for e in b["events"]]]
+        assert late[0]["producer"]["id"] == ORPHAN_ID and late[0]["batch"]["priority"] == "spill"
+        eventually(lambda: p._held == {} and not os.path.exists(held.path))
+    finally:
+        p.stop()
+
+
+def test_held_events_outlive_the_process(collector, tmp_path):
+    """A held event is never lost at exit: its file stays (no close(final_seq) is sent) and the next
+    process uploads it under the first producer's id."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = lambda b: (
+        (400, {}, b'{"error":"schema_invalid","event_seq":1}')
+        if any(e["seq"] == 1 for e in b["events"])
+        else None
+    )
+    first = make(collector.url, spill_dir, batch_events=3)
+    first.start()
+    for i in range(3):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 1)
+    eventually(lambda: uploaded(collector, first.id) == [0, 2])
+    first.shutdown(1.0)
+    assert not any("close" in b for b in collector.batches)
+    assert [f.name for f in spill_dir.iterdir()] != []
+    collector.refuse = None
+    second = make(collector.url, spill_dir)
+    second.start()
+    try:
+        eventually(lambda: uploaded(collector, first.id) == [0, 1, 2])
+        eventually(lambda: list(spill_dir.iterdir()) == [])
+    finally:
+        second.stop()
 
 
 @pytest.mark.parametrize("events", [range(0, 10), range(0)], ids=["event_frame", "drops_only_frame"])

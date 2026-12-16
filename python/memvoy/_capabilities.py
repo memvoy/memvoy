@@ -9,7 +9,8 @@ says, per event kind:
 - `omit`: optional fields the collector does not list. They are left out of the body as it is sent (the
   spill file keeps the full event, so a later, upgraded collector gets them);
 - `hold`: a field every event of the kind carries, or the kind itself, the collector does not list. No
-  such event can be accepted: its batch is kept (spill file) and retried, with a clear error.
+  such event can be accepted: it is taken out of its batch and held (a held spill file, retried
+  hourly), with a clear error; the rest of the batch is sent.
 An empty plan (the collector knows everything this SDK sends, or its capabilities are unknown) costs
 nothing per event. Only field names are ever logged, never values.
 """
@@ -122,12 +123,17 @@ def plan(kinds: Mapping[str, frozenset[str]]) -> Plan:
 
 @dataclass
 class Applied:
-    events: list[tuple[int, bytes]]
-    held: str | None = None  # set: no event of the batch is sent (what the collector lacks)
+    events: list[tuple[int, bytes]]  # to send, as sent (optional fields left out)
+    kept: list[tuple[int, bytes]]  # the same events as they came in (full bodies)
+    held: list[tuple[int, bytes]] = field(default_factory=list)  # events of held kinds, as they came in
+    lacks: str | None = None  # what the collector lacks for the first held event ("kind.field")
 
 
 class Omitter:
-    """Applies a plan to a batch on the sender thread; logs each omitted field once."""
+    """Applies a plan to a batch on the sender thread; logs each omitted field once.
+
+    A trimmed event is serialized again (orjson), so its bytes as sent can differ from the bytes in the
+    spill file beyond the omitted fields (key order, number spelling); the collector canonicalizes."""
 
     def __init__(self) -> None:
         self.plan = EMPTY
@@ -136,16 +142,23 @@ class Omitter:
     def apply(self, events: list[tuple[int, bytes]]) -> Applied:
         p = self.plan
         if p.empty or not events:
-            return Applied(events)
+            return Applied(events, events)
         out: list[tuple[int, bytes]] = []
+        kept: list[tuple[int, bytes]] = []
+        held: list[tuple[int, bytes]] = []
+        lacks: str | None = None
         for seq, raw in events:
             doc = orjson.loads(raw)
             kind = doc.get("kind") if isinstance(doc, dict) else None
             if not isinstance(kind, str):
                 out.append((seq, raw))
+                kept.append((seq, raw))
                 continue
             if kind in p.hold:
-                return Applied(events, p.hold[kind])
+                held.append((seq, raw))
+                lacks = lacks or p.hold[kind]
+                continue
+            kept.append((seq, raw))
             drop = p.omit.get(kind)
             present = [f for f in drop if f in doc] if drop else []
             if not present:
@@ -162,4 +175,4 @@ class Omitter:
                         kind,
                     )
             out.append((seq, orjson.dumps(doc)))
-        return Applied(out)
+        return Applied(out, kept, held, lacks)
