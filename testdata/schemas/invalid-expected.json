@@ -81,5 +81,13 @@
   "events/audit/invalid-role-revoke-without-role.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-unknown-role.json": {"json_path": "$.role", "validator": "enum"},
   "ledger/audit/invalid-role-grant-without-role.json": {"json_path": "$", "validator": "required"},
-  "ledger/audit/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"}
+  "ledger/audit/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"},
+  "events/audit/invalid-token-grant-without-allowed-agents.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-token-revoke-without-reason.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-token-grant-without-target.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-unknown-reason.json": {"json_path": "$.reason", "validator": "enum"},
+  "events/audit/invalid-unknown-actor-type.json": {"json_path": "$.actor.type", "validator": "enum"},
+  "events/audit/invalid-allowed-agent-sentence.json": {"json_path": "$.allowed_agents[0]", "validator": "pattern"},
+  "events/audit/invalid-token-create.json": {"json_path": "$.kind", "validator": "enum"},
+  "ledger/audit/invalid-token-grant-without-reason.json": {"json_path": "$", "validator": "required"}
 }

@@ -12,7 +12,7 @@
         "audit.logout",
         "audit.role_grant",
         "audit.role_revoke",
-        "audit.token_create",
+        "audit.token_grant",
         "audit.token_revoke",
         "audit.connector_create",
         "audit.connector_update",
@@ -24,7 +24,8 @@
     },
     "actor": {
       "type": "object",
-      "properties": {"type": {"enum": ["user", "system", "agent"]}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
+      "properties": {"type": {"enum": ["user", "system", "agent", "enrol"]}, "id": {"$ref": "../defs.json#/$defs/ulid"}},
+      "$comment": "user: the OIDC subject's user ULID; enrol: the enrolment code's ULID (an agent host trading a code, DECISIONS 2026-12-16 ask 7d479d45).",
       "required": ["type", "id"],
       "additionalProperties": false
     },
@@ -37,7 +38,10 @@
     "result": {"enum": ["ok", "denied", "error"]},
     "match": {"enum": ["exact", "changed_since_read", "unavailable"]},
     "request_id": {"$ref": "../defs.json#/$defs/ulid"},
-    "role": {"enum": ["viewer", "operator", "admin"]}
+    "role": {"enum": ["viewer", "operator", "admin"]},
+    "token_kind": {"enum": ["agent", "connector", "executor"]},
+    "allowed_agents": {"type": "array", "items": {"$ref": "../defs.json#/$defs/agent_name"}, "maxItems": 64, "uniqueItems": true},
+    "reason": {"enum": ["manual", "re-enrol"]}
   },
   "required": ["kind", "actor", "result", "request_id"],
   "allOf": [
@@ -45,6 +49,15 @@
       "$comment": "A role grant or revoke names the role (DECISIONS 2026-12-16, ask 23f69cdb); other audit kinds may name one.",
       "if": {"properties": {"kind": {"enum": ["audit.role_grant", "audit.role_revoke"]}}, "required": ["kind"]},
       "then": {"required": ["role"]}
+    },
+    {
+      "$comment": "An ingest token grant names the token (target), its kind, its allowed agents and why; a revoke names the token, its kind and why (DECISIONS 2026-12-16, ask 7d479d45).",
+      "if": {"properties": {"kind": {"const": "audit.token_grant"}}, "required": ["kind"]},
+      "then": {"required": ["target", "token_kind", "allowed_agents", "reason"]}
+    },
+    {
+      "if": {"properties": {"kind": {"const": "audit.token_revoke"}}, "required": ["kind"]},
+      "then": {"required": ["target", "token_kind", "reason"]}
     }
   ],
   "additionalProperties": false
