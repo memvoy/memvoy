@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/producer.batch.json",
-  "title": "producer.batch as ledgered: the design 5.8 header plus the producer envelope, so sdk_producer rebuilds from the ledger (specs/m02-ledger-formats.md)",
+  "title": "producer.batch as ledgered: the design 5.8 header plus the producer envelope, so sdk_producer rebuilds from the ledger (specs/m02-ledger-formats.md). Server variant (DECISIONS 2026-12-15): a batch of the server producer has producer.kind server, token_id server and producer {id, kind, sdk, started_at}, so a restore rebuilds the server's seqs like any producer's.",
   "type": "object",
   "properties": {
     "kind": {"const": "producer.batch"},
@@ -11,7 +11,7 @@
       "type": "object",
       "properties": {
         "id": {"$ref": "../defs.json#/$defs/ulid"},
-        "kind": {"enum": ["sdk", "connector", "executor"]},
+        "kind": {"enum": ["sdk", "connector", "executor", "server"]},
         "agent": {"$ref": "../defs.json#/$defs/agent_name"},
         "agent_source": {"$ref": "../defs.json#/$defs/ledger_agent_source"},
         "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
@@ -19,7 +19,7 @@
         "started_at": {"$ref": "../defs.json#/$defs/timestamp"},
         "max_buffer_events": {"$ref": "../defs.json#/$defs/uint53"}
       },
-      "required": ["id", "kind", "sdk", "host_hash", "started_at", "max_buffer_events"],
+      "required": ["id", "kind", "sdk", "started_at"],
       "dependentRequired": {"agent_source": ["agent"]},
       "additionalProperties": false
     },
@@ -31,9 +31,27 @@
     "dropped": {"$ref": "../defs.json#/$defs/seq_ranges"},
     "sent_at": {"$ref": "../defs.json#/$defs/timestamp"},
     "received_at": {"$ref": "../defs.json#/$defs/timestamp"},
-    "token_id": {"$ref": "../defs.json#/$defs/ulid"}
+    "token_id": {"anyOf": [{"$ref": "../defs.json#/$defs/ulid"}, {"const": "server"}]}
   },
   "required": ["kind", "producer_ulid", "producer", "seq_from", "seq_to", "highest_seq_assigned", "count",
                "duplicates", "dropped", "sent_at", "received_at", "token_id"],
-  "additionalProperties": false
+  "additionalProperties": false,
+  "if": {"properties": {"producer": {"properties": {"kind": {"const": "server"}}, "required": ["kind"]}}, "required": ["producer"]},
+  "then": {
+    "$comment": "The server producer (serverproducer in memvoy-platform): no host, no buffer, no agent, never a drop.",
+    "properties": {
+      "token_id": {"const": "server"},
+      "producer": {
+        "propertyNames": {"enum": ["id", "kind", "sdk", "started_at"]},
+        "required": ["id", "kind", "sdk", "started_at"]
+      },
+      "dropped": {"maxItems": 0}
+    }
+  },
+  "else": {
+    "properties": {
+      "token_id": {"$ref": "../defs.json#/$defs/ulid"},
+      "producer": {"required": ["host_hash", "max_buffer_events"]}
+    }
+  }
 }
