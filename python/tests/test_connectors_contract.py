@@ -197,6 +197,21 @@ def test_pass_through_values_are_checked_before_they_can_cost_a_batch(call):
         call(builder())
 
 
+def test_supersedes_is_a_native_pair_and_checked():
+    b = builder("git")
+    o = b.version_observed(
+        Record("CLAUDE.md#new", "# New\nbody"), observation="poll", precision="exact", history="full",
+        supersedes="CLAUDE.md#old",
+    )  # fmt: skip
+    check(o.event, "version.observed")
+    assert o.event["supersedes"] == {"v": "CLAUDE.md#old", "h": b.hasher.native("CLAUDE.md#old")}
+    with pytest.raises(ValueError):
+        b.version_observed(
+            Record("a", "t"), observation="poll", precision="exact", history="full", supersedes=""
+        )
+    check(b.gap("history_rewritten").event, "gap")
+
+
 def test_valid_run_is_sent_and_a_bad_estimate_is_left_out():
     b = builder()
     run = {"ref": "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB", "link_source": "explicit"}
