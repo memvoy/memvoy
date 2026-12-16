@@ -153,6 +153,19 @@ def generated_cases() -> list[Case]:
     ):
         add(f"DATABASE_URL={url}", {"credential": HIGH})
     add(f"docs: postgres://user:password@host/db, real: postgres://app:{pw}@db/app", {"credential": HIGH})
+    # Empty user, percent-encoded and "$"-leading real passwords are passwords, not templates.
+    add(f"redis://:{pw}@cache:6379", {"credential": HIGH})
+    add(f"postgres://app:%40{pw}%21@db:5432/x", {"credential": HIGH})
+    add(f"redis://:$e{pw}@cache", {"credential": HIGH})
+    # Secrets named by their key.
+    aws_secret = _rand(r, ALNUM + "/+", 40)
+    add(f"AWS_SECRET_ACCESS_KEY={aws_secret}", {"credential": HIGH})
+    add(f'{{"AccessKeyId": "x", "SecretAccessKey": "{aws_secret}"}}', {"credential": HIGH})
+    add(f"aws_secret_access_key = {aws_secret}\n", {"credential": HIGH})
+    add(f"aws_secret_access_key = {aws_secret}x", {})
+    add(f"Server=db;User Id=sa;Password={pw}!;", {"credential": HIGH})
+    add(f"Data Source=sql01;Initial Catalog=app;Pwd={pw}", {"credential": HIGH})
+    add(f"login form: password={pw}", {})
     add(_pem(r, "RSA PRIVATE KEY"), {"credential": HIGH})
     add(_pem(r, "OPENSSH PRIVATE KEY"), {"credential": HIGH})
     add(_pem(r, "PRIVATE KEY"), {"credential": HIGH})
@@ -195,6 +208,11 @@ def generated_cases() -> list[Case]:
     add(f"Visa with 15 digits {_luhn_complete(r, '4', 15)}", {})
     add(f"inside a longer run 9{visa}12", {})
     add(f"glued ID{visa}", {})
+    # A plain digit run after an id or order label is an id; grouped, or after a card word, it is a card.
+    for text in (f"user_id: {visa}", f"order #{visa}", f'{{"id": {visa}}}', f"invoice {visa}"):
+        add(text, {})
+    for text in (f"card: {visa}", f"cc {visa}", f"card number: {visa}", f"id: {_spaced4(visa)}"):
+        add(text, {"payment_card": HIGH})
     add(f"two in a row {visa} {_luhn_complete(r, '51', 16)}", {"payment_card": HIGH})
 
     # US SSN.
@@ -401,6 +419,9 @@ def _adversarial() -> dict[str, str]:
         "upper alnum": base64.b32encode(r.randbytes(mb * 5 // 8)).decode(),
         "upper pairs": "AB 12 " * (mb // 6),
         "topic words": "bank " * (mb // 5),
+        "connection strings": "Server=a;Password=;" * (mb // 19),
+        "password keys": " password=x;" * (mb // 12),
+        "aws key names": "aws_secret_access_key=" * (mb // 22),
     }
 
 

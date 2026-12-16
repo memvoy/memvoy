@@ -7,12 +7,16 @@ high-precision categories (credential, payment_card, gov_id) on the application'
 
 Families and confidence:
 - credential (high): exact vendor formats (prefix, length, alphabet), PEM private-key blocks with a body,
-  JWTs whose header decodes to JSON with "alg", and URLs with an inline password. No entropy guessing.
+  JWTs whose header decodes to JSON with "alg", URLs with an inline password, an AWS secret access key
+  after its key name, and Password=/Pwd= in a connection string with Server=/Host=/Data Source=. No
+  entropy guessing.
   Low when the only inline password is a placeholder (password, changeme, ***, ${VAR}, {password}, ...).
   Identifiers that are not secrets (Twilio account and API key SIDs, AWS account ids) are not reported.
 - payment_card (high): 13-19 digits, plain or grouped by single spaces or dashes, Luhn, a known IIN range
-  and brand length. Numbers with two or fewer distinct digits or with sequential digits are rejected (that
-  also drops well-known test numbers such as 4111 1111 1111 1111 and 4242 4242 4242 4242).
+  and brand length. A plain digit run right after an id or order label (user_id:, "id":, order #) is an
+  id, unless a card word is next to it. Numbers with two or fewer distinct digits or with sequential
+  digits are rejected (that also drops well-known test numbers such as 4111 1111 1111 1111 and
+  4242 4242 4242 4242).
 - gov_id (high): US SSN (ddd-dd-dddd or ddd dd dddd, SSA rules), UK NINO, and next to a context word
   Canadian SIN (Luhn) and Indian Aadhaar (Verhoeff). A bare 9-digit run is not a gov_id.
 - email (high): local@labels.tld, not in a URL's userinfo, not a file name such as icon@2x.png.
@@ -114,13 +118,17 @@ _CREDENTIAL_UPPER = re.compile(
 _CREDENTIAL_LOWER = [
     (p, re.compile(re.escape(p) + body)) for p, body in _CREDENTIAL_FORMATS.items() if p[0].islower()
 ]
-# "://", userinfo with a password, then a host.
-_URL_USERINFO = re.compile(r"://[^\s:@/?#\[\]]{1,256}:([^\s@/?#\[\]]{1,256})@[A-Za-z0-9\[{$<%]")
+# "://", userinfo with a password (the user may be empty: "redis://:pw@host"), then a host.
+_URL_USERINFO = re.compile(r"://[^\s:@/?#\[\]]{0,256}:([^\s@/?#\[\]]{1,256})@[A-Za-z0-9\[{$<%]")
 _ASCII_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
+# Whole-value template forms and stock words. Only whole values count: a percent-encoded or "$"-leading
+# real password ("%40Sup3r%21", "$ecretP4ss") is still a password. $VAR must be all upper or all lower case.
 _PLACEHOLDER = re.compile(
-    r"[$<{%\[(].*|\*+|x+|\.+|…|(?:my|your|the)?[-_]?(?:password|passwd|pass|pwd|secret|token)|changeme|redacted",
-    re.DOTALL,
+    r"\$\{[^}]*\}|\$\([^)]*\)|\$(?:[A-Z_][A-Z0-9_]*|[a-z_][a-z0-9_]*)|<[^>]*>|\{\{.*\}\}|\{[A-Za-z_][A-Za-z0-9_]*\}"
+    r"|%\([A-Za-z_]+\)s|%s|\[[^\]]*\]|\*+|\.+|…"
+    r"|(?i:x+|(?:my|your|the)?[-_]?(?:password|passwd|pass|pwd|secret|token)|changeme|redacted)",
+    re.DOTALL | re.ASCII,
 )
 
 
@@ -142,9 +150,44 @@ def _url_password(text: str) -> str | None:
         while start > 0 and i - start < 32 and text[start - 1] in _SCHEME_CHARS:
             start -= 1
         if start < i and text[start] in _ASCII_LETTERS:
-            if not _PLACEHOLDER.fullmatch(m.group(1).lower()):
+            if not _PLACEHOLDER.fullmatch(m.group(1)):
                 return HIGH
             level = LOW
+    return level
+
+
+# Secrets with no prefix of their own, found by the key that names them: an AWS secret access key, and the
+# password of a ";"-separated connection string (ADO.NET, ODBC, JDBC properties).
+_AWS_SECRET_KEYS = ("aws_secret_access_key", "secretaccesskey", "secret_access_key")
+_AWS_SECRET_VALUE = re.compile(r"[\"']?[ \t]{0,4}[:=][ \t]{0,4}[\"']?[A-Za-z0-9/+]{40}(?![A-Za-z0-9/+=])")
+_ASCII_LOWER = str.maketrans("ABCDEFGHIJKLMNOPQRSTUVWXYZ", "abcdefghijklmnopqrstuvwxyz")
+_CONN_PASSWORD_KEYS = ("password=", "pwd=")
+_CONN_PASSWORD_VALUE = re.compile(r"[ \t]{0,2}([^;\"'\r\n]{1,128})")
+_CONN_HOST_KEYS = ("server=", "data source=", "host=", "address=", "addr=")
+
+
+def _keyed_secret(text: str) -> str | None:
+    lowered = text.translate(_ASCII_LOWER)  # same length and offsets as text, unlike str.lower()
+    for key in _AWS_SECRET_KEYS:
+        i = lowered.find(key)
+        while i != -1:
+            if (i == 0 or text[i - 1] not in _WORD_CHARS) and _AWS_SECRET_VALUE.match(text, i + len(key)):
+                return HIGH
+            i = lowered.find(key, i + 1)
+    level = None
+    for key in _CONN_PASSWORD_KEYS:
+        i = lowered.find(key)
+        while i != -1:
+            if i == 0 or text[i - 1] in "; \t\"'":
+                m = _CONN_PASSWORD_VALUE.match(text, i + len(key))
+                lo = max(0, i - 300)
+                seg = lowered[max(lo, *(lowered.rfind(c, lo, i) + 1 for c in "\n\"'")) : i]
+                value = m.group(1).strip() if m else ""
+                if value and ";" in seg and any(k in seg for k in _CONN_HOST_KEYS):
+                    if not _PLACEHOLDER.fullmatch(value):
+                        return HIGH
+                    level = LOW
+            i = lowered.find(key, i + 1)
     return level
 
 
@@ -159,7 +202,11 @@ def _credential(text: str) -> str | None:
                 if m and (prefix != "eyJ" or _jwt_header_ok(m.group())):
                     return HIGH
             i = text.find(prefix, i + 1)
-    return _url_password(text) if "://" in text else None
+    keyed = _keyed_secret(text)
+    if keyed == HIGH:
+        return HIGH
+    url = _url_password(text) if "://" in text else None
+    return url or keyed
 
 
 # --- numbers: payment_card, gov_id (SSN, SIN, Aadhaar), phone ----------------------------------------------
@@ -182,6 +229,10 @@ _PHONE_CONTEXT = re.compile(r"(?i:phone|tel\b|mobile|cell|call|fax|whatsapp|cont
 _ORDER_CONTEXT = re.compile(
     r"(?:\b(?i:order|invoice|ref|reference|ticket|tracking|sku|serial|part|po|case|id|no)|#)[\s:#.]*\Z",
     re.ASCII,
+)
+_ID_CONTEXT = re.compile(r"(?:id|ID|Id|number|Number|NUMBER|num|no)[\"']?[ \t]*[:=][ \t]*[\"']?\Z", re.ASCII)
+_CARD_CONTEXT = re.compile(
+    r"(?i:\bcard|\bcc\b|\bvisa\b|mastercard|\bamex\b|\bcredit\b|\bdebit\b|\bpan\b)", re.ASCII
 )
 _IBAN_GROUP_BEFORE = re.compile(r"(?:\A|[^A-Za-z0-9])(?=[0-9]{0,3}[A-Z])[A-Z0-9]{4} \Z")
 _CONTEXT_BEFORE, _CONTEXT_AFTER = 48, 32
@@ -336,6 +387,17 @@ def _phone(s: str, text: str, start: int) -> str | None:
     return LOW
 
 
+def _id_like(w: str, text: str, start: int) -> bool:
+    """A plain digit run right after an id or order label ("user_id: ", '{"id": ', "order #") is an id.
+    Grouped numbers ("4539 1488 ...") and runs after a card word ("card number: ") stay cards."""
+    if " " in w or "-" in w:
+        return False
+    before = text[max(0, start - 40) : start]
+    if _CARD_CONTEXT.search(before):
+        return False
+    return bool(_ID_CONTEXT.search(before) or _ORDER_CONTEXT.search(before))
+
+
 def _bad_edge(text: str, i: int, step: int) -> bool:
     """The character at i (and beyond, in direction step) continues a longer token or digit run."""
     if i < 0 or i >= len(text):
@@ -372,7 +434,7 @@ def _numbers(text: str, want: frozenset[str], found: dict[str, str]) -> None:
         for a, b in windows:
             w = s[a:b]
             n = len(_only_digits(w))
-            if card and 13 <= n <= 19 and _is_card(w):
+            if card and 13 <= n <= 19 and _is_card(w) and not _id_like(w, text, start + a):
                 found["payment_card"] = HIGH
                 card = False
             if gov and n in (9, 12) and _is_gov_number(w, text, start + a, start + b):

@@ -30,3 +30,9 @@
 {"text": "postgres://app:<password>@db/app", "expect": {"credential": "low"}}
 {"text": "mysql://root:%s@db/app", "expect": {"credential": "low"}}
 {"text": "README: connect with postgres://admin:pass@localhost/dev", "expect": {"credential": "low"}}
+{"text": "REDIS_URL=redis://:${REDIS_PASSWORD}@cache:6379", "expect": {"credential": "low"}}
+{"text": "amqp://app:$AMQP_PASS@rabbit/vhost", "expect": {"credential": "low"}}
+{"text": "mongodb://admin:{{mongo_password}}@db/admin", "expect": {"credential": "low"}}
+{"text": "postgresql://app:%(pw)s@db/app", "expect": {"credential": "low"}}
+{"text": "Server=db;Database=app;User Id=sa;Password=<your password>;", "expect": {"credential": "low"}}
+{"text": "\"ConnectionStrings\": {\"Main\": \"Data Source=sql01;Initial Catalog=app;Pwd=${SQL_PWD};\"}", "expect": {"credential": "low"}}
