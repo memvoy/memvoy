@@ -11,8 +11,10 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/memvoy/memvoy/go/ledger"
 	"github.com/memvoy/memvoy/go/ledger/verify"
+	"golang.org/x/mod/sumdb/note"
 )
 
 // Failure codes of a --db run, beyond the verify package's.
@@ -23,6 +25,14 @@ const (
 	// database (the archive job drops archived days, design §7.7).
 	codeEntriesArchived verify.Code = "entries_archived"
 )
+
+// errBadDSN: the --db value is not a connection string. A usage error; the
+// parser's message is not shown, as it can quote the password.
+var errBadDSN = errors.New("unreadable --db connection string")
+
+// errEmptyDB: the database holds nothing for the tenant (no entries, no
+// checkpoints, no head): a new install, or the wrong --origin.
+var errEmptyDB = errors.New("the database holds no entries for this tenant")
 
 // reKind is the entry kind rule: a failure names an entry's kind only when
 // it is one, never arbitrary stored text.
@@ -54,12 +64,22 @@ func verifyDB(ctx context.Context, dsn string, opts verify.Options) (verify.Resu
 	}
 	cfg, err := pgx.ParseConfig(dsn)
 	if err != nil {
-		return verify.Result{}, errors.New("database: bad connection string") // never echo the DSN: it may hold a password
+		// Never echo the DSN or the parser's message: they may hold a password.
+		return verify.Result{}, errBadDSN
 	}
 	cfg.RuntimeParams["application_name"] = "memvoy-verify"
+	// Fail rather than wait behind a lock (or hold one for long): a run
+	// reads in one snapshot, which blocks the archive job's day drop.
+	cfg.RuntimeParams["lock_timeout"] = "10s"
+	cfg.RuntimeParams["idle_in_transaction_session_timeout"] = "5min"
 	conn, err := pgx.ConnectConfig(ctx, cfg)
 	if err != nil {
-		return verify.Result{}, errors.New("database: cannot connect")
+		// pgconn's message names the host and user: report the SQLSTATE only.
+		var pe *pgconn.PgError
+		if errors.As(err, &pe) {
+			return verify.Result{}, fmt.Errorf("database: cannot connect: SQLSTATE %s", pe.Code)
+		}
+		return verify.Result{}, errors.New("database: cannot connect (server unreachable, or TLS failed)")
 	}
 	defer func() { _ = conn.Close(context.WithoutCancel(ctx)) }()
 	tx, err := conn.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
@@ -84,6 +104,11 @@ func verifyDB(ctx context.Context, dsn string, opts verify.Options) (verify.Resu
 	if err := tx.QueryRow(ctx, `SELECT min(seq), max(seq) FROM memvoy.ledger_entry WHERE tenant_id = $1`, tenant).Scan(&lo, &hi); err != nil {
 		return verify.Result{}, dbError("read entries", err)
 	}
+	if lo == nil && opts.From == nil {
+		if err := emptyDB(ctx, tx, tenant); err != nil {
+			return verify.Result{}, err
+		}
+	}
 	if lo != nil && uint64(*lo) > start {
 		return verify.Result{}, &verify.Failure{Code: codeEntriesArchived, Seq: start,
 			Msg: fmt.Sprintf("entries %d..%d are not in the database (archived days are dropped from it); verify them from the archive or an export, and the database with --from-checkpoint at a checkpoint of at least %d entries",
@@ -98,7 +123,7 @@ func verifyDB(ctx context.Context, dsn string, opts verify.Options) (verify.Resu
 			Msg: fmt.Sprintf("database ends at %d entries, before the start checkpoint", end)}
 	}
 
-	if opts.Unanchored, err = dbCheckpoints(ctx, tx, tenant, start); err != nil {
+	if opts.Unanchored, err = dbCheckpoints(ctx, tx, tenant, opts.Origin, opts.Trusted, start); err != nil {
 		return verify.Result{}, err
 	}
 	rows, err := tx.Query(ctx, `SELECT e.seq, e.at, e.v, e.alg, e.kind, e.refs, e.payload_hash, e.prev_hash, e.entry_hash, e.schema_version,
@@ -119,36 +144,100 @@ WHERE e.tenant_id = $1 AND e.seq >= $2 ORDER BY e.seq, e.at`, tenant, int64(min(
 	return res, nil
 }
 
-// dbCheckpoints returns the database's checkpoint notes from tree size start
-// on. A later checkpoint signed by the same key covers everything an earlier
-// one does, so only each key's first and last are needed: the first proves
-// a rotation to that key, the last the history it signed.
-func dbCheckpoints(ctx context.Context, tx pgx.Tx, tenant string, start uint64) ([][]byte, error) {
-	rows, err := tx.Query(ctx, `SELECT note FROM (
-  SELECT note, tree_size,
-    tree_size = min(tree_size) OVER (PARTITION BY key_id) AS first_of_key,
-    tree_size = max(tree_size) OVER (PARTITION BY key_id) AS last_of_key
-  FROM memvoy.checkpoint WHERE tenant_id = $1 AND tree_size >= $2) c
-WHERE first_of_key OR last_of_key ORDER BY tree_size`, tenant, int64(min(start, math.MaxInt64)))
+// dbCheckpoints checks every checkpoint row from tree size start on and
+// returns the notes Run needs. Every row must hold a checkpoint body of this
+// origin at the row's own tree size, and a signature by a --key key, if it
+// has one, must verify (a key a rotation moved to is checked by Run). Run
+// gets only each key's first and last checkpoint: a later checkpoint by
+// the same key covers everything an earlier one does, the first proves a
+// rotation to that key, and the signer writes one every few seconds, too
+// many to hold all of them.
+func dbCheckpoints(ctx context.Context, tx pgx.Tx, tenant, origin string, trusted note.Verifiers, start uint64) ([][]byte, error) {
+	rows, err := tx.Query(ctx, `SELECT tree_size, key_id, note FROM memvoy.checkpoint WHERE tenant_id = $1 AND tree_size >= $2 ORDER BY tree_size`,
+		tenant, int64(min(start, math.MaxInt64)))
 	if err != nil {
 		return nil, dbError("read checkpoints", err)
 	}
-	notes, err := pgx.CollectRows(rows, func(r pgx.CollectableRow) ([]byte, error) {
-		var s string
-		err := r.Scan(&s)
-		return []byte(s), err
-	})
-	if err != nil {
+	defer rows.Close()
+	type pick struct{ first, last int }
+	var notes [][]byte
+	keys := map[string]*pick{}
+	for rows.Next() {
+		var size int64
+		var key, msg string
+		if err := rows.Scan(&size, &key, &msg); err != nil {
+			return nil, dbError("read checkpoints", err)
+		}
+		bad := func(why string) error {
+			return &verify.Failure{Code: verify.CodeCheckpointInvalid, Seq: uint64(max(size, 0)), Msg: "checkpoint row " + why}
+		}
+		i := strings.Index(msg, "\n\n")
+		if i < 0 {
+			return nil, bad("is not a signed note")
+		}
+		cp, err := ledger.ParseCheckpoint(msg[:i+1])
+		switch {
+		case err != nil:
+			return nil, bad("does not hold a checkpoint")
+		case cp.Origin != origin:
+			return nil, bad("names another log")
+		case size < 0 || cp.Size != uint64(size):
+			return nil, bad(fmt.Sprintf("holds a checkpoint of tree size %d", cp.Size))
+		}
+		if trusted != nil {
+			_, err := note.Open([]byte(msg), trusted)
+			var other *note.UnverifiedNoteError
+			if err != nil && !errors.As(err, &other) {
+				return nil, bad("has an invalid signature")
+			}
+		}
+		notes = append(notes, []byte(msg))
+		if p := keys[key]; p != nil {
+			p.last = len(notes) - 1
+		} else {
+			keys[key] = &pick{len(notes) - 1, len(notes) - 1}
+		}
+	}
+	if err := rows.Err(); err != nil {
 		return nil, dbError("read checkpoints", err)
 	}
-	return notes, nil
+	keep := make([]bool, len(notes))
+	for _, p := range keys {
+		keep[p.first], keep[p.last] = true, true
+	}
+	var out [][]byte
+	for i, n := range notes {
+		if keep[i] {
+			out = append(out, n)
+		}
+	}
+	return out, nil
+}
+
+// emptyDB is called when the database has no entries for the tenant: it is
+// a new install only if there is no checkpoint and ledger_head says so too.
+func emptyDB(ctx context.Context, tx pgx.Tx, tenant string) error {
+	var next *int64
+	var top *int64
+	if err := tx.QueryRow(ctx, `SELECT (SELECT next_seq FROM memvoy.ledger_head WHERE tenant_id = $1),
+  (SELECT max(tree_size) FROM memvoy.checkpoint WHERE tenant_id = $1)`, tenant).Scan(&next, &top); err != nil {
+		return dbError("read ledger_head", err)
+	}
+	switch {
+	case top != nil:
+		return &verify.Failure{Code: verify.CodeExportTruncated, Seq: uint64(max(*top, 0)),
+			Msg: "the database holds no entries, but checkpoints up to this size"}
+	case next != nil && *next != 0:
+		return &verify.Failure{Code: codeHeadMismatch, Seq: 0, Msg: fmt.Sprintf("has %d entries, the database none", *next)}
+	}
+	return errEmptyDB
 }
 
 // checkHead requires ledger_head, the cached head the sequencer appends
 // from, to be the head of the verified chain.
 func checkHead(ctx context.Context, tx pgx.Tx, tenant string, res verify.Result) error {
 	mismatch := &verify.Failure{Code: codeHeadMismatch, Seq: res.Entries,
-		Msg: fmt.Sprintf("ledger_head differs from the verified chain (%d entries)", res.Entries)}
+		Msg: fmt.Sprintf("differs from the verified chain (%d entries)", res.Entries)}
 	var st ledger.HeadState
 	var next int64
 	err := tx.QueryRow(ctx, `SELECT next_seq, head_hash, compact_range FROM memvoy.ledger_head WHERE tenant_id = $1`, tenant).

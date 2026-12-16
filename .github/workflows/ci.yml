@@ -85,6 +85,8 @@ jobs:
       - run: go test -race ./...
         env:
           MEMVOY_TEST_PG_DSN: postgres://postgres:verifytest@127.0.0.1:55441/postgres?sslmode=disable
+      - name: memvoy-verify builds without cgo
+        run: CGO_ENABLED=0 go build -o /dev/null ./cmd/memvoy-verify
       - name: go mod tidy
         run: go mod tidy -diff
       - name: staticcheck

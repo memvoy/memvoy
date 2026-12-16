@@ -139,13 +139,24 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	var fail *verify.Failure
 	switch {
 	case errors.As(err, &fail):
-		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", fail.Error())
+		_, _ = fmt.Fprintf(stdout, "FAIL %s\n", failText(fail))
 		_, _ = fmt.Fprintln(stderr, fail.Code)
 		return exitFailed
+	case errors.Is(err, errEmptyDB):
+		_, _ = fmt.Fprintf(stdout, "EMPTY %s %s (a new install, or the wrong --origin)\n", err.Error(), opts.Origin)
+		_, _ = fmt.Fprintln(stderr, "empty_database")
+		return exitIncomplete
+	case errors.Is(err, errBadDSN):
+		_, _ = fmt.Fprintf(stdout, "ERROR %s\n", err.Error())
+		_, _ = fmt.Fprintln(stderr, "usage_error")
+		return exitUsage
 	case errors.Is(err, verify.ErrConfig):
 		_, _ = fmt.Fprintln(stderr, "usage_error")
 		return exitUsage
 	case err != nil:
+		if *dsn != "" {
+			_, _ = fmt.Fprintf(stdout, "ERROR %s\n", err.Error()) // DSN-free by construction
+		}
 		_, _ = fmt.Fprintln(stderr, "io_error")
 		return exitUsage
 	}
@@ -180,6 +191,13 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintf(stdout, "%s %sentries=%d signed_through=%d head=%s root=%s checkpoints=%d redactions=%d\n",
 			status, from, res.Entries, res.SignedThrough, res.Head, res.Root, res.Checkpoints, len(res.Redactions))
 	}
+	if *dsn != "" && pinnedThrough(opts) < res.SignedThrough {
+		// The database's own checkpoints prove what --key signed, but whoever
+		// controls the database can delete its newest entries and checkpoint
+		// rows together: completeness needs a checkpoint from elsewhere.
+		_, _ = fmt.Fprintf(stdout, "NOTE entries %d..%d are signed only by checkpoints stored in the database: this proves what --key signed, not that no later entries were removed; pass --checkpoint with the latest anchored note to prove completeness\n",
+			pinnedThrough(opts), res.SignedThrough-1)
+	}
 	if !complete {
 		_, _ = fmt.Fprintf(stdout, "UNSIGNED %sentries=%d..%d not covered by any checkpoint\n", from, res.SignedThrough, res.Entries-1)
 		if res.SignedThrough == 0 {
@@ -194,6 +212,35 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		_, _ = fmt.Fprintln(stderr, string(verify.StatusAcknowledgedRestore))
 	}
 	return exitOK
+}
+
+// pinnedThrough is the largest tree size of a checkpoint given on the
+// command line (--checkpoint, --from-checkpoint), unverified: Run has
+// already matched each against the ledger.
+func pinnedThrough(opts verify.Options) uint64 {
+	var top uint64
+	cps := opts.Checkpoints
+	if opts.From != nil {
+		cps = append(cps[:len(cps):len(cps)], opts.From.Checkpoint)
+	}
+	for _, b := range cps {
+		if size, ok := noteSize(b); ok {
+			top = max(top, size)
+		}
+	}
+	return top
+}
+
+// failText is a failure's stdout text. The database run's own codes name
+// what they are about, not an entry.
+func failText(f *verify.Failure) string {
+	switch f.Code {
+	case codeHeadMismatch:
+		return "ledger_head: " + f.Msg
+	case codeEntriesArchived:
+		return "database: " + f.Msg
+	}
+	return f.Error()
 }
 
 // options builds the verify options from the flags. A database run (db)
