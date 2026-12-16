@@ -1,0 +1,62 @@
+{"text": "Deployed v2.14.3 on 2024-03-15 at 14:32:07 UTC.", "expect": {}}
+{"text": "Release 10.0.19045.3803 is installed on the build agents", "expect": {}}
+{"text": "Timestamp 2024-03-15T14:32:07.123456Z and epoch ms 1710513127123", "expect": {}}
+{"text": "Order #123-456-7890 shipped yesterday", "expect": {}}
+{"text": "Order #555-123-4567 shipped yesterday", "expect": {}}
+{"text": "Ref: 020 7946 0958 in the ticket system", "expect": {}}
+{"text": "Amazon order 112-7654321-9876543 arrived", "expect": {}}
+{"text": "request id 550e8400-e29b-41d4-a716-446655440000", "expect": {}}
+{"text": "UUIDs 123e4567-e89b-12d3-a456-426614174000 and 00000000-0000-0000-0000-000000000000", "expect": {}}
+{"text": "ULID 01ARZ3NDEKTSV4RRFFQ69G5FAV and 01HQX9B8ZK3M2N4P5R6S7T8V9W", "expect": {}}
+{"text": "sha256 e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855", "expect": {}}
+{"text": "git commit 9fceb02d0ae598e95dc970b74767f19372d61af8", "expect": {}}
+{"text": "content_hash k1:Yk4tZ0p5c0V4Zm1oTmZ0Y2xqT3Zhd2V4bW5wY3d4eXo and k12:QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo", "expect": {}}
+{"text": "base64 aGVsbG8gd29ybGQgdGhpcyBpcyBhIHRlc3Qgb2YgYmFzZTY0IGVuY29kaW5nIDEyMzQ1Njc4OTA=", "expect": {}}
+{"text": "Servers 192.168.100.200, 10.0.0.1 and 2001:db8::8a2e:370:7334", "expect": {}}
+{"text": "Total: $1,234.56 (was 2.499,00 EUR); 4,999 units at $0.99", "expect": {}}
+{"text": "ISBN 978-0-306-40615-7 and 0-306-40615-2", "expect": {}}
+{"text": "for (int i = 0; i < 100000000; i++) { total += values[i] * 3; }", "expect": {}}
+{"text": "if line.startswith(\"-----BEGIN RSA PRIVATE KEY-----\"):", "expect": {}}
+{"text": "api_key = os.environ[\"OPENAI_API_KEY\"]  # starts with sk-", "expect": {}}
+{"text": "db_url = f\"postgres://{user}:{password}@{host}/app\"", "expect": {}}
+{"text": "DATABASE_URL=postgres://app:${DB_PASSWORD}@db.internal:5432/app", "expect": {}}
+{"text": "Example: mysql://user:password@localhost/db and redis://:****@cache:6379", "expect": {}}
+{"text": "https://user@example.com/path is a URL with a user name only", "expect": {}}
+{"text": "git clone git@github.com:example/repo.git", "expect": {}}
+{"text": "icon@2x.png and logo@3x.webp", "expect": {}}
+{"text": "npm install react@18.2.0 @types/node@20.11.5", "expect": {}}
+{"text": "Test cards 4111 1111 1111 1111, 4242424242424242 and 5555-5555-5555-4444", "expect": {}}
+{"text": "Tracking 1Z999AA10123456784 via UPS", "expect": {}}
+{"text": "Phone extension 4567, room 1234, floor 12", "expect": {}}
+{"text": "Times: 10:30, 14:45:00; durations 1h30m and 00:05:32", "expect": {}}
+{"text": "Coordinates 37.7749, -122.4194 and 51.5074 N 0.1278 W", "expect": {}}
+{"text": "Ratio 1:1000000 and pi 3.14159265358979", "expect": {}}
+{"text": "Build 20240315.1234567 finished", "expect": {}}
+{"text": "Version string 1.2.3-beta.4+build.5678", "expect": {}}
+{"text": "A long digit run 12345678901234567890123 in a log line", "expect": {}}
+{"text": "MAC 00:1A:2B:3C:4D:5E", "expect": {}}
+{"text": "Dimensions 1920x1080 and 3840 x 2160", "expect": {}}
+{"text": "Hex color #FF5733 and 0xDEADBEEF", "expect": {}}
+{"text": "Port ranges 8000-8999 and 49152-65535", "expect": {}}
+{"text": "Date formats 15.03.2024, 03/15/2024, 15-03-2024, 2024/03/15", "expect": {}}
+{"text": "PO 4500012345 approved; customer 1002003004", "expect": {}}
+{"text": "Shapes 123456789 and 987-654-321 without any context", "expect": {}}
+{"text": "Plain 12 digits 234567890124 without context", "expect": {}}
+{"text": "QQ 12 34 56 C is the HMRC example and GB 12 34 56 A is not issued", "expect": {}}
+{"text": "Bad checksum GB00 WEST 1234 5698 7654 32", "expect": {}}
+{"text": "Product code AB12CD34EF56 and part XK12 99", "expect": {}}
+{"text": "user@localhost, foo@bar and name at example dot com", "expect": {}}
+{"text": "Follow @handle; decorator @app.route('/x')", "expect": {}}
+{"text": "Math: 2+2=4, 10^12, 1e+10, -5.5e-3, +12.5%", "expect": {}}
+{"text": "Semver ranges ^1.2.3 || ~2.0.0", "expect": {}}
+{"text": "The AWS key format is AKIA plus 16 characters", "expect": {}}
+{"text": "The prefix ghp_ is used by GitHub tokens; xoxb- by Slack bots", "expect": {}}
+{"text": "sk-proj-short is not a key", "expect": {}}
+{"text": "Bearer eyJhbGciOiJIUzI1NiJ9 alone is only a header", "expect": {}}
+{"text": "The key file starts with -----BEGIN OPENSSH PRIVATE KEY----- and ends with the END line", "expect": {}}
+{"text": "The patient approach to the treatment of legacy code", "expect": {}}
+{"text": "We diagnosed the flaky test; the error budget is fine", "expect": {}}
+{"text": "Release credits and the latency budget", "expect": {}}
+{"text": "Remember: the user prefers dark mode and weekly summaries.", "expect": {}}
+{"text": "Score went from 120 to +15 points; temperature -12.5 C", "expect": {}}
+{"text": "Fiscal year 2023-2024, quarter 2024-Q3", "expect": {}}

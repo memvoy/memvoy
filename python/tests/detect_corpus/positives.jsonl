@@ -1,0 +1,28 @@
+{"text": "Reach me at jane.doe@example.com tomorrow.", "expect": {"email": "high"}}
+{"text": "cc: ops+alerts@mail.example.co.uk", "expect": {"email": "high"}}
+{"text": "<a href=\"mailto:bob@example.org\">mail</a>", "expect": {"email": "high"}}
+{"text": "Contact: first_last@sub-domain.example.io.", "expect": {"email": "high"}}
+{"text": "Call me at (555) 123-4567 after lunch", "expect": {"phone": "low"}}
+{"text": "office line 020 7946 0958", "expect": {"phone": "low"}}
+{"text": "tel 555.867.5309", "expect": {"phone": "low"}}
+{"text": "Ring 01632 960983 for the front desk", "expect": {"phone": "low"}}
+{"text": "Toll free: 1-800-555-0199", "expect": {"phone": "low"}}
+{"text": "Her mobile is +44 7700 900123.", "expect": {"phone": "high"}}
+{"text": "+1-202-555-0143 is the support line", "expect": {"phone": "high"}}
+{"text": "WhatsApp +91 98765 43210", "expect": {"phone": "high"}}
+{"text": "Paris office +33 1 23 45 67 89", "expect": {"phone": "high"}}
+{"text": "US desk +1 (202) 555-0143", "expect": {"phone": "high"}}
+{"text": "Pay to IBAN GB82 WEST 1234 5698 7654 32 please", "expect": {"finance": "high"}}
+{"text": "iban: DE89370400440532013000", "expect": {"finance": "high"}}
+{"text": "FR1420041010050500013M02606 is the account", "expect": {"finance": "high"}}
+{"text": "Rent goes to BE68 5390 0754 7034 SENT monthly", "expect": {"finance": "high"}}
+{"text": "She was diagnosed with type 2 diabetes last spring.", "expect": {"health": "low"}}
+{"text": "Started a new antidepressant; the psychiatrist adjusted the dosage.", "expect": {"health": "low"}}
+{"text": "Saw the doctor about a migraine and got a prescription.", "expect": {"health": "low"}}
+{"text": "Keeps a log of her blood pressure readings", "expect": {"health": "low"}}
+{"text": "Their mortgage payment went up again this month.", "expect": {"finance": "low"}}
+{"text": "Discussed the loan and the remaining debt with the bank.", "expect": {"finance": "low"}}
+{"text": "Monthly salary goes into the joint account", "expect": {"finance": "low"}}
+{"text": "He is worried about his credit card debt", "expect": {"finance": "low"}}
+{"text": "Mortgage paperwork and her medical history are in the folder", "expect": {"health": "low", "finance": "low"}}
+{"text": "Email jane@example.com or call +1 202 555 0143", "expect": {"email": "high", "phone": "high"}}
