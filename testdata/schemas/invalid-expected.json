@@ -113,5 +113,5 @@
   "events/audit/invalid-access-rule-private-with-targets.json": {"json_path": "$", "validator": "not"},
   "ledger/audit/invalid-access-mode-without-mode.json": {"json_path": "$", "validator": "required"},
   "ledger/audit/invalid-access-rule-delete-label-without-scope.json": {"json_path": "$", "validator": "required"},
-  "events/audit/invalid-enrol-code-by-system.json": {"json_path": "$.actor.type", "validator": "const"}
+  "events/audit/invalid-enrol-code-by-agent.json": {"json_path": "$.actor.type", "validator": "enum"}
 }
