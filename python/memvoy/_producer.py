@@ -20,9 +20,13 @@ batch envelope (5.1), compresses with zstd and POSTs to /v1/ingest. Responses:
 A spill file that is full or unwritable drops the events and reports their seqs in `batch.dropped`.
 
 Held events (`status()["held"]`): kept in a held file per producer (`<producer_id>.held.<ulid>.spill`,
-the spill format) and retried hourly, after the capabilities are fetched again; one refused again moves
-to the end of its file, and the file is compacted after each round. A held file left by a dead process
-is adopted once it is an hour old and stays held (retried in the next round, not at the replay rate).
+the spill format) and retried hourly, after the capabilities are fetched again. Newly held events are
+appended to the file at any time; those its round finds refused again go to the file's next version,
+which replaces it when the round ends (with what was appended meanwhile, one copy per seq), so a crash
+at any point leaves a complete file. Memory stays flat: frames are streamed, seqs kept as ranges. At
+exit a round in progress is finished only if little is left (EXIT_REWRITE_BYTES), else the file is
+left complete and touched. A held file left by a dead process is adopted once it is an hour old and
+stays held (retried in the next round, not at the replay rate).
 While anything is held, flush() is False and close(final_seq) is not sent. Isolating refused events
 has a budget per batch: once both halves of a split are refused, or a quarter of the batch (at most
 ISOLATE_MAX events) is held, the refused rest is held whole (kept, not dropped) instead of being
@@ -75,7 +79,7 @@ import zstandard
 from . import _capabilities, _context, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
-from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
+from ._spill import MB, SeqSet, SpillFile, destination, encode_frame, find_orphan
 from ._ulid import new_ulid
 from ._version import SDK_NAME
 
@@ -109,6 +113,8 @@ _SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.j
 EVENT_CODES = frozenset({"agent_not_allowed", "invalid_json", "kind_not_allowed", "schema_invalid"})
 HELD_RETRY_S = 3600.0
 ISOLATE_MAX = 8  # refused events of one batch held one by one; then the refused rest is held whole
+EXIT_REWRITE_BYTES = 1 * MB  # at exit, a held file's unfinished round is completed only below this
+ADOPT_COUNT_BYTES = 1 * MB  # an adopted held file larger than this is counted by its first round
 CAPS_FRESH_S = 60.0  # a 400 within this long of a capabilities fetch is not retried for a new one
 _ETAG = re.compile(r"[\x20-\x7e]{1,256}")  # echoed in If-None-Match: never CR/LF or non-ASCII
 REJECT_CODES = frozenset(
@@ -597,9 +603,14 @@ class Producer:
                 self._orphan.close(unlink=False)
                 self._orphan = None
             for f in self._held.values():
-                if f.offset > f.header_len or f.keep:
-                    self._compact(f)  # the next process starts where this one stopped
-                f.close(unlink=not f.pending and not f.keep and not f.rejected)  # else left for the next
+                if f.next is not None or f.offset > f.header_len:  # a round in progress
+                    if f.size - f.offset <= EXIT_REWRITE_BYTES:
+                        self._compact(f)  # the next process starts where this one stopped
+                    if f.next is not None or f.offset > f.header_len:  # left unfinished: the file is
+                        f.abort_rewrite()  # complete; touched, so it waits an hour before the next try
+                        with suppress(OSError):
+                            os.utime(f.path)
+                f.close(unlink=not f.pending and f.next is None and not f.rejected)  # else for the next
             self._held.clear()
 
     def _forget_in_child(self) -> None:
@@ -613,6 +624,9 @@ class Producer:
             if f is not None:
                 with suppress(OSError):
                     os.close(f.fd)
+                if f.next is not None:
+                    with suppress(OSError):
+                        os.close(f.next.fd)
         conn = self._transport._conn if self._transport is not None else None
         sock = conn.sock if conn is not None else None
         if isinstance(sock, socket.socket):
@@ -665,7 +679,7 @@ class Producer:
         clean = not self._retry and not self._dropped_ranges
         clean = clean and not (self._spill is not None and self._spill.pending)
         held = self._held_target(self.id)  # an adopted file is a dead process's, shown in status()
-        clean = clean and not (held is not None and (held.pending or held.keep))
+        clean = clean and not (held is not None and (held.pending or held.next is not None))
         with self._lock:
             self._clean = clean
             self._done.notify_all()
@@ -732,7 +746,7 @@ class Producer:
             final_seq = self._next_seq - 1
         unsent = self._spill is not None and self._spill.pending
         held = self._held_target(self.id)
-        unsent = unsent or (held is not None and bool(held.pending or held.keep))  # not final gaps
+        unsent = unsent or (held is not None and (held.pending or held.next is not None))  # not final gaps
         now = time.monotonic()
         if final_seq >= 0 and not unsent and len(self._dropped_ranges) <= MAX_DROPPED_RANGES:
             if self._next_attempt <= now < deadline:
@@ -762,9 +776,8 @@ class Producer:
         if chunk is None:  # torn tail or bad frame length: what is left cannot be attributed to seqs
             self._finished(source, source.size)
             return False
-        if source.held:  # one copy per seq a round (a crashed owner may have left two)
+        if source.held:  # a seq already delivered or kept in this round is a copy: skipped
             fresh = [(s, e) for s, e in chunk.events if s not in source.seen]
-            source.seen.update(s for s, _ in chunk.events)
             if not fresh and chunk.events:
                 self._finished(source, chunk.end)
                 return False
@@ -806,7 +819,8 @@ class Producer:
                         # A dead process's held file, untouched for an hour: retried in a round now.
                         found.round_end = found.size
                         try:
-                            found.count = found.unique_events()
+                            found.remove_stale_rewrites()
+                            found.count = found.unique_events(ADOPT_COUNT_BYTES) or 0
                         except OSError:
                             found.count = 0
                         self._held[found.path] = found
@@ -836,14 +850,15 @@ class Producer:
             self._held_round = True
             self._caps_due = 0.0
             for f in self._held.values():
-                f.round_end, f.seen = f.size, set()
+                f.round_end, f.seen = f.size, SeqSet()
         for f in self._held.values():
             if f.offset < f.round_end or (not f.pending and f.rejected):
                 return f
         with self._fd_lock:
             for f in list(self._held.values()):
-                self._compact(f)
-                if not f.pending and not f.rejected:  # everything delivered
+                if f.next is not None or f.offset > f.header_len:  # it settled something this round
+                    self._compact(f)
+                if not f.pending and f.next is None and not f.rejected:  # everything delivered
                     f.close(unlink=True)
                     del self._held[f.path]
         self._held_round = False
@@ -851,14 +866,19 @@ class Producer:
         return None
 
     def _compact(self, f: SpillFile) -> None:
-        """End of a round for `f` (called with _fd_lock held): rewrite it as what is still refused plus
-        what was held since. If that fails the file is as it was: read again from its start next round."""
-        keep, f.keep = f.keep, []
+        """End of a round for `f` (called with _fd_lock held): its next version, what is still refused
+        plus what was held since, replaces it. If that fails the file is as it was: read again from its
+        start next round (what this round delivered is resent; the collector ignores duplicates)."""
         try:
-            f.compact(self._settings.spill_dir, self._compressor, keep)
+            f.finish_rewrite(self._settings.spill_dir, self._compressor)
         except OSError as exc:
-            logger.warning("memvoy: held file compaction failed (%s)", type(exc).__name__)
-            f.offset = f.round_end = f.header_len
+            logger.warning("memvoy: held file rewrite failed (%s)", type(exc).__name__)
+            self._restart_held(f)
+
+    def _restart_held(self, f: SpillFile) -> None:
+        f.abort_rewrite()
+        f.offset = f.round_end = f.header_len
+        f.seen = SeqSet()
 
     def _held_target(self, pid: str) -> SpillFile | None:
         return next((f for f in self._held.values() if f.producer.get("id") == pid), None)
@@ -880,7 +900,7 @@ class Producer:
                 source.reset()
             except OSError as exc:
                 logger.warning("memvoy: spill truncate failed (%s)", type(exc).__name__)
-        elif source.held and not source.rejected and not source.keep:
+        elif source.held and not source.rejected and source.next is None:
             with self._fd_lock:
                 source.close(unlink=True)
                 self._held.pop(source.path, None)
@@ -1200,13 +1220,22 @@ class Producer:
     def _hold_events(self, batch: _Batch, code: str, lacks: str | None = None) -> None:
         """Keep `batch`'s events, which the collector refuses one by one, in the held file of their
         producer (retried hourly, _next_held), so the rest of the line moves on. A held event refused
-        again in its round is kept for the round's compaction (nothing is appended mid-round). Not
-        written (spill full or failing): dropped as exact seqs, like a full spill file."""
+        again in its round goes to its file's next version (SpillFile.keep), never appended to the file
+        itself. Not written (spill full or failing): dropped as exact seqs, like a full spill file."""
         if not batch.events:
             return
         source = batch.source
         if source is not None and source.held:
-            source.keep.extend(batch.events)
+            try:
+                with self._fd_lock:
+                    source.keep(self._compressor, batch.events)
+            except OSError as exc:  # the file is complete as it is: its round starts over next time
+                logger.warning("memvoy: held file rewrite failed (%s)", type(exc).__name__)
+                self._settled(batch, False)
+                with self._fd_lock:
+                    self._restart_held(source)
+                return
+            source.seen.update(s for s, _ in batch.events)
             self._settled(batch, True)
             return
         foreign = batch.orphan_dropped is not None
@@ -1324,6 +1353,7 @@ class Producer:
                 self._in_flight -= len(batch.events)
         if batch.source is not None and batch.source.held:
             batch.source.count = max(0, batch.source.count - len(batch.events))
+            batch.source.seen.update(s for s, _ in batch.events)  # settled: a later copy is skipped
         if batch.orphan_dropped is not None:
             assert batch.source is not None
             batch.source.rejected = subtract(batch.source.rejected, batch.reported)
@@ -1342,6 +1372,7 @@ class Producer:
                 self._in_flight -= len(batch.events)
         if batch.source is not None and batch.source.held:
             batch.source.count = max(0, batch.source.count - len(batch.events))
+            batch.source.seen.update(s for s, _ in batch.events)  # settled: a later copy is skipped
         if batch.orphan_dropped is not None:
             # Seqs of the dead producer given up here: reported in its next batch's `dropped` (the
             # sequencer ledgers them as a buffer_overflow gap; batch v1 has no reason field).

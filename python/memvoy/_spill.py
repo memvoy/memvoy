@@ -24,9 +24,10 @@ and only then renamed, so a scanner never sees an unlocked file that is still be
 
 A held file (events the collector refused one by one, retried hourly) is adopted only once it is
 `held_min_age` old (untouched since its owner's last retry), and stays a held file: retried in the
-adopter's next round, never at the replay rate. During a round nothing is written to it; the round
-ends by rewriting it (`compact`) as the events still refused plus any held since, one copy per seq, so
-a crash mid-round leaves the file as it was and the next process starts where this one stopped.
+adopter's next round, never at the replay rate. A round writes the events still refused to the file's
+next version and ends by replacing the file with it (plus anything held meanwhile, one copy per seq);
+until then the old file only gains newly held events at its end, so a crash at any point leaves it
+complete, and the next process starts where the last finished round stopped.
 
 Durability: the file is fsynced before its rename, the directory after it, and each frame after it is
 appended, so a power loss does not turn a renamed file into an empty one that is deleted unsent.
@@ -39,15 +40,16 @@ available without `fcntl` (Windows): spilling then fails and the events are repo
 from __future__ import annotations
 
 import base64
+import bisect
 import hashlib
 import logging
 import os
 import stat
 import struct
 import time
-from collections.abc import Sequence
+from collections.abc import Iterable, Iterator, Sequence
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 import orjson
 import zstandard
@@ -194,9 +196,9 @@ class SpillFile:
         # retried hourly. `round_end`: the retry round in progress covers frames before this offset.
         self.held = False
         self.round_end = header_len
-        self.seen: set[int] = set()  # seqs read in the round in progress (a later copy is skipped)
-        self.keep: list[tuple[int, bytes]] = []  # read in the round and refused again: kept by compact
-        self.count = 0  # events held in the file (exact after each compact)
+        self.seen = SeqSet()  # seqs settled in the round in progress (delivered or kept): copies skipped
+        self.next: _Rewrite | None = None  # the file's next version, written during the round
+        self.count = 0  # events held in the file (exact after each rewrite)
 
     @property
     def pending(self) -> bool:
@@ -321,74 +323,105 @@ class SpillFile:
         """Frames up to `end` are delivered (or deliberately discarded)."""
         self.offset = max(self.offset, end)
 
-    def unique_events(self) -> int:
-        """Distinct seqs in the frames from `offset` on (an adopted held file's count)."""
-        start, seqs = self.offset, set[int]()
-        try:
-            while (chunk := self.read(1 << 20)) is not None:
-                seqs.update(s for s, _ in chunk.events)
-                self.offset = chunk.end
-        except SpillCorruptError:
-            pass
-        finally:
-            self.offset = start
+    def unique_events(self, max_bytes: int) -> int | None:
+        """Distinct seqs in the frames from `offset` on, streamed; None if they span more than
+        `max_bytes` (a large adopted file is counted by its first round instead)."""
+        if self.size - self.offset > max_bytes:
+            return None
+        seqs = SeqSet()
+        for data in self._frames(self.offset):
+            with suppress(SpillCorruptError):
+                seqs.update(s for s, _ in _decode_frame(data)[0])
         return len(seqs)
 
-    def compact(
-        self,
-        directory: str,
-        compressor: zstandard.ZstdCompressor,
-        keep: Sequence[tuple[int, bytes]],
-        frame_events: int = 50,
-    ) -> int:
-        """Rewrite the file as `keep` plus the events of the frames from `offset` on, one copy per seq,
-        in frames of up to `frame_events` (tmp under a fresh name, lock, fsync, rename, as create does;
-        the lock moves to the new file). Returns the events written. OSError leaves the file as it was,
-        and a crash before the rename too: nothing is ever appended to a held file during a round."""
-        events: dict[int, bytes] = {}
-        for seq, raw in keep:
-            events.setdefault(seq, raw)
-        highest, pos = self.highest, self.offset
+    def _frames(self, pos: int) -> Iterator[bytes]:
+        """Frame payloads from `pos` to the first unreadable one, one at a time."""
         while pos + _LEN.size <= self.size:
             (n,) = _LEN.unpack(os.pread(self.fd, _LEN.size, pos))
             if n == 0 or n > MAX_FRAME_BYTES or pos + _LEN.size + n > self.size:
-                break  # unreadable from here (read() would not deliver it either)
-            data = os.pread(self.fd, n, pos + _LEN.size)
+                return  # unreadable from here (read() would not deliver it either)
+            yield os.pread(self.fd, n, pos + _LEN.size)
             pos += _LEN.size + n
-            try:
-                more, h, _ = _decode_frame(data)
-            except SpillCorruptError:
-                continue
-            highest = max(highest, h)
-            for seq, raw in more:
-                events.setdefault(seq, raw)
-        items = list(events.items())
-        highest = max([highest, *events])
-        body = b"".join(
-            encode_frame(compressor, items[i : i + frame_events], highest, [])
-            for i in range(0, len(items), frame_events)
-        )
-        tmp = f"{self.path[: -len(SUFFIX)]}.{os.urandom(6).hex()}{TMP_SUFFIX}"  # never a stale one's name
-        fd = os.open(tmp, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
+
+    # The rewrite of a held file. A round keeps the events refused again in the file's next version, a
+    # new file written next to it (`keep`); at the round's end the frames held since are appended and
+    # the new file replaces the old one (`finish_rewrite`: fsync, rename). Until then the old file is
+    # untouched except for events held anew (appended at its end, which the rewrite copies), so a crash
+    # at any point leaves it complete. Memory stays flat: frames are streamed one at a time and seqs
+    # are kept as ranges.
+
+    def keep(self, compressor: zstandard.ZstdCompressor, events: Sequence[tuple[int, bytes]]) -> None:
+        """Write `events` (refused again in this round) to the next version, one copy per seq."""
+        nxt = self.next or self._begin_rewrite()
+        fresh = [(s, e) for s, e in events if s not in nxt.written]
+        if fresh:
+            nxt.append(compressor, fresh)
+
+    def finish_rewrite(self, directory: str, compressor: zstandard.ZstdCompressor) -> None:
+        """End of a round: the next version gets the frames from `offset` on (held since the round
+        began, or not read), less seqs already settled, and replaces the file. OSError: the file is
+        as it was (the next version is discarded)."""
+        nxt = self.next or self._begin_rewrite()
         try:
-            if not _try_lock(fd):
-                raise OSError("spill file is locked")
-            _pwrite_all(fd, os.pread(self.fd, self.header_len, 0) + body, 0)
-            os.fsync(fd)
-            os.rename(tmp, self.path)
+            for data in self._frames(self.offset):
+                try:
+                    events, h, _ = _decode_frame(data)
+                except SpillCorruptError:
+                    continue
+                nxt.highest = max(nxt.highest, h)
+                fresh = [(s, e) for s, e in events if s not in nxt.written and s not in self.seen]
+                if fresh:
+                    nxt.append(compressor, fresh)
+            os.fsync(nxt.fd)
+            os.rename(nxt.path, self.path)
         except BaseException:
-            os.close(fd)
-            with suppress(OSError):
-                os.unlink(tmp)
+            self.abort_rewrite()
             raise
         with suppress(OSError):
             _fsync_dir(directory)
-        old, self.fd = self.fd, fd
+        old, self.fd = self.fd, nxt.fd
         os.close(old)
-        self.size = self.header_len + len(body)
+        self.next = None
+        self.size = nxt.size
         self.offset = self.round_end = self.header_len
-        self.highest, self.count = highest, len(items)
-        return len(items)
+        self.highest, self.count = max(self.highest, nxt.highest), len(nxt.written)
+
+    def abort_rewrite(self) -> None:
+        """Drop the next version (the file stays as it is: complete)."""
+        nxt, self.next = self.next, None
+        if nxt is not None:
+            with suppress(OSError):
+                os.unlink(nxt.path)
+            with suppress(OSError):
+                os.close(nxt.fd)
+
+    def remove_stale_rewrites(self) -> None:
+        """Delete next versions of this file a crashed process left (`<name>.<12 hex>.spill.tmp`). Only
+        the holder of this file's lock writes them, and that is now this process; one still locked
+        (impossible short of a bug) is left alone."""
+        directory, name = os.path.split(self.path)
+        prefix = name[: -len(SUFFIX)] + "."
+        for other in os.listdir(directory):
+            middle = other[len(prefix) : -len(TMP_SUFFIX)]
+            if other.startswith(prefix) and other.endswith(TMP_SUFFIX) and len(middle) == 12:
+                stale = SpillFile.adopt(os.path.join(directory, other))
+                if stale is not None:
+                    stale.close(unlink=True)
+
+    def _begin_rewrite(self) -> _Rewrite:
+        path = f"{self.path[: -len(SUFFIX)]}.{os.urandom(6).hex()}{TMP_SUFFIX}"  # never a stale one's name
+        fd = os.open(path, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            if not _try_lock(fd):
+                raise OSError("spill file is locked")
+            _pwrite_all(fd, os.pread(self.fd, self.header_len, 0), 0)
+        except BaseException:
+            os.close(fd)
+            with suppress(OSError):
+                os.unlink(path)
+            raise
+        self.next = _Rewrite(fd, path, self.header_len, self.highest)
+        return self.next
 
     def reset(self) -> None:
         """Own file caught up: cut it back to its header so a long life does not grow it."""
@@ -401,6 +434,64 @@ class SpillFile:
                 os.unlink(self.path)
         with suppress(OSError):
             os.close(self.fd)  # releases the flock
+
+
+class SeqSet:
+    """A set of seqs as sorted disjoint ranges: small for the mostly ascending runs of a held file."""
+
+    def __init__(self) -> None:
+        self._lo: list[int] = []
+        self._hi: list[int] = []
+        self._n = 0
+
+    def __len__(self) -> int:
+        return self._n
+
+    def __contains__(self, seq: object) -> bool:
+        if type(seq) is not int:
+            return False
+        i = bisect.bisect_right(self._lo, seq) - 1
+        return i >= 0 and seq <= self._hi[i]
+
+    def add(self, seq: int) -> None:
+        if seq in self:
+            return
+        self._n += 1
+        i = bisect.bisect_right(self._lo, seq)  # ranges before i start at or below seq
+        joins_prev = i > 0 and self._hi[i - 1] == seq - 1
+        joins_next = i < len(self._lo) and self._lo[i] == seq + 1
+        if joins_prev and joins_next:
+            self._hi[i - 1] = self._hi[i]
+            del self._lo[i], self._hi[i]
+        elif joins_prev:
+            self._hi[i - 1] = seq
+        elif joins_next:
+            self._lo[i] = seq
+        else:
+            self._lo.insert(i, seq)
+            self._hi.insert(i, seq)
+
+    def update(self, seqs: Iterable[int]) -> None:
+        for seq in seqs:
+            self.add(seq)
+
+
+@dataclass
+class _Rewrite:
+    """The next version of a held file, being written (locked, under a unique tmp name)."""
+
+    fd: int
+    path: str
+    size: int
+    highest: int
+    written: SeqSet = field(default_factory=SeqSet)
+
+    def append(self, compressor: zstandard.ZstdCompressor, events: Sequence[tuple[int, bytes]]) -> None:
+        self.highest = max([self.highest, *(s for s, _ in events)])
+        frame = encode_frame(compressor, events, self.highest, [])
+        _pwrite_all(self.fd, frame, self.size)
+        self.size += len(frame)
+        self.written.update(s for s, _ in events)
 
 
 def find_orphan(directory: str, own: str | None, dest: str, held_min_age: float = 0.0) -> SpillFile | None:
