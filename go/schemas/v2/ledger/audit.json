@@ -20,7 +20,8 @@
         "audit.resolver_register",
         "audit.verify_run",
         "audit.export",
-        "audit.config_change"
+        "audit.config_change",
+        "audit.access_mode"
       ]
     },
     "actor": {
@@ -42,7 +43,9 @@
     "role": {"enum": ["viewer", "operator", "admin"]},
     "token_kind": {"enum": ["agent", "connector", "executor"]},
     "allowed_agents": {"type": "array", "items": {"$ref": "../defs.json#/$defs/agent_name"}, "maxItems": 64, "uniqueItems": true},
-    "reason": {"enum": ["manual", "re-enrol"]}
+    "reason": {"enum": ["manual", "re-enrol"]},
+    "access_rule": {"anyOf": [{"enum": ["all", "owner"]}, {"$ref": "../defs.json#/$defs/ulid"}]},
+    "access_mode": {"enum": ["detect", "enforce", "inherit"]}
   },
   "required": ["kind", "actor", "result", "request_id"],
   "allOf": [
@@ -60,6 +63,15 @@
       "$comment": "Issuing an enrolment code names the code (target) and the one agent name it binds; the actor is the user. With token_grant (actor enrol = this code) the ledger holds user -> code -> token -> revoke.",
       "if": {"properties": {"kind": {"const": "audit.enrol_code_create"}}, "required": ["kind"]},
       "then": {"required": ["target", "allowed_agents"], "properties": {"actor": {"properties": {"type": {"const": "user"}}}, "target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
+    },
+    {
+      "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule.",
+      "if": {"properties": {"kind": {"const": "audit.access_mode"}}, "required": ["kind"]},
+      "then": {
+        "required": ["access_rule", "access_mode"],
+        "if": {"properties": {"access_rule": {"const": "all"}}, "required": ["access_rule"]},
+        "then": {"properties": {"access_mode": {"enum": ["detect", "enforce"]}}}
+      }
     },
     {
       "if": {"properties": {"kind": {"const": "audit.token_revoke"}}, "required": ["kind"]},

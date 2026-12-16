@@ -35,6 +35,17 @@
           "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
           "rank": {"$ref": "../defs.json#/$defs/uint53"},
           "score": {"$ref": "../defs.json#/$defs/bounded_number"},
+          "blocked": {
+            "description": "Enforce mode (F2): the SDK guard's verdict on this result. mode enforce: dropped before the agent saw it (still recorded); detect: would have been dropped. rule_id: owner (built-in) or the rule's ULID, the rule that applied. cause: rule (the result matched it), unknown_owner (the owner could not be determined: fail closed), key_unknown (the SDK's key id is not among the rule's targets: fail closed). When several rules apply, the one recorded is enforce before detect, then the lowest rule_id (owner sorts after ULIDs).",
+            "type": "object",
+            "properties": {
+              "rule_id": {"anyOf": [{"const": "owner"}, {"$ref": "../defs.json#/$defs/ulid"}]},
+              "mode": {"enum": ["detect", "enforce"]},
+              "cause": {"enum": ["rule", "unknown_owner", "key_unknown"]}
+            },
+            "required": ["rule_id", "mode", "cause"],
+            "additionalProperties": false
+          },
           "score_details": {
             "type": "object",
             "propertyNames": {"enum": ["vector", "bm25", "rerank", "recency"]},
