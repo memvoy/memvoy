@@ -17,7 +17,7 @@ jobs:
         python: ["3.10", "3.12"]
     services:
       pgvector:  # Mem0 pgvector connector tests (python/tests/test_connectors_mem0_pgvector.py)
-        image: pgvector/pgvector:pg16
+        image: mirror.gcr.io/pgvector/pgvector:pg16@sha256:e6d8e5e37ceb25639628e11ca011b90ff6f2b7beb9c2698b2575f3b0038a4c30  # Docker Hub via Google's mirror (Docker Hub's anonymous pull limit hit CI)
         env:
           POSTGRES_PASSWORD: admin
         ports: ["127.0.0.1:55440:5432"]
@@ -62,7 +62,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:  # memvoy-verify --db tests (go/cmd/memvoy-verify/db_test.go)
-        image: postgres:16
+        image: mirror.gcr.io/library/postgres:16@sha256:a58e0deb74f7f4e9241cabc21dc18b9ba9d1e6d311fe099edbfd52fc8692c811  # Docker Hub via Google's mirror (Docker Hub's anonymous pull limit hit CI)
         env:
           POSTGRES_PASSWORD: verifytest
         ports: ["127.0.0.1:55441:5432"]
