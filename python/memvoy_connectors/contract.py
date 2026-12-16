@@ -171,9 +171,10 @@ class Connector(ABC):
         """Native ids of `scope`, for reconcile."""
         raise NotImplementedError
 
-    def reconcile(self, known: Mapping[str, str]) -> Iterator[Observation]:
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation]:
         """record.absent for known ids (id hash -> native value) missing from the store, missed
-        version.observed, then reconcile.done (design 10.5)."""
+        version.observed, then reconcile.done (design 10.5). `cursor` is the committed poll cursor from
+        the same state as `known`, when the host has one: it tells missed rows from a backlog."""
         raise NotImplementedError
 
     def observe_store(self) -> Iterator[Observation]:

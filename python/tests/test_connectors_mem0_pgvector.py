@@ -416,9 +416,11 @@ def known_of(observations: list[Observation]) -> dict[str, str]:
     return {str(o.id_hash): str(o.native_value) for o in observations if o.kind == "version.observed"}
 
 
-def reconciled(c: Connector, known: Mapping[str, str]) -> dict[str, list[Observation]]:
+def reconciled(
+    c: Connector, known: Mapping[str, str], cursor: str | None = None
+) -> dict[str, list[Observation]]:
     out: dict[str, list[Observation]] = {}
-    for o in c.reconcile(known):
+    for o in c.reconcile(known, cursor):
         check(o.event, o.kind)
         out.setdefault(o.kind, []).append(o)
     return out
@@ -473,6 +475,34 @@ def test_reconcile_ignores_known_entries_of_another_key(harness):
     got = reconciled(c, {**foreign, **known})
     assert [o.native_value for o in got["record.absent"]] == [native_id]  # once, from the valid entry
     assert reconciled(c, foreign).get("record.absent") is None
+
+
+def test_reconcile_resends_a_row_known_under_another_key_without_a_gap(harness):
+    """After a key change every row is unknown under the new key: resent (re-keyed), never missed."""
+    old_row = harness.write("Reconcile: observed under the old key.", {"user_id": "alpha"})
+    stamp(harness, old_row, "2020-01-01T00:00:00+00:00")
+    got = reconciled(harness.connector(), {"k1:" + "A" * 43: old_row})
+    assert [o.native_value for o in got["version.observed"]] == [old_row]
+    assert "gap" not in got and "record.absent" not in got
+
+
+def test_reconcile_with_the_cursor_counts_only_rows_the_poll_passed(harness):
+    """A backlog (the poll far behind) is not loss: with the cursor only rows at or before it count."""
+    passed = harness.write("Reconcile: before the cursor, never polled.", {"user_id": "alpha"})
+    stamp(harness, passed, "2019-01-01T00:00:00+00:00")
+    backlog = harness.write("Reconcile: after the cursor, hours old.", {"user_id": "alpha"})
+    stamp(harness, backlog, "2020-01-01T00:00:00+00:00")
+    tie = harness.write("Reconcile: the cursor's stamp, a later id.", {"user_id": "alpha"})
+    stamp(harness, tie, "2019-06-01T00:00:00.000000+00:00")
+    cursor = f"u:2019-06-01T00:00:00.000000+00:00|{pgc.NIL_ID}"
+    c = harness.connector()
+    got = reconciled(c, {}, cursor)
+    assert {o.native_value for o in got["version.observed"]} == {passed, backlog, tie}
+    assert got["gap"][0].event["count_exact"] == 1  # passed only: (stamp, id) order, as the poll reads
+    assert reconciled(c, {})["gap"][0].event["count_exact"] == 3  # no cursor: the RECENT_S rule
+    assert "gap" not in reconciled(c, {}, "u:|")  # the empty-store cursor passed nothing
+    with pytest.raises(ValueError, match="cursor"):
+        reconciled(c, {}, "git:abc")
 
 
 def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):

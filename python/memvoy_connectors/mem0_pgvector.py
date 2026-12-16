@@ -28,10 +28,16 @@ ids and stamps; full rows are read only for the ones it sends. It sends:
 - `record.absent` for a known id no longer in the table (only entries whose hash matches this
   connector's key, so a key change never turns into false deletes);
 - `gap(poll_window, count_exact)` counting rows that were missed, not merely not polled yet: unknown rows
-  stamped more than `RECENT_S` before the bound, and unknown rows the poll cannot see;
+  the poll cannot see, and unknown rows the poll has already passed. With the host's committed poll
+  `cursor` (from the same state as `known`), "passed" means at or before the cursor, so a backlog the next
+  polls will read is not counted. Without it, it means stamped more than `RECENT_S` before the bound,
+  which over-counts while the poll is more than `RECENT_S` behind: a host without the cursor should skip
+  reconcile while `changes()` reports more pages. A row whose plain id is in `known` under another key
+  (a key change) was observed: it is resent, which re-keys it, but never counted;
 - `reconcile.done` with the rows seen and absences (status "error" and the class name if the pass fails).
 A known row whose change committed later than `poll_lag_s` after its stamp is not detected: the state
-keeps no content hashes. Text is read only for rows sent, hashed, and dropped.
+keeps no content hashes. Text is read only for rows sent, hashed, and dropped. A pass holds one id hash
+per row (about 100 B each) to find absences.
 """
 
 from __future__ import annotations
@@ -284,24 +290,30 @@ class Mem0PgvectorConnector(Connector):
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------
 
-    def reconcile(self, known: Mapping[str, str]) -> Iterator[Observation]:
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation]:
         started = datetime.now(timezone.utc)
         valid = {h: v for h, v in known.items() if isinstance(v, str) and self._native_hash(v) == h}
+        observed = {v for v in known.values() if isinstance(v, str)}  # plain ids, under any key
         seen: set[str] = set()
         rows_seen = missed = 0
         last = NIL_ID
         lag = self._lag()
+        passed_params: list[object]
+        if cursor is None:
+            passed_expr, passed_params = f"{_UPDATED} <= {_RECENT_EXPR}", [lag + RECENT_S]
+        else:
+            passed_expr, passed_params = f"({_UPDATED}, id) <= (%s, %s::uuid)", list(_parse_cursor(cursor))
         page_query = (
-            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {_UPDATED} <= {_RECENT_EXPR} FROM {{table}} "
+            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {passed_expr} FROM {{table}} "
             f"WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
         )
         try:
             while True:
-                rows = self._query(page_query, [lag, lag + RECENT_S, last])
+                rows = self._query(page_query, [lag, *passed_params, last])
                 if rows:
                     self.throttle(len(rows))
                 send: list[str] = []
-                for native_id, pollable, old in rows:
+                for native_id, pollable, passed in rows:
                     nid = str(native_id)
                     h = self._native_hash(nid)
                     if h is not None:
@@ -309,7 +321,7 @@ class Mem0PgvectorConnector(Connector):
                     unknown = h is None or h not in valid
                     if unknown or not pollable:
                         send.append(nid)
-                    if unknown and (old or not pollable):
+                    if unknown and nid not in observed and (passed or not pollable):
                         missed += 1
                 rows_seen += len(rows)
                 if send:
