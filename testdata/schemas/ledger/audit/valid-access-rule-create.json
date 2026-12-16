@@ -1,0 +1,12 @@
+{
+  "kind": "audit.access_rule_create",
+  "actor": {"type": "user", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "access_mode": "detect",
+  "access_rule": "01JF3QA1B2C3D4E5F6G7H8J9KM",
+  "access_rule_kind": "label",
+  "access_scope": "user",
+  "allowed_agents": ["support-bot", "triage"],
+  "access_target_count": 12
+}

@@ -98,6 +98,17 @@
   "events/audit/invalid-access-mode-all-inherit.json": {"json_path": "$.access_mode", "validator": "enum"},
   "events/audit/invalid-access-mode-without-rule.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-access-rule-text.json": {"json_path": "$.access_rule", "validator": "anyOf"},
+  "events/audit/invalid-access-rule-create-owner.json": {"json_path": "$.access_rule", "validator": "pattern"},
+  "events/audit/invalid-access-rule-create-without-mode.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-access-rule-delete-without-kind.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-access-rule-label-text.json": {"json_path": "$", "validator": "additionalProperties"},
+  "events/audit/invalid-access-rule-label-with-agent.json": {"json_path": "$", "validator": "not"},
+  "events/audit/invalid-access-rule-label-without-count.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-access-rule-label-zero-targets.json": {"json_path": "$.access_target_count", "validator": "minimum"},
+  "events/audit/invalid-access-rule-private-with-scope.json": {"json_path": "$", "validator": "not"},
+  "events/audit/invalid-access-rule-private-without-agent.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-access-rule-target-hashes.json": {"json_path": "$", "validator": "additionalProperties"},
   "ledger/audit/invalid-access-mode-without-mode.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-access-rule-delete-label-without-scope.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-enrol-code-by-system.json": {"json_path": "$.actor.type", "validator": "const"}
 }
