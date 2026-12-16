@@ -39,6 +39,14 @@ memvoy-verify --key <verifier key valid at that checkpoint> --origin memvoy.loca
 
 `--segments` reads every `<first>-<last>.jsonl.zst` object in the directory (regular files only; they must be contiguous) instead of an export. `--from-checkpoint` also works with an export file. With `--from-checkpoint`, `--key` must name the keys trusted at that checkpoint (after any earlier key rotation), and `--checkpoint` files older than it are rejected as a usage error: they cannot be checked from there. Every verdict line then carries `from=<size>`, because the run proves only what follows that checkpoint.
 
+To check a live Memvoy database directly, give a Postgres connection string for its read-only login (`memvoy_readonly`):
+
+```sh
+memvoy-verify --key <verifier key> --origin memvoy.local/<install>/<tenant> --db 'postgres://memvoy_readonly@<host>/<db>'
+```
+
+`--db` reads the tenant's entries, payloads and stored checkpoints in one read-only snapshot. The stored checkpoints count as unanchored, because whoever controls the database could drop them; add anchored ones with `--checkpoint`. Then `ledger_head` must match the verified chain (`head_mismatch` otherwise). The archive job drops archived days from the database. If entries the run needs are gone, it fails with `entries_archived` and names the first seq still held. In that case, verify the archive separately and run `--db` with `--from-checkpoint` at a checkpoint of at least that size. The connection string is never printed.
+
 | Exit | Meaning |
 |---|---|
 | 0 | Every entry is consistent and covered by a signed checkpoint from a trusted key |

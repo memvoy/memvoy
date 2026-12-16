@@ -4,13 +4,21 @@
 //
 //	memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]...
 //	              [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail]
-//	              EXPORT.jsonl|- | --segments DIR
+//	              EXPORT.jsonl|- | --segments DIR | --db DSN
 //
 // --from-checkpoint and --range start verification at an anchored
 // checkpoint (<size>.note and its <size>.range sidecar) instead of seq 0;
 // --key must then name the keys valid at that checkpoint. --segments reads
 // the anchored segment objects (<first>-<last>.jsonl.zst) in DIR instead of
 // an export.
+//
+// --db reads a live Memvoy database instead (a Postgres connection string;
+// use the read-only login memvoy_readonly), in one read-only snapshot: the
+// entries of the --origin tenant, its stored checkpoints (as unanchored: a
+// database alone can drop them), and ledger_head, which must be the head of
+// the verified chain. It needs --key and --origin. Archived days are no
+// longer in the database: if entries the run needs were dropped, it fails
+// with entries_archived; start --from-checkpoint after them.
 //
 // Results go to stdout; on failure a stable code goes to stderr. Exit status:
 // 0 verified and every entry covered by a signed checkpoint, 1 verification
@@ -74,18 +82,25 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	fromCP := fs.String("from-checkpoint", "", "start at this anchored checkpoint note instead of seq 0 (needs --range)")
 	rangeFile := fs.String("range", "", "the .range sidecar of --from-checkpoint")
 	segDir := fs.String("segments", "", "read the anchored segments (<first>-<last>.jsonl.zst) in this directory instead of an export")
+	dsn := fs.String("db", "", "read the live database at this Postgres connection string (read-only login) instead of an export; needs --key and --origin")
 	fs.Usage = func() {
-		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail] EXPORT.jsonl|- | --segments DIR")
+		_, _ = fmt.Fprintln(stderr, "usage: memvoy-verify [--key VERIFIER_KEY]... [--origin ORIGIN] [--checkpoint FILE]... [--from-checkpoint FILE --range FILE] [--allow-unsigned-tail] EXPORT.jsonl|- | --segments DIR | --db DSN")
 		fs.PrintDefaults()
 	}
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
-	if (*segDir == "" && fs.NArg() != 1) || (*segDir != "" && fs.NArg() != 0) {
+	sources := 0
+	for _, set := range []bool{*segDir != "", *dsn != "", fs.NArg() > 0} {
+		if set {
+			sources++
+		}
+	}
+	if sources != 1 || fs.NArg() > 1 {
 		fs.Usage()
 		return exitUsage
 	}
-	opts, err := options(keys, checkpoints, *origin, *fromCP, *rangeFile)
+	opts, err := options(keys, checkpoints, *origin, *fromCP, *rangeFile, *dsn != "")
 	opts.AllowUnsignedTail = *allowTail
 	if err != nil {
 		_, _ = fmt.Fprintln(stderr, "usage_error")
@@ -94,6 +109,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 
 	var src verify.Source
 	switch {
+	case *dsn != "":
+		// verifyDB runs verify itself, inside its database snapshot.
 	case *segDir != "":
 		segs, err := segments(*segDir)
 		if err != nil {
@@ -113,7 +130,12 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 		src = verify.ExportSource(f)
 	}
 
-	res, err := verify.Run(ctx, src, opts)
+	var res verify.Result
+	if *dsn != "" {
+		res, err = verifyDB(ctx, *dsn, opts)
+	} else {
+		res, err = verify.Run(ctx, src, opts)
+	}
 	var fail *verify.Failure
 	switch {
 	case errors.As(err, &fail):
@@ -174,9 +196,11 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	return exitOK
 }
 
-func options(keys, files []string, origin, fromCP, rangeFile string) (verify.Options, error) {
+// options builds the verify options from the flags. A database run (db)
+// always checks the database's checkpoints, so it needs --key and --origin.
+func options(keys, files []string, origin, fromCP, rangeFile string, db bool) (verify.Options, error) {
 	opts := verify.Options{Origin: origin}
-	signed := len(files) > 0 || fromCP != ""
+	signed := len(files) > 0 || fromCP != "" || db
 	if (fromCP == "") != (rangeFile == "") {
 		return opts, errors.New("--from-checkpoint and --range go together")
 	}
