@@ -257,22 +257,31 @@ def emitter(collector: Collector, tmp_path: Path, **kw: object) -> Emitter:
     return em
 
 
-def test_flush_is_false_when_the_collector_refused_a_batch(tmp_path):
+REJECTED = (400, {}, b'{"error": "kind_not_allowed"}')
+
+
+def test_flush_is_false_while_the_collector_refuses_a_batch_and_nothing_is_dropped(tmp_path):
     collector = Collector()
-    collector.script = [(400, {}, b'{"error": "kind_not_allowed"}')]
+    collector.script = [REJECTED] * 1000
     try:
         em = emitter(collector, tmp_path)
+        em._producer._backoff_base_s = 0.01
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False  # the host must not commit its cursor
-        assert em.status()["dropped"] == 1 and em.status()["last_reject"] == "kind_not_allowed"
+        assert em.flush(0.5) is False  # the host must not commit its cursor
+        assert em.status()["dropped"] == 0 and em.status()["last_reject"] == "kind_not_allowed"
+        collector.script.clear()  # fixed (an upgraded collector, a corrected token)
         em.capture(builder().gap("poll_window", count_exact=2))
-        assert em.flush(5.0) is True  # the drop was reported once; later events are fine
+        assert em.flush(5.0) is True  # kept and retried: both arrive
+        counts = sorted(
+            e["count_exact"] for b in collector.batches if b["_status"] == 202 for e in b["events"]
+        )
+        assert counts == [1, 2] and em.status()["dropped"] == 0
         em.shutdown(1.0)
     finally:
         collector.server.shutdown()
 
 
-COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Classify, on the discard path
+COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Classify (kept and retried)
     "agent_not_allowed",
     "invalid_body",
     "invalid_json",
@@ -287,11 +296,11 @@ COLLECTOR_400_CODES = [  # memvoy-platform go/internal/collector and tokens.Clas
 @pytest.mark.parametrize("code", COLLECTOR_400_CODES)
 def test_last_reject_reports_each_collector_code(tmp_path, code):
     collector = Collector()
-    collector.script = [(400, {}, b'{"error": "%s"}' % code.encode())]
+    collector.script = [(400, {}, b'{"error": "%s"}' % code.encode())] * 100
     try:
         em = emitter(collector, tmp_path)
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False and em.status()["last_reject"] == code
+        assert em.flush(0.5) is False and em.status()["last_reject"] == code
         em.shutdown(1.0)
     finally:
         collector.server.shutdown()
@@ -300,11 +309,11 @@ def test_last_reject_reports_each_collector_code(tmp_path, code):
 @pytest.mark.parametrize("body", [b'{"error": "rate_limited_new"}', b'{"error": "Kind X Refused"}', b"{}"])
 def test_last_reject_is_one_of_the_collector_codes(tmp_path, body):
     collector = Collector()
-    collector.script = [(400, {}, body)]
+    collector.script = [(400, {}, body)] * 100
     try:
         em = emitter(collector, tmp_path)
         em.capture(builder().gap("poll_window", count_exact=1))
-        assert em.flush(5.0) is False
+        assert em.flush(0.5) is False
         assert em.status()["last_reject"] == "unknown"
         em.shutdown(1.0)
     finally:

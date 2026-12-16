@@ -22,7 +22,7 @@ import zstandard
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from memvoy import _config, _producer
+from memvoy import _capabilities, _config, _producer, _schema_fields
 from memvoy._errors import InvalidEventError, RequestDeadlineError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,10 +42,16 @@ DROPPED_PAST_HIGHEST: list[tuple[str, dict]] = []  # (test that made the collect
 
 
 class Collector:
-    """Scripted /v1/ingest: each request takes the next scripted reply (default 202)."""
+    """Scripted /v1/ingest: each request takes the next scripted reply (default 202). GET
+    /v1/capabilities answers `capabilities` (200 with that body; None: 404, a collector older than
+    the endpoint), or the next of `caps_script` when set."""
 
     def __init__(self) -> None:
         self.script: list[tuple[int, dict[str, str], bytes] | str] = []
+        self.capabilities: bytes | None = None
+        self.caps_script: list[tuple[int, bytes]] = []
+        self.gets: list[str] = []  # paths of GET requests, in order
+        self.log: list[str] = []  # "GET" or "POST", in order
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
         self.peers: list[tuple[str, int]] = []  # client address per batch: a new port is a new connection
@@ -57,9 +63,27 @@ class Collector:
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def do_GET(self) -> None:  # noqa: N802 - http.server API
+                with collector.cond:
+                    collector.gets.append(self.path)
+                    collector.log.append("GET")
+                    if collector.caps_script:
+                        status, body = collector.caps_script.pop(0)
+                    elif collector.capabilities is not None and self.path == "/v1/capabilities":
+                        status, body = 200, collector.capabilities
+                    else:
+                        status, body = 404, b'{"error":"not_found"}'
+                    collector.cond.notify_all()
+                self.send_response(status)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_POST(self) -> None:  # noqa: N802 - http.server API
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 with collector.cond:
+                    collector.log.append("POST")
                     reply = collector.script.pop(0) if collector.script else (202, {}, b"{}")
                 if reply == "disconnect":
                     self.close_connection = True
@@ -187,21 +211,171 @@ def test_202_delivers_valid_batches_with_contiguous_seqs(collector, started):
     eventually(lambda: p.status()["in_flight"] == 0 and p.status()["queued"] == 0)
 
 
-def test_400_discards_and_reports_dropped_range(collector, started):
-    collector.script.append((400, {}, b'{"error":"schema_invalid","event_seq":1}'))
+def test_400_keeps_the_batch_and_retries_it_after_fetching_capabilities_again(collector, started):
+    """briefs/sdk-capabilities.md: a rejected batch is never discarded; a mistake shows as lag."""
+    collector.script.extend([(400, {}, b'{"error":"schema_invalid","event_seq":1}')] * 2)
     p = started(make(collector, batch_events=3))
     for i in range(3):
         p.capture(event(i))
+    collector.wait_for(lambda bs: any(b["_status"] == 202 for b in bs))
+    assert collector.accepted_seqs() == [0, 1, 2] and p.status()["dropped"] == 0
+    assert all(b["batch"]["dropped"] == [] for b in collector.batches)  # never reported as a loss
+    assert collector.log[:2] == ["GET", "POST"]  # capabilities before the first send
+    assert collector.log.count("GET") >= 3  # and again after each 400
+    assert p.status()["last_reject"] == "schema_invalid"
+    assert p.flush(2.0) is True
+
+
+def caps(drop: dict[str, set[str]] | None = None, versions: tuple[int, ...] = (1,)) -> bytes:
+    """A capabilities body listing every field this SDK sends, minus `drop` (kind -> fields; an empty
+    set drops the kind)."""
+    kinds = {}
+    for kind, (fields, _) in _schema_fields.EVENT_FIELDS.items():
+        gone = (drop or {}).get(kind)
+        if gone == set():
+            continue
+        kinds[kind] = sorted(fields - (gone or set()))
+    return json.dumps({"versions": {str(v): {"kinds": kinds} for v in versions}}).encode()
+
+
+def test_capabilities_leave_out_optional_fields_the_collector_lacks(collector, started, caplog):
+    caplog.set_level(logging.INFO, logger="memvoy")
+    collector.capabilities = caps({"run.start": {"framework"}})
+    p = started(make(collector, batch_events=2))
+    for i in range(4):
+        p.capture(event(i))
+    collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs) == 4)
+    sent = [e for b in collector.batches for e in b["events"]]
+    assert all("framework" not in e and e["run"]["ref"].startswith("run-") for e in sent)
+    for b in collector.batches:
+        del b["_status"]
+        BATCH.validate(b)
+    assert collector.gets == ["/v1/capabilities"]  # fetched once, at the start
+    assert caplog.text.count("run.start.framework") == 1 and "none" not in caplog.text  # name, never value
+    assert p.status()["dropped"] == 0 and p.status()["unsupported"] is None
+
+
+def test_capabilities_hold_an_event_whose_kind_or_required_field_the_collector_lacks(
+    collector, started, caplog
+):
+    collector.capabilities = caps({"run.start": {"run"}})  # required: no run.start can be accepted
+    p = started(make(collector))
+    p.capture(event(0))
+    eventually(lambda: p.status()["unsupported"] == "run.start.run")
+    assert collector.batches == [] and p.flush(0.1) is False
+    assert "run.start.run" in caplog.text and "spill file" in caplog.text
+    collector.capabilities = caps({"run.start": set()})  # the kind itself
+    eventually(lambda: p.status()["unsupported"] == "run.start")
+    assert collector.batches == []
+    collector.capabilities = caps()  # the server is upgraded: the full event goes, nothing lost
     collector.wait_for(lambda bs: len(bs) == 1)
-    p.capture(event(3))
+    assert collector.batches[0]["events"][0]["framework"] == "none"
+    assert collector.accepted_seqs() == [0] and p.status()["dropped"] == 0
+    eventually(lambda: p.status()["unsupported"] is None)
+
+
+def test_the_spill_file_keeps_fields_left_out_for_an_older_collector(collector, started):
+    """A field left out on one send is still in the spill file: a retry after the upgrade has it."""
+    collector.capabilities = caps({"run.start": {"framework"}})
+    collector.script.append((503, {}, b""))
+    p = started(make(collector))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    assert "framework" not in collector.batches[0]["events"][0]
+    collector.capabilities = caps()
+    p._caps_due = 0.0  # as after the hourly refresh
     collector.wait_for(lambda bs: len(bs) == 2)
-    second = collector.batches[1]
-    assert [e["seq"] for e in second["events"]] == [3]
-    assert second["batch"]["dropped"] == [[0, 2]]
-    p.capture(event(4))
+    assert collector.batches[1]["events"][0]["framework"] == "none"
+
+
+def test_capabilities_unknown_or_unusable_send_events_unchanged(collector, started, caplog, monkeypatch):
+    monkeypatch.setattr(_capabilities, "RETRY_S", 0.05)
+    collector.caps_script = [(500, b""), (200, b'{"versions": {"1": {"kinds": {"run.start": "x"}}}}')]
+    p = started(make(collector, batch_events=1))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    time.sleep(0.1)
+    p.capture(event(1))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    assert len(collector.gets) == 2  # asked again after RETRY_S, at the next send
+    assert all(b["events"][0]["framework"] == "none" for b in collector.batches)
+    assert caplog.text.count("capabilities unavailable") == 1
+    collector.caps_script = [(200, caps(versions=(2,)))]  # a collector that dropped version 1
+    p._caps_due = 0.0
+    p.capture(event(2))
     collector.wait_for(lambda bs: len(bs) == 3)
-    assert collector.batches[2]["batch"]["dropped"] == []  # acknowledged by the 202
-    assert p.status()["dropped"] == 3
+    assert "does not accept schema version 1" in caplog.text
+
+
+def test_capabilities_are_fetched_again_hourly(collector, started, monkeypatch):
+    monkeypatch.setattr(_capabilities, "REFRESH_S", 0.05)
+    collector.capabilities = caps({"run.start": {"framework"}})
+    p = started(make(collector, batch_events=1))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    collector.capabilities = caps()
+    time.sleep(0.1)
+    p.capture(event(1))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    assert "framework" not in collector.batches[0]["events"][0]
+    assert collector.batches[1]["events"][0]["framework"] == "none"
+
+
+def test_a_network_error_fetching_capabilities_fails_the_send_like_a_post(collector, started):
+    collector.caps_script = [(200, b"")]  # placeholder; the first GET is cut below
+    p = make(collector)
+    real = _producer.HttpTransport.get
+    calls = {"n": 0}
+
+    def flaky(self, path, until=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionResetError("cut")
+        return real(self, path, until)
+
+    _producer.HttpTransport.get = flaky  # type: ignore[method-assign]
+    try:
+        started(p)
+        p.capture(event(0))
+        collector.wait_for(lambda bs: len(bs) == 1)
+        assert p.status()["dropped"] == 0 and calls["n"] >= 2
+    finally:
+        _producer.HttpTransport.get = real  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"[]",
+        b'{"versions": {}}',
+        b'{"versions": {"1": {"kinds": {}}, "1": {"kinds": {}}}}',
+        b'{"versions": {"v1": {"kinds": {}}}}',
+        b'{"versions": {"1": {"kinds": {"gap": [1]}}}}',
+        b'{"versions": {"1": {"kinds": []}}}',
+        rb'{"versions": {"\u0661": {"kinds": {}}}}',  # an Arabic-Indic digit
+    ],
+)
+def test_capabilities_parse_strictly(body):
+    with pytest.raises(_capabilities.CapabilitiesError):
+        _capabilities.parse(body)
+
+
+def test_capabilities_plan():
+    assert _capabilities.plan(_capabilities.parse(caps())[1]).empty
+    p = _capabilities.plan(
+        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}))[1]
+    )
+    assert p.omit == {"gap": {"revises", "time_to"}} and p.hold == {"run.end": "run.end.status"}
+    assert _capabilities.parse(b'{"versions": {"1": {"kinds": {"gap": ["kind"]}}}, "x": 1}') == {
+        1: {"gap": frozenset({"kind"})}
+    }
+
+
+def test_schema_field_table_is_generated_from_the_schemas():
+    import gen_schema_fields
+
+    assert (ROOT / "python" / "memvoy" / "_schema_fields.py").read_text("utf-8") == gen_schema_fields.render()
 
 
 def test_400_unsupported_schema_version_keeps_and_retries(collector, started):

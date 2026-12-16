@@ -443,7 +443,8 @@ def test_orphan_split_by_413_is_kept_until_every_half_is_delivered(collector, tm
         p.stop()
 
 
-def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
+def test_rejected_orphan_batch_stays_in_its_file_and_is_retried(collector, tmp_path):
+    """briefs/sdk-capabilities.md: a 400 is never a discard, for a dead producer's file too."""
     spill_dir = tmp_path / "spill"
     donor = make(collector.url, tmp_path / "unused")
     path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), frame_of(range(10, 20))])
@@ -453,9 +454,9 @@ def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
     try:
         eventually(lambda: not path.exists())
         mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
-        assert [b["_status"] for b in mine] == [400, 202]
-        assert mine[1]["events"] == [] and mine[1]["batch"]["dropped"] == [[0, 19]]
-        assert mine[1]["batch"]["highest_seq_assigned"] == 29
+        assert [b["_status"] for b in mine][0] == 400
+        assert set(uploaded(collector, ORPHAN_ID)) == set(range(20))
+        assert all(b["batch"]["dropped"] == [] for b in mine)
     finally:
         p.stop()
 

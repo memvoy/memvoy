@@ -6,14 +6,21 @@ buffer is full the seq is recorded as dropped. Nothing else happens on the calle
 Sender thread (daemon): takes up to `batch_events` events or waits up to `flush_ms`, wraps them in the
 batch envelope (5.1), compresses with zstd and POSTs to /v1/ingest. Responses:
   202       acknowledged: forget the events and the dropped ranges this batch reported
-  400       discard the events and report their seqs as dropped; `unsupported_schema_version` keeps
-            the batch and retries hourly
+  400       never discarded (a mistake shows as lag, not loss): the batch goes to the spill file, the
+            capabilities are fetched again and the batch is retried with backoff (hourly for
+            `unsupported_schema_version`); `last_reject` names the code
   413       split the batch in two and resend; a single event that is still too large is dropped
   401, 403, 429, 503, other statuses, network errors: write the batch to the spill file and back off
             with full jitter, honouring Retry-After; while backing off, the queue goes to the spill
             file. 403 `agent_unverified` (a multi-name agent token, refused unless the operator allows
             unverified agents) gets its own warning
 A spill file that is full or unwritable drops the events and reports their seqs in `batch.dropped`.
+
+Capabilities (`_capabilities`): before its first send, after any 400 and hourly, the sender asks the
+collector which body fields it accepts. Optional fields it lacks are left out of what is sent (logged
+once per field); an event whose kind or required field it lacks holds its batch in the spill file
+(error logged, retried hourly) instead of being sent to a certain 400. A collector without the endpoint
+(404) gets events unchanged.
 When the collector is healthy and the live queue is empty, the spill is replayed at <= 200 events/s with
 priority `spill`, then orphan spill files of dead processes are uploaded under their own producer id
 (scanned every 5 minutes). An empty batch (heartbeat) goes out when nothing was sent for `heartbeat_s`.
@@ -53,7 +60,7 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
-from . import _context, _text
+from . import _capabilities, _context, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
 from ._spill import MB, SpillFile, destination, encode_frame, find_orphan
@@ -84,8 +91,9 @@ REPLAY_EVENTS_PER_S = 200.0
 ORPHAN_SCAN_S = 300.0
 FREEZE_S = 30.0  # a wall-clock jump this much longer than one sender step: the process was frozen
 _SDK_LABEL = re.compile(r"[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}")  # batch.json producer.sdk
-# The collector's 400 codes on the discard path (memvoy-platform go/internal/collector and tokens.Classify;
-# unsupported_schema_version is retried, not discarded); anything else is "unknown".
+# The collector's 400 codes reported in `last_reject` (memvoy-platform go/internal/collector and
+# tokens.Classify; unsupported_schema_version is not one); anything else is "unknown". Every 400 is kept
+# and retried.
 REJECT_CODES = frozenset(
     {
         "agent_not_allowed",
@@ -167,13 +175,10 @@ class HttpTransport:
         self._https = parts.scheme == "https"
         self._host = parts.hostname or ""
         self._port = parts.port
-        self._path = parts.path.rstrip("/") + "/v1/ingest"
-        self._headers = {
-            "Authorization": "Bearer " + settings.token,
-            "Content-Type": CONTENT_TYPE,
-            "Content-Encoding": "zstd",
-            "User-Agent": user_agent,
-        }
+        self._base = parts.path.rstrip("/")
+        self._path = self._base + "/v1/ingest"
+        self._get_headers = {"Authorization": "Bearer " + settings.token, "User-Agent": user_agent}
+        self._headers = {**self._get_headers, "Content-Type": CONTENT_TYPE, "Content-Encoding": "zstd"}
         self._tls_ca = settings.tls_ca
         self._ssl: ssl.SSLContext | None = None
         self._deadline_s = deadline_s
@@ -197,6 +202,23 @@ class HttpTransport:
         """One request under a whole-request deadline (5 s, or sooner if `until`, a time.monotonic()
         value, comes first): a watchdog timer shuts the socket down when it expires, and the request
         then fails with RequestDeadlineError (a TimeoutError)."""
+        return self._request("POST", self._path, body, self._headers, until, MAX_RESPONSE_BYTES)
+
+    def get(self, path: str, until: float | None = None) -> Response:
+        """GET `path` under the endpoint's base path, like `post` (the collector's capabilities)."""
+        return self._request(
+            "GET", self._base + path, None, self._get_headers, until, _capabilities.MAX_BYTES
+        )
+
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: bytes | None,
+        headers: dict[str, str],
+        until: float | None,
+        max_bytes: int,
+    ) -> Response:
         deadline_s = self._deadline_s
         if until is not None:
             deadline_s = max(0.0, min(deadline_s, until - time.monotonic()))
@@ -220,9 +242,9 @@ class HttpTransport:
             used.append(self._conn)
             if expired.is_set():
                 raise RequestDeadlineError("request deadline exceeded")
-            self._conn.request("POST", self._path, body=body, headers=self._headers)
+            self._conn.request(method, path, body=body, headers=headers)
             resp = self._conn.getresponse()
-            data = resp.read(MAX_RESPONSE_BYTES)
+            data = resp.read(max_bytes)
             if expired.is_set():
                 # The watchdog shut the socket: http.client may have taken EOF as the end of the
                 # headers or body, so a 202 or a 400 code read now could be a truncated reply.
@@ -367,6 +389,10 @@ class Producer:
         self.last_status: int | None = None
         self.last_error_class: str | None = None
         self.last_reject: str | None = None  # collector error code of the last refused (400) batch
+        self.unsupported: str | None = None  # what the collector lacks while a batch is held for it
+        self._omitter = _capabilities.Omitter()
+        self._caps_due = 0.0  # time.monotonic() of the next capabilities fetch (0: before the next send)
+        self._caps_logged: set[str] = set()
 
     # ---- caller thread ---------------------------------------------------------------------------
 
@@ -553,6 +579,7 @@ class Producer:
             "last_status": self.last_status,
             "last_error_class": self.last_error_class,
             "last_reject": self.last_reject,
+            "unsupported": self.unsupported,
         }
 
     # ---- sender thread ---------------------------------------------------------------------------
@@ -850,8 +877,11 @@ class Producer:
             self._producer_header = header
         return self._producer_header
 
-    def _body(self, batch: _Batch) -> bytes:
-        seqs = [s for s, _ in batch.events]
+    def _body(self, batch: _Batch, events: list[tuple[int, bytes]] | None = None) -> bytes:
+        """The envelope for `batch`, carrying `events` (its events as sent: optional fields the
+        collector lacks left out) or else its own."""
+        events = batch.events if events is None else events
+        seqs = [s for s, _ in events]
         if batch.orphan_dropped is not None:  # a dead producer's file: its own identity and bookkeeping
             source = batch.source
             assert source is not None
@@ -885,7 +915,7 @@ class Producer:
         envelope["events"] = []  # last, so the pre-serialized events are spliced in at the end
         head = orjson.dumps(envelope)
         assert head.endswith(b"[]}")
-        return head[:-3] + b"[" + b",".join(e for _, e in batch.events) + b"]}"
+        return head[:-3] + b"[" + b",".join(e for _, e in events) + b"]}"
 
     def _send(self, batch: _Batch, until: float | None = None) -> None:
         self._last_send = time.monotonic()
@@ -893,7 +923,14 @@ class Producer:
         if self._transport is None:
             self._transport = HttpTransport(self._settings, user_agent=self._sdk)
         try:
-            resp = self._transport.post(self._compressor.compress(self._body(batch)), until)
+            if time.monotonic() >= self._caps_due:
+                self._fetch_capabilities(self._transport, until)
+            applied = self._omitter.apply(batch.events)
+            if applied.held is not None:
+                self._hold(batch, applied.held)
+                return
+            self.unsupported = None
+            resp = self._transport.post(self._compressor.compress(self._body(batch, applied.events)), until)
         except (OSError, http.client.HTTPException) as exc:
             self.last_status, self.last_error_class = None, type(exc).__name__
             self._retry_later(batch, None)
@@ -901,15 +938,22 @@ class Producer:
         self.last_status = resp.status
         if resp.status == 202:
             self._acknowledged(batch)
-        elif resp.status == 400 and error_code(resp.body) == "unsupported_schema_version":
-            logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
-            self._retry_later(batch, None, delay=self._schema_retry_s)
         elif resp.status == 400:
+            # Never discarded (briefs/sdk-capabilities.md): kept, and retried once the capabilities
+            # are fetched again, so a collector older than this SDK shows as lag, not loss.
             code = error_code(resp.body)
+            self._caps_due = 0.0
+            if code == "unsupported_schema_version":
+                logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
+                self._retry_later(batch, None, delay=self._schema_retry_s)
+                return
             self.last_reject = code if code in REJECT_CODES else "unknown"
-            self._discard(batch)
-            self._attempt += 1  # dropped ranges then wait for the next batch or heartbeat (no hot loop)
-            logger.warning("memvoy: collector rejected a batch of %d events", len(batch.events))
+            if self._attempt == 0:
+                logger.warning(
+                    "memvoy: collector rejected a batch (%s); it is kept in the spill file and retried",
+                    self.last_reject,
+                )
+            self._retry_later(batch, None, quiet=True)
         elif resp.status == 413 and len(batch.events) > 1:
             mid = len(batch.events) // 2
             part = _Part(batch) if batch.source is not None else None
@@ -934,6 +978,55 @@ class Producer:
                 )
             self._retry_later(batch, parse_retry_after(resp.retry_after), quiet=unverified)
 
+    def _fetch_capabilities(self, transport: HttpTransport, until: float | None) -> None:
+        """Ask the collector what it accepts (sender thread). A network error propagates: the send
+        fails as it would have. A 404 (a collector older than the endpoint) means unknown: nothing is
+        left out. Any other answer keeps the current plan and asks again later."""
+        resp = transport.get(_capabilities.PATH, until)
+        now = time.monotonic()
+        if resp.status == 404:
+            self._omitter.plan = _capabilities.EMPTY
+            self._caps_due = now + _capabilities.REFRESH_S
+            return
+        if resp.status == 200:
+            try:
+                versions = _capabilities.parse(resp.body)
+            except _capabilities.CapabilitiesError:
+                versions = None
+            if versions is not None:
+                kinds = versions.get(SCHEMA_VERSION)
+                if kinds is None:  # its batches get unsupported_schema_version, retried hourly
+                    self._log_once(
+                        "version", "memvoy: collector does not accept schema version %d", SCHEMA_VERSION
+                    )
+                    self._omitter.plan = _capabilities.EMPTY
+                else:
+                    self._omitter.plan = _capabilities.plan(kinds)
+                self._caps_due = now + _capabilities.REFRESH_S
+                return
+        self._log_once(
+            "fetch", "memvoy: collector capabilities unavailable (status %d); retrying", resp.status
+        )
+        self._caps_due = now + _capabilities.RETRY_S
+
+    def _hold(self, batch: _Batch, lacks: str) -> None:
+        """No event of `batch` can be accepted by this collector: keep it (spill file) and retry after
+        the next capabilities fetch, hourly, so the loss shows as lag with a clear error."""
+        if self.unsupported != lacks:
+            logger.error(
+                "memvoy: the collector does not accept %s, which this SDK must send; events are kept in "
+                "the spill file until the server is upgraded",
+                lacks,
+            )
+        self.unsupported = lacks
+        self._caps_due = 0.0
+        self._retry_later(batch, None, delay=self._schema_retry_s, quiet=True)
+
+    def _log_once(self, key: str, msg: str, *args: object) -> None:
+        if key not in self._caps_logged:
+            self._caps_logged.add(key)
+            logger.warning(msg, *args)
+
     def _acknowledged(self, batch: _Batch) -> None:
         if batch.counted:
             with self._lock:
@@ -949,6 +1042,7 @@ class Producer:
         self._attempt = 0
 
     def _discard(self, batch: _Batch) -> None:
+        """Only for a single event over the collector's size limit (413), which no retry can deliver."""
         if batch.counted:
             with self._lock:
                 self._in_flight -= len(batch.events)
