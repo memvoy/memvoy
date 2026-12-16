@@ -354,6 +354,17 @@ def test_categories_restrict_the_work() -> None:
     assert detect(text, ["email"]) == {"email": HIGH}
 
 
+def test_iban_is_in_the_read_time_check() -> None:
+    assert IBAN_CATEGORY == "payment_card"
+    read_time = ("credential", "payment_card", "gov_id")
+    iban = _iban("DE", "".join(random.Random(2).choice(string.digits) for _ in range(18)))
+    for text in (f"IBAN {iban}", f"pay to {_spaced4(iban)} thanks"):
+        assert detect(text, read_time) == {"payment_card": HIGH}
+        assert detect(text, ("finance",)) == {}
+    # Topic words stay finance (low), next to an IBAN too.
+    assert detect(f"salary goes to IBAN {iban}") == {"payment_card": HIGH, "finance": LOW}
+
+
 def test_phone_high_wins_over_low() -> None:
     assert detect("call (555) 123-4567 or +44 20 7946 0958", ("phone",)) == {"phone": HIGH}
     assert detect("call (555) 123-4567", ("phone",)) == {"phone": LOW}
