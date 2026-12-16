@@ -1,4 +1,4 @@
-"""Mem0 with pgvector: discover, snapshot and changes (design 10.3, 10.4).
+"""Mem0 with pgvector: discover, snapshot, changes, reconcile and history (design 10.3-10.5).
 
 Reads Mem0's collection table (`id UUID, vector, payload JSONB`) with a read-only Postgres role. Only
 the payload fields it needs are selected: never the vector, and never Mem0's unkeyed md5 `hash` (PC-17)
@@ -8,6 +8,9 @@ Config (`config`) mirrors the agent's Mem0 `vector_store.config` without the pas
 equals the SDK's: `collection_name`, and `host`/`port`/`dbname`/`user` or `connection_string`; plus an
 optional `store_ref` (MEMVOY_STORE_REF syntax) when the agent and the connector reach the database under
 different names. `ro_credentials` holds `conninfo`, a libpq connection string for the read-only role.
+Optional `history_db_path`: Mem0's history SQLite file (absolute path, mounted read-only), opened with
+`mode=ro`. With it readable, `get_version` reads old versions and history is `full`; configured but
+unreadable gives `partial`; not configured, `none`.
 
 Changes compare Mem0's `updated_at` text byte-wise (COLLATE "C"), which orders the UTC ISO strings that
 Mem0 2.x writes. A suggested index: `CREATE INDEX ON <table> (((payload->>'updated_at') COLLATE "C"), id)`.
@@ -16,19 +19,44 @@ Polls and the start cursor only read rows stamped at or before the database cloc
 writer clock skew) is still read, and a row whose `updated_at` is in the future, not ISO, or not UTC
 (Mem0 keeps a caller's `created_at` as is) cannot move the cursor past later writes. Rows outside that
 window (skew or a commit delay above the lag, a backdated stamp), versions between two polls, and deletes
-are left to snapshot and reconcile (E, #59); versions are therefore `coarse`.
+are left to snapshot and reconcile; versions are therefore `coarse`.
+
+Reconcile (daily, `known` = id hash -> plain id from the host's state) is one keyset pass by id reading
+ids and stamps; full rows are read only for the ones it sends. It sends:
+- `version.observed(observation="reconcile")` for a row not in `known` (never observed) and for a row
+  the poll cannot see (stamp above the bound: future, not ISO, lower-case "t", or null), every time;
+- `record.absent` for a known id no longer in the table (only entries whose hash matches this
+  connector's key, so a key change never turns into false deletes);
+- `gap(poll_window, count_exact)` counting rows that were missed, not merely not polled yet: unknown rows
+  stamped more than `RECENT_S` before the bound, and unknown rows the poll cannot see;
+- `reconcile.done` with the rows seen and absences (status "error" and the class name if the pass fails).
+A known row whose change committed later than `poll_lag_s` after its stamp is not detected: the state
+keeps no content hashes. Text is read only for rows sent, hashed, and dropped.
 """
 
 from __future__ import annotations
 
+import os
+import sqlite3
 import uuid
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
+from datetime import datetime, timezone
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from memvoy import _storeref
 
 from . import register
-from .contract import Capabilities, ChangeBatch, Connector, Observation, ObservationMode, Record, ScopeInfo
+from .contract import (
+    Capabilities,
+    ChangeBatch,
+    Connector,
+    History,
+    Observation,
+    ObservationMode,
+    Record,
+    ScopeInfo,
+)
 from .emitter import Builder
 
 if TYPE_CHECKING:
@@ -42,6 +70,8 @@ CONNECT_TIMEOUT_S = 10
 STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
 POLL_LAG_S = 10
 MAX_POLL_LAG_S = 3600
+RECENT_S = 3600  # reconcile: an unknown row stamped within this before the bound may just not be polled yet
+HISTORY_TIMEOUT_S = 5
 
 # Selected columns, in order: id, text, updated_at, author, then the scope keys.
 _COLUMNS = "id, payload->>'data', payload->>'updated_at', payload->>'attributed_to', " + ", ".join(
@@ -49,10 +79,12 @@ _COLUMNS = "id, payload->>'data', payload->>'updated_at', payload->>'attributed_
 )
 _UPDATED = "(payload->>'updated_at') COLLATE \"C\""
 # The newest stamp a poll reads: the database clock minus the lag, in Mem0's format (UTC, microseconds).
-_BOUND = (
-    f"{_UPDATED} <= to_char((now() AT TIME ZONE 'utc') - %s::int * interval '1 second', "
+_BOUND_EXPR = (
+    "to_char((now() AT TIME ZONE 'utc') - %s::int * interval '1 second', "
     '\'YYYY-MM-DD"T"HH24:MI:SS.US"+00:00"\') COLLATE "C"'
 )
+_BOUND = f"{_UPDATED} <= {_BOUND_EXPR}"
+_RECENT_EXPR = _BOUND_EXPR  # the same stamp, further back (reconcile passes lag + RECENT_S)
 
 Row = Sequence[Any]
 
@@ -106,7 +138,7 @@ class Mem0PgvectorConnector(Connector):
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
-            history="none",  # the history file is read in E (#59)
+            history=self._history_mode(),
             change_detection="poll_updated_at",
             read_events=False,
             history_purge=False,
@@ -182,7 +214,7 @@ class Mem0PgvectorConnector(Connector):
                         record,
                         observation=observation,
                         precision="coarse",
-                        history="none",
+                        history=self._history_mode(),
                     )
                 )
         return out
@@ -249,6 +281,111 @@ class Mem0PgvectorConnector(Connector):
             self.throttle(len(rows))
         next_cursor = _cursor(rows[-1][2], str(rows[-1][0])) if rows else cursor or _cursor("", "")
         return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], len(rows) == PAGE)
+
+    # ---- reconcile (design 10.5) ----------------------------------------------------------------
+
+    def reconcile(self, known: Mapping[str, str]) -> Iterator[Observation]:
+        started = datetime.now(timezone.utc)
+        valid = {h: v for h, v in known.items() if isinstance(v, str) and self._native_hash(v) == h}
+        seen: set[str] = set()
+        rows_seen = missed = 0
+        last = NIL_ID
+        lag = self._lag()
+        page_query = (
+            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {_UPDATED} <= {_RECENT_EXPR} FROM {{table}} "
+            f"WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
+        )
+        try:
+            while True:
+                rows = self._query(page_query, [lag, lag + RECENT_S, last])
+                if rows:
+                    self.throttle(len(rows))
+                send: list[str] = []
+                for native_id, pollable, old in rows:
+                    nid = str(native_id)
+                    h = self._native_hash(nid)
+                    if h is not None:
+                        seen.add(h)
+                    unknown = h is None or h not in valid
+                    if unknown or not pollable:
+                        send.append(nid)
+                    if unknown and (old or not pollable):
+                        missed += 1
+                rows_seen += len(rows)
+                if send:
+                    yield from self._observe(self._rows(send), "reconcile")
+                if len(rows) < PAGE:
+                    break
+                last = str(rows[-1][0])
+        except Exception as exc:
+            yield self.builder.reconcile_done(
+                started_at=started,
+                ended_at=datetime.now(timezone.utc),
+                seen=rows_seen,
+                absent=0,
+                error=exc,
+            )
+            raise
+        absent = [v for h, v in valid.items() if h not in seen]
+        for value in absent:
+            yield self.builder.record_absent(value, observation="reconcile")
+        ended = datetime.now(timezone.utc)
+        if missed:
+            yield self.builder.gap("poll_window", count_exact=missed, time_to=ended)
+        yield self.builder.reconcile_done(
+            started_at=started, ended_at=ended, seen=rows_seen, absent=len(absent)
+        )
+
+    def _native_hash(self, value: str) -> str | None:
+        try:
+            return self.builder.native(value)["h"]
+        except ValueError:
+            return None
+
+    def _rows(self, ids: list[str]) -> list[Row]:
+        rows = self._query(f"SELECT {_COLUMNS} FROM {{table}} WHERE id = ANY(%s::uuid[]) ORDER BY id", [ids])
+        self.throttle(len(rows))
+        return rows
+
+    # ---- history file (design 10.3: get_version) --------------------------------------------------
+
+    def _history_path(self) -> str | None:
+        path = self.config.get("history_db_path")
+        if path is None:
+            return None
+        if not isinstance(path, str) or not os.path.isabs(path):
+            raise ValueError("history_db_path must be an absolute path")
+        return path
+
+    def _history_mode(self) -> History:
+        path = self._history_path()
+        if path is None:
+            return "none"
+        return "full" if os.access(path, os.R_OK) else "partial"
+
+    def get_version(self, native_id: str, ref: str) -> Record | None:
+        """The version recorded by Mem0's history row `ref` (its id) for this memory; None when there is
+        no such row, it is a delete, or the history file cannot be read."""
+        path = self._history_path()
+        if path is None or not isinstance(ref, str) or not isinstance(native_id, str):
+            return None
+        try:
+            conn = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=HISTORY_TIMEOUT_S)
+        except sqlite3.Error:
+            return None
+        try:
+            row = conn.execute(
+                "SELECT new_memory, updated_at, created_at, actor_id FROM history "
+                "WHERE id = ? AND memory_id = ? AND COALESCE(is_deleted, 0) = 0",
+                (ref, native_id),
+            ).fetchone()
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+        if row is None or not isinstance(row[0], str):
+            return None
+        return Record(native_id, row[0], ref, row[1] or row[2], row[3])
 
     def get(self, native_id: str) -> Record | None:
         return self.get_many([native_id]).get(native_id)

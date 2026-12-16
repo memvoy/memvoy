@@ -65,6 +65,7 @@ def quiet_mem0(monkeypatch: pytest.MonkeyPatch) -> None:
 
 class PgHarness(Harness):
     def __init__(self, history: str, memory_cls: Any = None) -> None:
+        self.history = history
         self.hasher = HASHER
         self.scopes = [{"user_id": "alpha"}, {"user_id": "beta"}]
         self.read_only_errors = (psycopg.errors.ReadOnlySqlTransaction,)
@@ -94,7 +95,10 @@ class PgHarness(Harness):
 
     def connector(self, throttle: Throttle | None = None, **config: object) -> pgc.Mem0PgvectorConnector:
         c = memvoy_connectors.load("mem0_pgvector")(
-            {**self.address, "poll_lag_s": 0, **config}, {"conninfo": self.ro_dsn}, self.hasher, throttle
+            {**self.address, "poll_lag_s": 0, "history_db_path": self.history, **config},
+            {"conninfo": self.ro_dsn},
+            self.hasher,
+            throttle,
         )
         assert isinstance(c, pgc.Mem0PgvectorConnector)
         self._connectors.append(c)
@@ -113,11 +117,6 @@ class PgHarness(Harness):
     def write_with_read_credentials(self) -> None:
         with psycopg.connect(self.ro_dsn, autocommit=True) as conn:
             conn.execute(f"INSERT INTO {self.table} (id, payload) VALUES (gen_random_uuid(), '{{}}')")
-
-    def deletes(
-        self, connector: Connector, cursor: str | None, known: Mapping[str, str]
-    ) -> list[Observation]:
-        return []  # deletes are found by reconcile, which lands in E (#59)
 
     def admin(self, query: str, params: list[object] | None = None) -> None:
         with psycopg.connect(DSN, autocommit=True) as conn:
@@ -150,9 +149,6 @@ class TestMem0PgvectorContract(ConnectorContract):
 
     def validate(self, event: Mapping[str, object], schema: str) -> None:
         check(event, schema)
-
-    def test_delete_detection(self) -> None:
-        pytest.skip("pgvector deletes are found by reconcile (E, #59)")
 
 
 def snapshot(c: Connector) -> list[Observation]:
@@ -411,3 +407,138 @@ def test_discover_charges_the_throttle_per_scope_not_per_row(harness):
     rows: list[int] = []
     scopes = harness.connector(throttle=rows.append).discover()
     assert sorted(s.est_count or 0 for s in scopes) == [2, 4] and rows == [2]  # K scopes, not N rows
+
+
+# --- reconcile and history (E, #59; design 10.5) ---------------------------------------------------
+
+
+def known_of(observations: list[Observation]) -> dict[str, str]:
+    return {str(o.id_hash): str(o.native_value) for o in observations if o.kind == "version.observed"}
+
+
+def reconciled(c: Connector, known: Mapping[str, str]) -> dict[str, list[Observation]]:
+    out: dict[str, list[Observation]] = {}
+    for o in c.reconcile(known):
+        check(o.event, o.kind)
+        out.setdefault(o.kind, []).append(o)
+    return out
+
+
+def test_reconcile_sends_absent_missed_rows_and_a_poll_window_gap(harness):
+    kept = harness.write("Reconcile: kept.", {"user_id": "alpha"})
+    gone = harness.write("Reconcile: deleted.", {"user_id": "alpha"})
+    hidden = harness.write("Reconcile: future stamp, invisible to polling.", {"user_id": "beta"})
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    stamp(harness, hidden, "2099-01-01T00:00:00+00:00")
+    harness.delete(gone)
+    missed = harness.write("Reconcile: never polled, stamped long ago.", {"user_id": "beta"})
+    stamp(harness, missed, "2020-01-01T00:00:00+00:00")
+    recent = harness.write("Reconcile: written just now, not polled yet.", {"user_id": "beta"})
+    rows: list[int] = []
+    c = harness.connector(throttle=rows.append)
+    got = reconciled(c, known)
+    assert [o.native_value for o in got["record.absent"]] == [gone]
+    assert got["record.absent"][0].event["observation"] == "reconcile"
+    versions = {o.native_value: o for o in got["version.observed"]}
+    assert set(versions) == {hidden, missed, recent}  # kept is known and pollable: not resent
+    assert all(
+        o.event["observation"] == "reconcile" and o.event["precision"] == "coarse" for o in versions.values()
+    )
+    assert versions[missed].event["content_hash"] == HASHER.content(
+        "Reconcile: never polled, stamped long ago."
+    )
+    (gap,) = got["gap"]
+    assert gap.event["reason"] == "poll_window" and gap.event["count_exact"] == 1  # missed only
+    (done,) = got["reconcile.done"]
+    assert (done.event["seen"], done.event["absent"], done.event["status"]) == (4, 1, "ok")
+    assert sum(rows) >= 4 and kept not in versions
+
+
+def test_reconcile_counts_an_unknown_row_the_poll_cannot_see_as_missed(harness):
+    odd = harness.write("Reconcile: future stamp, never known.", {"user_id": "alpha"})
+    stamp(harness, odd, "2099-01-01T00:00:00+00:00")
+    got = reconciled(harness.connector(), {})
+    assert [o.native_value for o in got["version.observed"]] == [odd]
+    assert got["gap"][0].event["count_exact"] == 1 and "record.absent" not in got
+
+
+def test_reconcile_ignores_known_entries_of_another_key(harness):
+    """A key change (or a corrupt state entry) must never turn into false deletes."""
+    native_id = harness.write("Reconcile: other key.", {"user_id": "alpha"})
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    harness.delete(native_id)
+    foreign = {"k1:" + "A" * 43: native_id, "k1:" + "B" * 43: str(uuid.uuid4())}
+    got = reconciled(c, {**foreign, **known})
+    assert [o.native_value for o in got["record.absent"]] == [native_id]  # once, from the valid entry
+    assert reconciled(c, foreign).get("record.absent") is None
+
+
+def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
+    monkeypatch.setattr(pgc, "PAGE", 2)
+    ids = [harness.write(f"Reconcile page {i}.", {"user_id": "alpha"}) for i in range(5)]
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    got = reconciled(c, known)
+    assert got["reconcile.done"][0].event["seen"] == 5 and ids
+    assert "version.observed" not in got and "gap" not in got  # nothing missed: no empty gap
+
+    calls = {"n": 0}
+    real = c._query
+
+    def failing(query: str, params: Any = ()) -> Any:
+        calls["n"] += 1
+        if calls["n"] == 2:
+            raise RuntimeError("database went away")
+        return real(query, params)
+
+    monkeypatch.setattr(c, "_query", failing)
+    done: list[Observation] = []
+    with pytest.raises(RuntimeError):
+        for o in c.reconcile(known):
+            done.append(o)
+    (error,) = [o for o in done if o.kind == "reconcile.done"]
+    check(error.event, "reconcile.done")
+    assert error.event["status"] == "error" and error.event["error_class"] == "RuntimeError"
+
+
+def history_ids(path: str, native_id: str) -> list[tuple[str, str]]:
+    import sqlite3
+
+    with sqlite3.connect(path) as conn:
+        return conn.execute(
+            "SELECT id, event FROM history WHERE memory_id = ? ORDER BY created_at, rowid", (native_id,)
+        ).fetchall()
+
+
+def test_get_version_reads_the_history_file_read_only(harness):
+    native_id = harness.write(f"History v1. {CANARY}", {"user_id": "alpha"})
+    harness.update(native_id, "History v2.")
+    rows = history_ids(harness.history, native_id)
+    assert [e for _, e in rows] == ["ADD", "UPDATE"]
+    before = os.stat(harness.history).st_mtime_ns
+    c = harness.connector()
+    assert c.capabilities().history == "full" and c.manifest()["capabilities"]["history"] == "full"  # type: ignore[index]
+    first = c.get_version(native_id, rows[0][0])
+    second = c.get_version(native_id, rows[1][0])
+    assert first is not None and first.text == f"History v1. {CANARY}" and CANARY not in repr(first)
+    assert second is not None and second.text == "History v2." and second.native_version_ref == rows[1][0]
+    assert c.get_version(str(uuid.uuid4()), rows[0][0]) is None  # the row belongs to another memory
+    assert c.get_version(native_id, "no-such-row") is None
+    assert os.stat(harness.history).st_mtime_ns == before
+    harness.delete(native_id)
+    delete_row = history_ids(harness.history, native_id)[-1][0]
+    assert c.get_version(native_id, delete_row) is None  # a delete row holds no version
+
+
+def test_history_mode_follows_the_file(harness, tmp_path):
+    missing = harness.connector(history_db_path=str(tmp_path / "absent.db"))
+    assert missing.capabilities().history == "partial"
+    assert missing.get_version(str(uuid.uuid4()), "x") is None
+    none = harness.connector(history_db_path=None)
+    assert none.capabilities().history == "none" and none.get_version("x", "y") is None
+    harness.write("History mode.", {"user_id": "alpha"})
+    assert {o.event["history"] for o in snapshot(missing)} == {"partial"}
+    with pytest.raises(ValueError, match="absolute"):
+        harness.connector(history_db_path="relative.db").capabilities()
