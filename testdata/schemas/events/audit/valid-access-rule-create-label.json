@@ -8,5 +8,5 @@
   "access_rule_kind": "label",
   "access_scope": "user",
   "allowed_agents": ["support-bot", "triage"],
-  "access_target_count": 12
+  "access_targets": [{"id": "01JF4S00000000000000000001", "hashes": ["k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE", "k2:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"]}, {"id": "01JF4S00000000000000000002", "hashes": ["k1:0hdD0Z8JhJRJpXlRoe4nOt5xBVGVgK8a3zVLUHzEwzM"]}]
 }
