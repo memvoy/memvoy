@@ -42,11 +42,15 @@ CREATE TABLE memvoy.ledger_head (
 
 // testDB creates a scratch database with the ledger tables and returns its
 // connection string. It needs MEMVOY_TEST_PG_DSN (a login that may create
-// databases); without it the test is skipped.
+// databases); without it the test is skipped, except in CI, where the go
+// job provides Postgres and a skip would hide an untested verifier path.
 func testDB(t *testing.T) (string, *pgx.Conn) {
 	t.Helper()
 	admin := os.Getenv("MEMVOY_TEST_PG_DSN")
 	if admin == "" {
+		if os.Getenv("CI") != "" {
+			t.Fatal("MEMVOY_TEST_PG_DSN not set in CI")
+		}
 		t.Skip("MEMVOY_TEST_PG_DSN not set")
 	}
 	ctx := context.Background()
