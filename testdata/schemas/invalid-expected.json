@@ -76,5 +76,8 @@
   "ledger/tool.action/invalid-no-action-id.json": {"json_path": "$", "validator": "required"},
   "ledger/version.observed/invalid-native-id-pair.json": {"json_path": "$.native_id", "validator": "type"},
   "ledger/version.observed/invalid-supersedes-pair.json": {"json_path": "$.supersedes", "validator": "type"},
-  "view-grant/invalid-mixed-target.json": {"json_path": "$.target", "validator": "oneOf"}
+  "view-grant/invalid-mixed-target.json": {"json_path": "$.target", "validator": "oneOf"},
+  "events/audit/invalid-role-grant-without-role.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-role-revoke-without-role.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-unknown-role.json": {"json_path": "$.role", "validator": "enum"}
 }
