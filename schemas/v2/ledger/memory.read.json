@@ -37,10 +37,10 @@
           "rank": {"$ref": "../defs.json#/$defs/uint53"},
           "score": {"$ref": "../defs.json#/$defs/bounded_number"},
           "blocked": {
-            "description": "Enforce mode (F2): the SDK guard's verdict on this result. mode enforce: dropped before the agent saw it (still recorded); detect: would have been dropped. rule_id: owner (built-in) or the rule's ULID.",
+            "description": "Enforce mode (F2): the SDK guard's verdict on this result. mode enforce: dropped before the agent saw it (still recorded); detect: would have been dropped. rule_id: owner (built-in), rules_unavailable (the SDK's rules were stale while enforce was on: fail closed), or the rule's ULID.",
             "type": "object",
             "properties": {
-              "rule_id": {"anyOf": [{"const": "owner"}, {"$ref": "../defs.json#/$defs/ulid"}]},
+              "rule_id": {"anyOf": [{"enum": ["owner", "rules_unavailable"]}, {"$ref": "../defs.json#/$defs/ulid"}]},
               "mode": {"enum": ["detect", "enforce"]}
             },
             "required": ["rule_id", "mode"],

@@ -1,0 +1,8 @@
+{
+  "kind": "audit.enrol_code_create",
+  "actor": {"type": "system", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "target": {"type": "enrol_code", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9M"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "allowed_agents": ["support-bot"]
+}

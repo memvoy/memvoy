@@ -62,7 +62,7 @@
     {
       "$comment": "Issuing an enrolment code names the code (target) and the one agent name it binds; the actor is the user. With token_grant (actor enrol = this code) the ledger holds user -> code -> token -> revoke.",
       "if": {"properties": {"kind": {"const": "audit.enrol_code_create"}}, "required": ["kind"]},
-      "then": {"required": ["target", "allowed_agents"], "properties": {"target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
+      "then": {"required": ["target", "allowed_agents"], "properties": {"actor": {"properties": {"type": {"const": "user"}}}, "target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
     },
     {
       "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule.",
