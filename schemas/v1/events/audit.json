@@ -36,8 +36,16 @@
     },
     "result": {"enum": ["ok", "denied", "error"]},
     "match": {"enum": ["exact", "changed_since_read", "unavailable"]},
-    "request_id": {"$ref": "../defs.json#/$defs/ulid"}
+    "request_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "role": {"enum": ["viewer", "operator", "admin"]}
   },
   "required": ["kind", "actor", "result", "request_id"],
+  "allOf": [
+    {
+      "$comment": "A role grant or revoke names the role (DECISIONS 2026-12-16, ask 23f69cdb); other audit kinds may name one.",
+      "if": {"properties": {"kind": {"enum": ["audit.role_grant", "audit.role_revoke"]}}, "required": ["kind"]},
+      "then": {"required": ["role"]}
+    }
+  ],
   "additionalProperties": false
 }
