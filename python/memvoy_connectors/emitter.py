@@ -13,7 +13,7 @@ import re
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
 
-from memvoy import _config, _events, _producer
+from memvoy import _config, _events, _keys, _producer
 from memvoy._keys import Hasher
 from memvoy._version import __version__
 
@@ -118,10 +118,13 @@ class Builder:
         return dict(list(_events.scope(self.hasher, dict(valid)).items())[:MAX_SCOPE_KEYS])
 
     def author(self, value: str | None) -> str | dict[str, str] | None:
-        """`store_author`: a keyed hash for personal authors (git email, Mem0 attributed_to), a {v, h}
-        pair otherwise (AgentCore strategy ids). The only place that picks the hash purpose."""
+        """`store_author`: a keyed hash for personal authors (git email, case-folded first; Mem0
+        attributed_to, exact), a {v, h} pair otherwise (AgentCore strategy ids). The only place that
+        picks the hash purpose."""
         if not isinstance(value, str) or not value:
             return None
+        if self.store["kind"] == "git":
+            return self.hasher.native(_keys.normalize_email(value))
         if self.store["kind"] in PERSONAL_AUTHORS:
             return self.hasher.native(value)
         return _events.native(self.hasher, value)

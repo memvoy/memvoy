@@ -37,6 +37,9 @@ no surrounding whitespace or newline).
 `hash = "k<kid>:" + base64url_nopad(HMAC-SHA256(K, input))`; the `sentence` purpose keeps the first 16 bytes.
 Inputs are hashed as exact UTF-8 bytes, without Unicode normalization (NFC and NFD text hash differently), except:
 - `host`: drop one trailing `.`, then lowercase ASCII `A-Z` only.
+- a git author email (`native` purpose, the cases with `normalized`): the whole address full-case-folded
+  with the Unicode 15.1.0 table in `testdata/unicode` (as the fingerprints, without NFKC), so every
+  capitalisation of an address hashes alike (F16 erasure; DECISIONS 2026-12-16). Mem0 authors are exact.
 - `filters`, `args`: JCS of the object. For `args`, any value that is not JSON (not null, bool, number, string,
   array or string-keyed object) is replaced by its type name as a string first (a date becomes `"date"`).
 

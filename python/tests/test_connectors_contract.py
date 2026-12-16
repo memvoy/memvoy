@@ -78,6 +78,14 @@ def test_version_observed_hashes_like_the_sdk_and_validates():
         assert value not in reprs
 
 
+def test_a_git_author_email_is_case_folded_before_hashing_and_a_mem0_author_is_not():
+    rec = Record("CLAUDE.md#a", "Short.", None, None, "ÉLODIE.Straße@Exämple.org", {})
+    git = builder("git").version_observed(rec, observation="poll", precision="exact", history="full")
+    assert git.event["store_author"] == HASHER.native("élodie.strasse@exämple.org")  # the keys vector
+    mem0 = builder().version_observed(rec, observation="poll", precision="exact", history="full")
+    assert mem0.event["store_author"] == HASHER.native("ÉLODIE.Straße@Exämple.org")  # attributed_to: exact
+
+
 def test_non_personal_author_is_a_native_pair_and_bad_refs_are_dropped():
     rec = Record("r-1", "Short.", "has space", "not a time", "strategy-1", {})
     e = (
