@@ -15,6 +15,7 @@ import sys
 import threading
 import time
 import urllib.request
+import zlib
 from pathlib import Path
 
 import pytest
@@ -22,7 +23,7 @@ import zstandard
 from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
-from memvoy import _config, _producer
+from memvoy import _capabilities, _config, _producer, _schema_fields
 from memvoy._errors import InvalidEventError, RequestDeadlineError
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -42,10 +43,19 @@ DROPPED_PAST_HIGHEST: list[tuple[str, dict]] = []  # (test that made the collect
 
 
 class Collector:
-    """Scripted /v1/ingest: each request takes the next scripted reply (default 202)."""
+    """Scripted /v1/ingest: each request takes the next scripted reply (default 202). GET
+    /v1/capabilities answers `capabilities` (200 with that body; None: 404, a collector older than
+    the endpoint), or the next of `caps_script` when set. With no scripted reply left, `refuse` (if
+    set) picks the reply from the decoded batch: a (status, headers, body) tuple, or None for 202."""
 
     def __init__(self) -> None:
         self.script: list[tuple[int, dict[str, str], bytes] | str] = []
+        self.refuse = None
+        self.capabilities: bytes | None = None
+        self.caps_script: list[tuple[int, bytes]] = []
+        self.gets: list[str] = []  # paths of GET requests, in order
+        self.if_none_match: list[str | None] = []  # per GET
+        self.log: list[str] = []  # "GET" or "POST", in order
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
         self.peers: list[tuple[str, int]] = []  # client address per batch: a new port is a new connection
@@ -57,10 +67,40 @@ class Collector:
         class Handler(http.server.BaseHTTPRequestHandler):
             protocol_version = "HTTP/1.1"
 
+            def do_GET(self) -> None:  # noqa: N802 - http.server API
+                with collector.cond:
+                    collector.gets.append(self.path)
+                    collector.log.append("GET")
+                    if collector.caps_script:
+                        status, body = collector.caps_script.pop(0)
+                    elif collector.capabilities is not None and self.path == "/v1/capabilities":
+                        status, body = 200, collector.capabilities
+                    else:
+                        status, body = 404, b'{"error":"not_found"}'
+                    collector.if_none_match.append(self.headers.get("If-None-Match"))
+                    collector.cond.notify_all()
+                etag = f'"{zlib.crc32(body)}"'
+                if status == 200 and self.headers.get("If-None-Match") == etag:
+                    status, body = 304, b""
+                self.send_response(status)
+                if status in (200, 304):
+                    self.send_header("ETag", etag)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
             def do_POST(self) -> None:  # noqa: N802 - http.server API
                 raw = self.rfile.read(int(self.headers["Content-Length"]))
                 with collector.cond:
-                    reply = collector.script.pop(0) if collector.script else (202, {}, b"{}")
+                    collector.log.append("POST")
+                    reply = collector.script.pop(0) if collector.script else None
+                    refuse = collector.refuse
+                if reply is None:
+                    decoded = json.loads(
+                        zstandard.ZstdDecompressor().decompress(raw, max_output_size=1 << 24)
+                    )
+                    reply = (refuse and refuse(decoded)) or (202, {}, b"{}")
                 if reply == "disconnect":
                     self.close_connection = True
                     self.connection.close()
@@ -187,21 +227,376 @@ def test_202_delivers_valid_batches_with_contiguous_seqs(collector, started):
     eventually(lambda: p.status()["in_flight"] == 0 and p.status()["queued"] == 0)
 
 
-def test_400_discards_and_reports_dropped_range(collector, started):
+def next_round(p: _producer.Producer) -> None:
+    """Start the hourly retry round of held events now (once the one in progress, if any, ended)."""
+    eventually(lambda: not p._held_round)
+    p._held_due = 0.0
+
+
+def file_seqs(path: Path) -> list[int]:
+    """Seqs in a spill file's frames, as on disk."""
+    rest = path.read_bytes().split(b"\n", 1)[1]
+    seqs, pos = [], 0
+    while pos < len(rest):
+        n = int.from_bytes(rest[pos : pos + 4], "big")
+        doc = json.loads(zstandard.ZstdDecompressor().decompress(rest[pos + 4 : pos + 4 + n]))
+        seqs += [e["seq"] for e in doc["events"]]
+        pos += 4 + n
+    return seqs
+
+
+def held_files(p: _producer.Producer) -> list[Path]:
+    return [Path(f.path) for f in p._held.values()]
+
+
+def test_400_naming_an_event_holds_it_and_sends_the_rest(collector, started):
+    """Review of memvoy#79: one event the collector refuses must not stop the line. A 400 naming
+    `event_seq` is retried once with fresh capabilities; then that event is held (kept, not dropped)
+    and the rest is sent. The held event is retried hourly and delivered once the collector takes it."""
     collector.script.append((400, {}, b'{"error":"schema_invalid","event_seq":1}'))
     p = started(make(collector, batch_events=3))
     for i in range(3):
         p.capture(event(i))
+    eventually(lambda: collector.accepted_seqs() == [0, 2])
+    assert collector.log[:2] == ["GET", "POST"]  # capabilities before the first send
+    assert collector.log.count("GET") == 1  # just fetched: no second fetch nor retry for the 400
+    st = p.status()
+    assert st["held"] == 1 and st["held_code"] == "schema_invalid" and st["last_reject"] == "schema_invalid"
+    assert st["dropped"] == 0 and all(b["batch"]["dropped"] == [] for b in collector.batches)
+    [held] = held_files(p)
+    assert held.exists() and held.name.startswith(p.id + ".")
+    assert p.flush(0.2) is False  # held is not accepted
+    p.capture(event(3))  # later events flow
+    eventually(lambda: collector.accepted_seqs() == [0, 2, 3])
+    next_round(p)  # the hourly round
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2, 3])
+    assert p.flush(2.0) is True
+    eventually(lambda: p.status()["held"] == 0 and not held.exists() and p._held == {})
+
+
+def test_a_400_long_after_the_capabilities_fetch_is_retried_once_with_fresh_ones(
+    collector, started, monkeypatch
+):
+    """The collector may have been upgraded since the last fetch: the batch is resent once after
+    fetching capabilities again (here it then goes through), before anything is held."""
+    monkeypatch.setattr(_producer, "CAPS_FRESH_S", 0.0)
+    collector.script.append((400, {}, b'{"error":"schema_invalid","event_seq":1}'))
+    p = started(make(collector, batch_events=3))
+    for i in range(3):
+        p.capture(event(i))
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2])
+    assert collector.log == ["GET", "POST", "GET", "POST"]
+    assert p.status()["held"] == 0 and p.flush(1.0) is True
+
+
+def poison(seqs: set[int], body: bytes = b'{"error":"agent_not_allowed"}'):
+    """A collector that refuses any batch carrying one of `seqs` (an empty batch is accepted)."""
+    return lambda b: (400, {}, body) if any(e["seq"] in seqs for e in b["events"]) else None
+
+
+def test_one_poison_event_in_ten_is_held_and_later_events_flow(collector, started):
+    """No event_seq in the reply: an empty batch shows the producer itself is accepted, then the batch
+    is halved until the one refused event is found. 9 delivered, 1 held, later live events flow."""
+    collector.refuse = poison({4})
+    p = started(make(collector, batch_events=10, flush_ms=200))
+    for i in range(10):
+        p.capture(event(i))
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2, 3, 5, 6, 7, 8, 9])
+    eventually(lambda: p.status()["held"] == 1)
+    assert p.status()["held_code"] == "agent_not_allowed" and p.status()["dropped"] == 0
+    for i in range(10, 15):
+        p.capture(event(i))
+    eventually(lambda: set(range(10, 15)) <= set(collector.accepted_seqs()))
+    assert p.status()["held"] == 1 and 4 not in collector.accepted_seqs()
+    next_round(p)  # still refused: kept for the next round
+    eventually(lambda: p._held_round is False and p._held_due > 0.0)
+    assert p.status()["held"] == 1 and len(held_files(p)) == 1
+    assert file_seqs(held_files(p)[0]) == [4]  # moved to the end, and the file compacted right away
+    collector.refuse = None  # the token now allows the agent
+    next_round(p)
+    eventually(lambda: 4 in collector.accepted_seqs())
+    eventually(lambda: p.status()["held"] == 0 and p._held == {})
+    assert sorted(set(collector.accepted_seqs())) == list(range(15))
+
+
+@pytest.mark.parametrize(
+    "body",
+    [b'{"error":"agent_not_allowed"}', b'{"error":"producer_token_mismatch"}', b'{"error":"invalid_body"}'],
+)
+def test_a_400_every_batch_gets_is_kept_and_retried_not_held(collector, started, body):
+    """A code that refuses the producer itself (the empty probe batch too), or a batch-level code: the
+    batch is kept whole and retried with backoff; nothing is held, nothing dropped."""
+    collector.refuse = lambda b: (400, {}, body)
+    p = started(make(collector, batch_events=4))
+    for i in range(4):
+        p.capture(event(i))
+    eventually(lambda: len(collector.batches) >= 6)
+    assert p.status()["held"] == 0 and p.status()["dropped"] == 0 and held_files(p) == []
+    collector.refuse = None
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2, 3])
+    assert p.flush(2.0) is True
+
+
+def caps(drop: dict[str, set[str]] | None = None, versions: tuple[int, ...] = (1,)) -> bytes:
+    """A capabilities body listing every field this SDK sends, minus `drop` (kind -> fields; an empty
+    set drops the kind)."""
+    kinds = {}
+    for kind, (fields, required) in _schema_fields.EVENT_FIELDS.items():
+        gone = (drop or {}).get(kind)
+        if gone == set():
+            continue
+        kinds[kind] = {"fields": sorted(fields - (gone or set())), "required": sorted(required)}
+    doc = {"schema_versions": list(versions), "current_schema_version": versions[-1]}
+    doc["kinds"] = {str(v): kinds for v in versions}
+    return json.dumps(doc).encode()
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["event_seq", "bisect"])
+def test_many_refused_events_cost_a_bounded_number_of_requests(collector, started, named):
+    """Review of memvoy#79 @ 008cb01 F2: a whole batch of refused events must not take a round trip
+    each (the queue would fill and good events drop). Past the budget the rest is held whole."""
+
+    def refuse(b):
+        if not b["events"]:
+            return None
+        if named:
+            return (400, {}, b'{"error":"schema_invalid","event_seq":%d}' % b["events"][-1]["seq"])
+        return (400, {}, b'{"error":"agent_not_allowed"}')
+
+    collector.refuse = refuse
+    p = started(make(collector, batch_events=200, flush_ms=300))
+    for i in range(200):
+        p.capture(event(i))
+    eventually(lambda: p.status()["held"] == 200)
+    assert len(collector.batches) <= 20 and collector.log.count("GET") == 1
+    assert p.status()["dropped"] == 0 and collector.accepted_seqs() == []
+    collector.refuse = None
+    next_round(p)
+    eventually(lambda: collector.accepted_seqs() == list(range(200)))
+    eventually(lambda: p.status()["held"] == 0)
+
+
+def test_the_probe_carries_the_drop_report_like_the_batch(collector, started):
+    """Review F3: a collector refusing the drop report is refusing every batch alike; the empty probe
+    carries the same report, so the events are kept whole, not held one by one."""
+    collector.refuse = lambda b: (
+        (400, {}, b'{"error":"agent_not_allowed"}') if b["batch"]["dropped"] else None
+    )
+    p = make(collector, queue_events=3, batch_events=10)
+    for i in range(5):
+        p.capture(event(i))  # seqs 3 and 4 are dropped
+    started(p)
+    eventually(lambda: len(collector.batches) >= 4)
+    assert all(b["batch"]["dropped"] == [[3, 4]] for b in collector.batches)
+    assert p.status()["held"] == 0
+    collector.refuse = None
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2])
+    assert p.status()["held"] == 0 and p.flush(2.0) is True
+
+
+def test_capabilities_leave_out_optional_fields_the_collector_lacks(collector, started, caplog):
+    caplog.set_level(logging.INFO, logger="memvoy")
+    collector.capabilities = caps({"run.start": {"framework"}})
+    p = started(make(collector, batch_events=2))
+    for i in range(4):
+        p.capture(event(i))
+    collector.wait_for(lambda bs: sum(len(b["events"]) for b in bs) == 4)
+    sent = [e for b in collector.batches for e in b["events"]]
+    assert all("framework" not in e and e["run"]["ref"].startswith("run-") for e in sent)
+    for b in collector.batches:
+        del b["_status"]
+        BATCH.validate(b)
+    assert collector.gets == ["/v1/capabilities"]  # fetched once, at the start
+    assert caplog.text.count("run.start.framework") == 1 and "none" not in caplog.text  # name, never value
+    assert p.status()["dropped"] == 0 and p.status()["unsupported"] is None
+
+
+def run_end(i: int) -> dict[str, object]:
+    return {
+        "kind": "run.end",
+        "ts": "2026-12-12T15:02:12.204113Z",
+        "agent": "support",
+        "run": {"ref": f"run-{i}", "link_source": "explicit"},
+        "status": "ok",
+    }
+
+
+def test_capabilities_hold_an_event_whose_kind_or_required_field_the_collector_lacks(
+    collector, started, caplog
+):
+    collector.capabilities = caps({"run.start": {"run"}})  # required: no run.start can be accepted
+    p = started(make(collector))
+    p.capture(event(0))
+    eventually(lambda: p.status()["unsupported"] == "run.start.run" and p.status()["held"] == 1)
+    assert collector.batches == [] and p.flush(0.1) is False
+    assert "run.start.run" in caplog.text and "spill directory" in caplog.text
+    collector.capabilities = caps({"run.start": set()})  # the kind itself
+    next_round(p)  # the hourly round: capabilities fetched again, the event moves to the file's end
+    eventually(lambda: p.status()["unsupported"] == "run.start")
+    assert collector.batches == [] and p.status()["held"] == 1
+    collector.capabilities = caps()  # the server is upgraded: the full event goes, nothing lost
+    next_round(p)
     collector.wait_for(lambda bs: len(bs) == 1)
-    p.capture(event(3))
+    assert collector.batches[0]["events"][0]["framework"] == "none"
+    assert collector.accepted_seqs() == [0] and p.status()["dropped"] == 0
+    eventually(lambda: p.status()["unsupported"] is None and p.status()["held"] == 0)
+
+
+def test_a_held_kind_does_not_hold_the_other_events_of_its_batch(collector, started):
+    """Review of memvoy#79 finding 2: only the events of the kind the collector lacks are held."""
+    collector.capabilities = caps({"run.start": set()})
+    p = started(make(collector, batch_events=4, flush_ms=200))
+    for i in range(4):
+        p.capture(event(i) if i % 2 == 0 else run_end(i))
+    eventually(lambda: collector.accepted_seqs() == [1, 3])
+    batch = collector.batches[0]
+    assert (batch["batch"]["seq_from"], batch["batch"]["seq_to"]) == (1, 3)
+    eventually(lambda: p.status()["held"] == 2)
+    assert p.status()["unsupported"] == "run.start" and p.status()["held_code"] == "unsupported"
+    collector.capabilities = caps()
+    next_round(p)
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2, 3])
+    eventually(lambda: p.status()["held"] == 0)
+
+
+@pytest.mark.parametrize("etag", ['"a"\r\n b', '"a\x00"', "é", "x" * 257, ""])
+def test_an_unusable_etag_is_not_echoed(collector, monkeypatch, etag):
+    """Review: an ETag with CR/LF would make http.client raise ValueError in putheader, outside the
+    errors the sender catches. Only printable ASCII up to 256 bytes is kept."""
+    p = make(collector)
+    p._transport = _producer.HttpTransport(p._settings)
+    sent: list[str | None] = []
+
+    def get(self, path, until=None, etag_in=None):
+        sent.append(etag_in)
+        return _producer.Response(200, None, caps(), etag)
+
+    monkeypatch.setattr(_producer.HttpTransport, "get", get)
+    p._fetch_capabilities(p._transport, None)
+    assert p._caps_etag is None
+    p._fetch_capabilities(p._transport, None)
+    assert sent == [None, None]
+    monkeypatch.setattr(
+        _producer.HttpTransport,
+        "get",
+        lambda self, path, until=None, e=None: _producer.Response(200, None, caps(), '"ok"'),
+    )
+    p._fetch_capabilities(p._transport, None)
+    assert p._caps_etag == '"ok"'
+
+
+def test_the_spill_file_keeps_fields_left_out_for_an_older_collector(collector, started):
+    """A field left out on one send is still in the spill file: a retry after the upgrade has it."""
+    collector.capabilities = caps({"run.start": {"framework"}})
+    collector.script.append((503, {}, b""))
+    p = started(make(collector))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    assert "framework" not in collector.batches[0]["events"][0]
+    collector.capabilities = caps()
+    p._caps_due = 0.0  # as after the hourly refresh
     collector.wait_for(lambda bs: len(bs) == 2)
-    second = collector.batches[1]
-    assert [e["seq"] for e in second["events"]] == [3]
-    assert second["batch"]["dropped"] == [[0, 2]]
-    p.capture(event(4))
+    assert collector.batches[1]["events"][0]["framework"] == "none"
+
+
+def test_capabilities_unknown_or_unusable_send_events_unchanged(collector, started, caplog, monkeypatch):
+    monkeypatch.setattr(_capabilities, "RETRY_S", 0.05)
+    collector.caps_script = [
+        (500, b""),
+        (200, b'{"schema_versions": [1], "kinds": {"1": {"run.start": ["x"]}}}'),
+    ]
+    p = started(make(collector, batch_events=1))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    time.sleep(0.1)
+    p.capture(event(1))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    assert len(collector.gets) == 2  # asked again after RETRY_S, at the next send
+    assert all(b["events"][0]["framework"] == "none" for b in collector.batches)
+    assert caplog.text.count("capabilities unavailable") == 1
+    collector.caps_script = [(200, caps(versions=(2,)))]  # a collector that dropped version 1
+    p._caps_due = 0.0
+    p.capture(event(2))
     collector.wait_for(lambda bs: len(bs) == 3)
-    assert collector.batches[2]["batch"]["dropped"] == []  # acknowledged by the 202
-    assert p.status()["dropped"] == 3
+    assert "does not accept schema version 1" in caplog.text
+
+
+def test_capabilities_are_fetched_again_hourly(collector, started, monkeypatch):
+    monkeypatch.setattr(_capabilities, "REFRESH_S", 0.05)
+    collector.capabilities = caps({"run.start": {"framework"}})
+    p = started(make(collector, batch_events=1))
+    p.capture(event(0))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    time.sleep(0.1)
+    p.capture(event(1))
+    collector.wait_for(lambda bs: len(bs) == 2)  # unchanged: a 304, the plan kept
+    assert collector.if_none_match[1] is not None  # the 200's ETag
+    collector.capabilities = caps()
+    time.sleep(0.1)
+    p.capture(event(2))
+    collector.wait_for(lambda bs: len(bs) == 3)
+    assert ["framework" in b["events"][0] for b in collector.batches] == [False, False, True]
+    assert collector.if_none_match[0] is None and len(collector.gets) == 3
+
+
+def test_a_network_error_fetching_capabilities_fails_the_send_like_a_post(collector, started):
+    p = make(collector)
+    real = _producer.HttpTransport.get
+    calls = {"n": 0}
+
+    def flaky(self, path, until=None, etag=None):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            raise ConnectionResetError("cut")
+        return real(self, path, until, etag)
+
+    _producer.HttpTransport.get = flaky  # type: ignore[method-assign]
+    try:
+        started(p)
+        p.capture(event(0))
+        collector.wait_for(lambda bs: len(bs) == 1)
+        assert p.status()["dropped"] == 0 and calls["n"] >= 2
+    finally:
+        _producer.HttpTransport.get = real  # type: ignore[method-assign]
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        b"",
+        b"[]",
+        b'{"schema_versions": [], "kinds": {}}',
+        b'{"schema_versions": [1], "schema_versions": [1], "kinds": {}}',
+        b'{"schema_versions": ["1"], "kinds": {}}',
+        b'{"schema_versions": [true], "kinds": {}}',
+        b'{"schema_versions": [1]}',
+        b'{"schema_versions": [1], "kinds": {"v1": {}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": ["kind"]}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": {"fields": [1]}}}}',
+        b'{"schema_versions": [1], "kinds": {"1": {"gap": {"fields": ["kind"], "required": "kind"}}}}',
+        b'{"schema_versions": [1], "kinds": {"1": []}}',
+        rb'{"schema_versions": [1], "kinds": {"\u0661": {}}}',  # an Arabic-Indic digit
+    ],
+)
+def test_capabilities_parse_strictly(body):
+    with pytest.raises(_capabilities.CapabilitiesError):
+        _capabilities.parse(body)
+
+
+def test_capabilities_plan():
+    assert _capabilities.plan(_capabilities.parse(caps())[1] or {}).empty
+    p = _capabilities.plan(
+        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}))[1] or {}
+    )
+    assert p.omit == {"gap": {"revises", "time_to"}} and p.hold == {"run.end": "run.end.status"}
+    body = b'{"schema_versions": [1, 2], "kinds": {"1": {"gap": {"fields": ["kind"]}}}, "x": 1}'
+    assert _capabilities.parse(body) == {1: {"gap": frozenset({"kind"})}, 2: None}  # 2: not listed
+
+
+def test_schema_field_table_is_generated_from_the_schemas():
+    import gen_schema_fields
+
+    assert (ROOT / "python" / "memvoy" / "_schema_fields.py").read_text("utf-8") == gen_schema_fields.render()
 
 
 def test_400_unsupported_schema_version_keeps_and_retries(collector, started):

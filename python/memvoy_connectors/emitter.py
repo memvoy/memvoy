@@ -22,7 +22,7 @@ from .contract import History, Observation, ObservationMode, Precision, Record, 
 CONNECTORS_SDK = f"memvoy-connectors/{__version__}"
 STORE_KINDS = frozenset({"mem0", "agentcore", "git", "langgraph", "graphiti"})  # defs.json store_kind
 PERSONAL_AUTHORS = frozenset({"git", "mem0"})  # store_author is a keyed hash only (version.observed.json)
-CONNECTOR_GAPS = frozenset({"stream_retention", "poll_window", "checkpoint_lost"})  # design 10.6
+CONNECTOR_GAPS = frozenset({"stream_retention", "poll_window", "checkpoint_lost", "history_rewritten"})
 OBSERVATIONS = frozenset({"poll", "snapshot", "stream", "reconcile"})
 PRECISIONS = frozenset({"exact", "coarse"})
 HISTORIES = frozenset({"full", "partial", "none"})
@@ -140,9 +140,12 @@ class Builder:
         precision: Precision,
         history: History,
         run: Mapping[str, str] | None = None,
+        supersedes: str | None = None,
     ) -> Observation:
-        """`record.text` is hashed here (content hash and sentence fingerprints) and not kept."""
+        """`record.text` is hashed here (content hash and sentence fingerprints) and not kept.
+        `supersedes` is the native id this version replaces under its new id (a renamed git heading)."""
         native_id = self.native(record.native_id)
+        replaced = self.native(supersedes) if supersedes is not None else None
         event = self._event("version.observed")
         if run is not None:
             event["run"] = _run(run)
@@ -150,6 +153,8 @@ class Builder:
         if scope:
             event["scope"] = scope
         event["native_id"] = native_id
+        if replaced is not None:
+            event["supersedes"] = replaced
         event["content_hash"] = self.hasher.content(record.text)
         fps = self.hasher.fingerprints(record.text)
         if fps:
