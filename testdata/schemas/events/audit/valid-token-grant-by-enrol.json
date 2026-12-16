@@ -1,0 +1,10 @@
+{
+  "kind": "audit.token_grant",
+  "actor": {"type": "enrol", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9M"},
+  "target": {"type": "token", "id": "01JF3QA1B2C3D4E5F6G7H8J9KM"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "token_kind": "agent",
+  "allowed_agents": ["support-bot"],
+  "reason": "re-enrol"
+}
