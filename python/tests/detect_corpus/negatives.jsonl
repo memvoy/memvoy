@@ -18,9 +18,6 @@
 {"text": "for (int i = 0; i < 100000000; i++) { total += values[i] * 3; }", "expect": {}}
 {"text": "if line.startswith(\"-----BEGIN RSA PRIVATE KEY-----\"):", "expect": {}}
 {"text": "api_key = os.environ[\"OPENAI_API_KEY\"]  # starts with sk-", "expect": {}}
-{"text": "db_url = f\"postgres://{user}:{password}@{host}/app\"", "expect": {}}
-{"text": "DATABASE_URL=postgres://app:${DB_PASSWORD}@db.internal:5432/app", "expect": {}}
-{"text": "Example: mysql://user:password@localhost/db and redis://:****@cache:6379", "expect": {}}
 {"text": "https://user@example.com/path is a URL with a user name only", "expect": {}}
 {"text": "git clone git@github.com:example/repo.git", "expect": {}}
 {"text": "icon@2x.png and logo@3x.webp", "expect": {}}
@@ -60,3 +57,9 @@
 {"text": "Remember: the user prefers dark mode and weekly summaries.", "expect": {}}
 {"text": "Score went from 120 to +15 points; temperature -12.5 C", "expect": {}}
 {"text": "Fiscal year 2023-2024, quarter 2024-Q3", "expect": {}}
+{"text": "pip install scikit-learn (imported as sklearn; some write sk-learn)", "expect": {}}
+{"text": "Met SG. Smith at the station", "expect": {}}
+{"text": "rm -rf npm_modules and node_modules", "expect": {}}
+{"text": "Run pypi-server on port 8080", "expect": {}}
+{"text": "sk-ant- is the Anthropic prefix", "expect": {}}
+{"text": "AIza is how Google API keys start", "expect": {}}

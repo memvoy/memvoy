@@ -23,7 +23,7 @@ from pathlib import Path
 import pytest
 
 from memvoy import _detect
-from memvoy._detect import CATEGORIES, HIGH, LOW, detect, iban_ok, luhn_ok, verhoeff_ok
+from memvoy._detect import CATEGORIES, HIGH, IBAN_CATEGORY, LOW, detect, iban_ok, luhn_ok, verhoeff_ok
 
 CORPUS = Path(__file__).resolve().parent / "detect_corpus"
 ALNUM = string.ascii_letters + string.digits
@@ -99,8 +99,6 @@ def _credentials(r: random.Random) -> tuple[list[str], list[str]]:
         "SG" + "." + _rand(r, B64URL, 22) + "." + _rand(r, B64URL, 43),
         "np" + "m_" + _rand(r, ALNUM, 36),
         "py" + "pi-" + "AgEIcHlwaS5vcmc" + _rand(r, B64URL, 150),
-        "S" + "K" + _rand(r, HEX, 32),
-        "A" + "C" + _rand(r, HEX, 32),
         _b64url({"alg": "HS256", "typ": "JWT"})
         + "."
         + _b64url({"sub": "u1", "iat": 1})
@@ -115,6 +113,13 @@ def _credentials(r: random.Random) -> tuple[list[str], list[str]]:
         "AK" + "IA" + _rand(r, string.ascii_lowercase, 16),
         "sk-" + _rand(r, ALNUM, 47),
         "sk" + "_test_" + _rand(r, ALNUM, 24),
+        "sk-" + "proj-" + _rand(r, B64URL, 47),
+        "sk-" + "ant-api03-" + _rand(r, B64URL, 80),
+        "AI" + "za" + _rand(r, B64URL, 34),
+        "SG" + "." + _rand(r, B64URL, 22) + "." + _rand(r, B64URL, 42),
+        # Twilio account and API key SIDs are identifiers, not secrets.
+        "A" + "C" + _rand(r, HEX, 32),
+        "S" + "K" + _rand(r, HEX, 32),
         _b64url({"typ": "JWT"}) + "." + _b64url({"sub": "u1"}) + "." + _rand(r, B64URL, 43),
         "eyJ" + _rand(r, B64URL, 30) + "." + _rand(r, B64URL, 30) + "." + _rand(r, B64URL, 43),
     ]
@@ -147,6 +152,7 @@ def generated_cases() -> list[Case]:
         f"https://admin:{pw}@example.com/",
     ):
         add(f"DATABASE_URL={url}", {"credential": HIGH})
+    add(f"docs: postgres://user:password@host/db, real: postgres://app:{pw}@db/app", {"credential": HIGH})
     add(_pem(r, "RSA PRIVATE KEY"), {"credential": HIGH})
     add(_pem(r, "OPENSSH PRIVATE KEY"), {"credential": HIGH})
     add(_pem(r, "PRIVATE KEY"), {"credential": HIGH})
@@ -237,6 +243,13 @@ def generated_cases() -> list[Case]:
     add(f"NINO {prefix}{six}E", {})
 
     # IBAN: check digits computed.
+    for text in (
+        "Pay to IBAN GB82 WEST 1234 5698 7654 32 please",
+        "iban: DE89370400440532013000",
+        "FR1420041010050500013M02606 is the account",
+        "Rent goes to BE68 5390 0754 7034 SENT monthly",
+    ):
+        add(text, {IBAN_CATEGORY: HIGH})
     for country, bban in (
         ("DE", _rand(r, string.digits, 18)),
         ("GB", "NWBK" + _rand(r, string.digits, 14)),
@@ -244,11 +257,20 @@ def generated_cases() -> list[Case]:
         ("FR", _rand(r, string.digits, 10) + _rand(r, string.ascii_uppercase + string.digits, 11) + "06"),
     ):
         iban = _iban(country, bban)
-        add(f"IBAN {iban}", {"finance": HIGH})
-        add(f"IBAN {_spaced4(iban)} thanks", {"finance": HIGH})
+        add(f"IBAN {iban}", {IBAN_CATEGORY: HIGH})
+        add(f"IBAN {_spaced4(iban)} thanks", {IBAN_CATEGORY: HIGH})
         bad = iban[:2] + f"{(int(iban[2:4]) + 1) % 100:02d}" + iban[4:]
         add(f"IBAN {bad}", {})
     add(f"IBAN {_iban('DE', _rand(r, string.digits, 17))}", {})  # one character short
+
+    # Non-ASCII digits never reach a checksum: full-width, Arabic-Indic and Devanagari look-alikes.
+    ssn = f"{r.randint(1, 665):03d}-{r.randint(1, 99):02d}-{r.randint(1, 9999):04d}"
+    for zero in (0xFF10, 0x0660, 0x0966):
+        shift = str.maketrans({str(d): chr(zero + d) for d in range(10)})
+        add(f"card {visa.translate(shift)} exp 12/27", {})
+        add(f"card {_spaced4(visa).translate(shift)}", {})
+        add(f"SSN: {ssn.translate(shift)}", {})
+        add("call +44 20 7946 0958".translate(shift), {})
 
     # Random blobs.
     add("blob " + base64.b64encode(r.randbytes(768)).decode(), {})

@@ -12,10 +12,6 @@
 {"text": "WhatsApp +91 98765 43210", "expect": {"phone": "high"}}
 {"text": "Paris office +33 1 23 45 67 89", "expect": {"phone": "high"}}
 {"text": "US desk +1 (202) 555-0143", "expect": {"phone": "high"}}
-{"text": "Pay to IBAN GB82 WEST 1234 5698 7654 32 please", "expect": {"finance": "high"}}
-{"text": "iban: DE89370400440532013000", "expect": {"finance": "high"}}
-{"text": "FR1420041010050500013M02606 is the account", "expect": {"finance": "high"}}
-{"text": "Rent goes to BE68 5390 0754 7034 SENT monthly", "expect": {"finance": "high"}}
 {"text": "She was diagnosed with type 2 diabetes last spring.", "expect": {"health": "low"}}
 {"text": "Started a new antidepressant; the psychiatrist adjusted the dosage.", "expect": {"health": "low"}}
 {"text": "Saw the doctor about a migraine and got a prescription.", "expect": {"health": "low"}}
@@ -26,3 +22,11 @@
 {"text": "He is worried about his credit card debt", "expect": {"finance": "low"}}
 {"text": "Mortgage paperwork and her medical history are in the folder", "expect": {"health": "low", "finance": "low"}}
 {"text": "Email jane@example.com or call +1 202 555 0143", "expect": {"email": "high", "phone": "high"}}
+{"text": "db_url = f\"postgres://{user}:{password}@{host}/app\"", "expect": {"credential": "low"}}
+{"text": "DATABASE_URL=postgres://app:${DB_PASSWORD}@db.internal:5432/app", "expect": {"credential": "low"}}
+{"text": "Example: mysql://user:password@localhost/db and redis://:****@cache:6379", "expect": {"credential": "low"}}
+{"text": "amqp://guest:changeme@rabbit:5672/", "expect": {"credential": "low"}}
+{"text": "smtp://mailer:***@mail.example.com", "expect": {"credential": "low"}}
+{"text": "postgres://app:<password>@db/app", "expect": {"credential": "low"}}
+{"text": "mysql://root:%s@db/app", "expect": {"credential": "low"}}
+{"text": "README: connect with postgres://admin:pass@localhost/dev", "expect": {"credential": "low"}}

@@ -7,8 +7,9 @@ high-precision categories (credential, payment_card, gov_id) on the application'
 
 Families and confidence:
 - credential (high): exact vendor formats (prefix, length, alphabet), PEM private-key blocks with a body,
-  JWTs whose header decodes to JSON with "alg", and URLs with an inline password that is not a
-  placeholder. No entropy guessing.
+  JWTs whose header decodes to JSON with "alg", and URLs with an inline password. No entropy guessing.
+  Low when the only inline password is a placeholder (password, changeme, ***, ${VAR}, {password}, ...).
+  Identifiers that are not secrets (Twilio account and API key SIDs, AWS account ids) are not reported.
 - payment_card (high): 13-19 digits, plain or grouped by single spaces or dashes, Luhn, a known IIN range
   and brand length. Numbers with two or fewer distinct digits or with sequential digits are rejected (that
   also drops well-known test numbers such as 4111 1111 1111 1111 and 4242 4242 4242 4242).
@@ -16,12 +17,14 @@ Families and confidence:
   Canadian SIN (Luhn) and Indian Aadhaar (Verhoeff). A bare 9-digit run is not a gov_id.
 - email (high): local@labels.tld, not in a URL's userinfo, not a file name such as icon@2x.png.
 - phone: high for E.164 (+, 8-15 digits); low for national numbers written with separators.
-- finance: high for a valid IBAN (length table + mod-97); low for English topic words.
+- finance: high for a valid IBAN (length table + mod-97; category in IBAN_CATEGORY); low for English
+  topic words.
 - health (low only): English topic words.
 Topic words need two distinct terms of a topic or one strong term, matched as whole words.
 
 Limits: only text[:max_chars] is read, so a value cut at that boundary is missed. ASCII digits and letters
-only (full-width digits, homoglyphs or values split by markup are not seen). Space-separated digit groups
+only: every class is explicit ([0-9], never \\d or \\w), so full-width or other non-ASCII digits never reach
+a checksum; homoglyphs and values split by markup are not seen. Space-separated digit groups
 are judged as one number or one group at a time, so two space-grouped cards in a row are missed.
 
 Speed: each family is one linear pass (plus fixed-cost checks per candidate). Every pattern is bounded,
@@ -39,6 +42,8 @@ from collections.abc import Collection
 
 CATEGORIES = ("credential", "payment_card", "gov_id", "email", "phone", "health", "finance")
 HIGH, LOW = "high", "low"
+# The category a valid IBAN is reported under (one place: a pending decision may move it to payment_card).
+IBAN_CATEGORY = "finance"
 
 _KNOWN = frozenset(CATEGORIES)
 _NUMBER_CATEGORIES = frozenset(("payment_card", "gov_id", "phone"))
@@ -72,10 +77,11 @@ _CREDENTIAL_FORMATS: dict[str, str] = {
     **dict.fromkeys(("sk_live_", "rk_live_"), f"{_ALNUM}{{24,247}}{_END}"),
     # Google API key.
     "AIza": f"{_B64URL}{{35}}{_END}",
-    # Anthropic; OpenAI project, service-account and admin keys; legacy OpenAI keys (48 alphanumerics).
+    # Anthropic (95-character body today); OpenAI project, service-account and admin keys (48 or more);
+    # legacy OpenAI keys (exactly 48 alphanumerics).
     "sk-": (
-        f"(?:ant-(?:api|admin|sid)[0-9]{{2}}-{_B64URL}{{80,128}}"
-        f"|(?:proj|svcacct|admin)-{_B64URL}{{40,250}}"
+        f"(?:ant-(?:api|admin|sid)[0-9]{{2}}-{_B64URL}{{90,128}}"
+        f"|(?:proj|svcacct|admin)-{_B64URL}{{48,250}}"
         f"|{_ALNUM}{{48}}){_END}"
     ),
     # SendGrid.
@@ -84,8 +90,6 @@ _CREDENTIAL_FORMATS: dict[str, str] = {
     "npm_": f"{_ALNUM}{{36}}{_END}",
     # PyPI and TestPyPI upload tokens (macaroons whose first bytes name the index).
     "pypi-": f"AgE(?:IcHlwaS5vcmc|NdGVzdC5weXBpLm9yZw){_B64URL}{{50,500}}{_END}",
-    # Twilio API key SID and account SID.
-    **dict.fromkeys(("SK", "AC"), f"[0-9a-f]{{32}}{_END}"),
     # PEM private key block with at least 40 characters of body (optionally after RFC 1421 headers).
     "-----BEGIN ": (
         "(?:[A-Z0-9]{1,16} ){0,3}PRIVATE KEY(?: BLOCK)?-----"
@@ -111,7 +115,8 @@ _CREDENTIAL_LOWER = [
     (p, re.compile(re.escape(p) + body)) for p, body in _CREDENTIAL_FORMATS.items() if p[0].islower()
 ]
 # "://", userinfo with a password, then a host.
-_URL_USERINFO = re.compile(r"://[^\s:@/?#\[\]]{1,256}:([^\s@/?#\[\]]{1,256})@[A-Za-z0-9\[]")
+_URL_USERINFO = re.compile(r"://[^\s:@/?#\[\]]{1,256}:([^\s@/?#\[\]]{1,256})@[A-Za-z0-9\[{$<%]")
+_ASCII_LETTERS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ")
 _SCHEME_CHARS = frozenset("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789+.-")
 _PLACEHOLDER = re.compile(
     r"[$<{%\[(].*|\*+|x+|\.+|…|(?:my|your|the)?[-_]?(?:password|passwd|pass|pwd|secret|token)|changeme|redacted",
@@ -128,28 +133,33 @@ def _jwt_header_ok(token: str) -> bool:
     return isinstance(obj, dict) and isinstance(obj.get("alg"), str)
 
 
-def _url_password(text: str) -> bool:
+def _url_password(text: str) -> str | None:
+    """HIGH for a URL with an inline password; LOW when every such password is a placeholder
+    (docs and READMEs are full of "user:password@host" and "${DB_PASSWORD}")."""
+    level = None
     for m in _URL_USERINFO.finditer(text):
         i = start = m.start()
         while start > 0 and i - start < 32 and text[start - 1] in _SCHEME_CHARS:
             start -= 1
-        if start < i and text[start].isalpha() and not _PLACEHOLDER.fullmatch(m.group(1).lower()):
-            return True
-    return False
+        if start < i and text[start] in _ASCII_LETTERS:
+            if not _PLACEHOLDER.fullmatch(m.group(1).lower()):
+                return HIGH
+            level = LOW
+    return level
 
 
-def _credential(text: str) -> bool:
+def _credential(text: str) -> str | None:
     if _CREDENTIAL_UPPER.search(text):
-        return True
+        return HIGH
     for prefix, pattern in _CREDENTIAL_LOWER:
         i = text.find(prefix)
         while i != -1:
             if i == 0 or text[i - 1] not in _TOKEN_CHARS:
                 m = pattern.match(text, i)
                 if m and (prefix != "eyJ" or _jwt_header_ok(m.group())):
-                    return True
+                    return HIGH
             i = text.find(prefix, i + 1)
-    return "://" in text and _url_password(text)
+    return _url_password(text) if "://" in text else None
 
 
 # --- numbers: payment_card, gov_id (SSN, SIN, Aadhaar), phone ----------------------------------------------
@@ -166,12 +176,14 @@ _AADHAAR = re.compile(r"[2-9][0-9]{3}([ \-]?)[0-9]{4}\1[0-9]{4}")
 _NANP = re.compile(r"(?:1[ .\-])?(?:\([2-9][0-9]{2}\) ?|[2-9][0-9]{2}[ .\-])[0-9]{3}[ .\-][0-9]{4}")
 _NATIONAL = re.compile(r"(?:0[0-9]{1,4}[ .\-]|\(0[0-9]{1,4}\) ?)[0-9]{2,8}(?:[ .\-][0-9]{2,8}){0,3}")
 _PHONE_SEPS = frozenset(" .-")
-_SIN_CONTEXT = re.compile(r"\bSIN\b|\bS\.I\.N\b|(?i:social insurance|assurance sociale)|\bNAS\b")
-_AADHAAR_CONTEXT = re.compile(r"(?i:\baadhaa?r\b|\buidai\b|\buid\b)|\u0906\u0927\u093e\u0930")
-_PHONE_CONTEXT = re.compile(r"(?i:phone|tel\b|mobile|cell|call|fax|whatsapp|contact|ring|dial)")
+_SIN_CONTEXT = re.compile(r"\bSIN\b|\bS\.I\.N\b|(?i:social insurance|assurance sociale)|\bNAS\b", re.ASCII)
+_AADHAAR_CONTEXT = re.compile(r"(?i:\baadhaa?r\b|\buidai\b|\buid\b)|\u0906\u0927\u093e\u0930", re.ASCII)
+_PHONE_CONTEXT = re.compile(r"(?i:phone|tel\b|mobile|cell|call|fax|whatsapp|contact|ring|dial)", re.ASCII)
 _ORDER_CONTEXT = re.compile(
-    r"(?:\b(?i:order|invoice|ref|reference|ticket|tracking|sku|serial|part|po|case|id|no)|#)[\s:#.]*\Z"
+    r"(?:\b(?i:order|invoice|ref|reference|ticket|tracking|sku|serial|part|po|case|id|no)|#)[\s:#.]*\Z",
+    re.ASCII,
 )
+_IBAN_GROUP_BEFORE = re.compile(r"(?:\A|[^A-Za-z0-9])(?=[0-9]{0,3}[A-Z])[A-Z0-9]{4} \Z")
 _CONTEXT_BEFORE, _CONTEXT_AFTER = 48, 32
 
 # (low, high, lengths) on the leading digits: Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay,
@@ -319,6 +331,8 @@ def _phone(s: str, text: str, start: int) -> str | None:
     before = text[max(0, start - 32) : start]
     if _ORDER_CONTEXT.search(before) and not _PHONE_CONTEXT.search(before):
         return None
+    if _IBAN_GROUP_BEFORE.search(before):  # digit groups of a spaced IBAN ("NL91 ABNA 0417 1643 00")
+        return None
     return LOW
 
 
@@ -373,7 +387,7 @@ def _numbers(text: str, want: frozenset[str], found: dict[str, str]) -> None:
             return
 
 
-# --- upper-case codes: UK NINO (gov_id) and IBAN (finance) ------------------------------------------------
+# --- upper-case codes: UK NINO (gov_id) and IBAN (IBAN_CATEGORY) -----------------------------------------
 
 _UPPER_CODE = re.compile(r"[A-Z][A-Z](?= ?[0-9][0-9])")
 # NINO: no D, F, I, Q, U, V in either prefix letter, no O second; six digits; suffix A-D. Either no spaces
@@ -421,7 +435,7 @@ def _iban_in(s: str) -> bool:
 
 def _upper_codes(text: str, want: frozenset[str], found: dict[str, str]) -> None:
     nino = "gov_id" in want and "gov_id" not in found
-    iban = "finance" in want and found.get("finance") != HIGH
+    iban = IBAN_CATEGORY in want and found.get(IBAN_CATEGORY) != HIGH
     for m in _UPPER_CODE.finditer(text):
         start = m.start()
         if start and text[start - 1] in _WORD_CHARS:
@@ -432,7 +446,7 @@ def _upper_codes(text: str, want: frozenset[str], found: dict[str, str]) -> None
         if iban:
             im = _IBAN.match(text, start)
             if im and _iban_in(im.group()):
-                found["finance"] = HIGH
+                found[IBAN_CATEGORY] = HIGH
                 iban = False
         if not (nino or iban):
             return
@@ -476,7 +490,7 @@ def _email(text: str) -> bool:
             token_start = max(text.rfind(c, 0, start) for c in " \t\r\n\"'<(") + 1
             if "://" in text[max(token_start, start - 600) : start]:
                 continue
-        if end < n and text[end] == ":" and end + 1 < n and not text[end + 1].isspace():
+        if end < n and text[end] == ":" and end + 1 < n and text[end + 1] not in " \t\r\n":
             continue  # scp-style git@github.com:org/repo
         return True
     return False
@@ -580,11 +594,15 @@ def detect(text: str, categories: Collection[str] = CATEGORIES, max_chars: int =
     found: dict[str, str] = {}
     if not text or not want:
         return found
-    if "credential" in want and _credential(text):
-        found["credential"] = HIGH
+    if "credential" in want:
+        level = _credential(text)
+        if level:
+            found["credential"] = level
     if want & _NUMBER_CATEGORIES:
         _numbers(text, want, found)
-    if ("gov_id" in want and "gov_id" not in found) or "finance" in want:
+    if ("gov_id" in want and "gov_id" not in found) or (
+        IBAN_CATEGORY in want and found.get(IBAN_CATEGORY) != HIGH
+    ):
         _upper_codes(text, want, found)
     if "email" in want and _email(text):
         found["email"] = HIGH
