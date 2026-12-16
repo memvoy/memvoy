@@ -1,0 +1,17 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/events/write.expect.json",
+  "title": "write.expect (design 5.11), sent by the executor before each store write",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "write.expect"},
+    "command_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "native_id": {"$ref": "../defs.json#/$defs/native"},
+    "expected_content_hash": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]},
+    "op": {"enum": ["restore", "erase", "merge", "relink"]}
+  },
+  "required": ["kind", "command_id", "store", "native_id", "expected_content_hash", "op"],
+  "unevaluatedProperties": false
+}

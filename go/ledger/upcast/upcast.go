@@ -6,7 +6,9 @@
 // only: the collector rejects anything older. The ledger stores the payload
 // Upcast returns, while the entry keeps the batch's original
 // schema_version, so a projector can tell which SDK version produced it.
-// Schema version 1 has no upcasters (Default).
+// Default has no upcasters: every v1 payload is a valid v2 one (v2 only
+// adds memory.read paging and makes a read result's content_hash
+// optional, DECISIONS 2026-12-16), so v1 payloads pass through unchanged.
 //
 // Every upcaster in Default ships golden fixtures at the repo root:
 // testdata/upcast/<kind>/v<from>/<name>.before.json and <name>.after.json.
@@ -26,7 +28,7 @@ import (
 )
 
 // CurrentSchemaVersion is the wire schema version this build writes (N).
-const CurrentSchemaVersion = 1
+const CurrentSchemaVersion = 2
 
 // Upcast failures.
 var (
@@ -86,7 +88,8 @@ func New(current int, ups ...Upcaster) (*Registry, error) {
 	return r, nil
 }
 
-// Default is the registry this build uses. Schema version 1 has no upcasters.
+// Default is the registry this build uses. It has no upcasters: v1
+// payloads are valid v2 payloads as they are.
 func Default() *Registry {
 	return &Registry{current: CurrentSchemaVersion, byKey: map[Key]Func{}}
 }

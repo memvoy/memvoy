@@ -11,11 +11,11 @@ import (
 	"testing/fstest"
 )
 
-// walkSchemas calls f for every object node of every schema under v1, with
-// its file and JSON pointer.
+// walkSchemas calls f for every object node of every schema, in every
+// version directory, with its file and JSON pointer.
 func walkSchemas(t *testing.T, fsys fs.FS, f func(file, ptr string, node map[string]any)) {
 	t.Helper()
-	err := fs.WalkDir(fsys, "v1", func(p string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || path.Ext(p) != ".json" {
 			return err
 		}
@@ -52,12 +52,19 @@ func walkSchemas(t *testing.T, fsys fs.FS, f func(file, ptr string, node map[str
 // mixins are the two mixins: common for wire events, ledger_common for
 // their ledgered forms (it adds agent_source "token", which the wire must
 // never accept).
-var mixins = map[string]string{"common": "v1/events/", "ledger_common": "v1/ledger/"}
+var mixins = map[string]string{"common": "events/", "ledger_common": "ledger/"}
+
+// inVersion is file's path under its version directory: "v2/events/x.json"
+// gives "events/x.json".
+func inVersion(file string) string {
+	_, rest, _ := strings.Cut(file, "/")
+	return rest
+}
 
 // mixinOf returns the mixin a $ref names, or "".
 func mixinOf(file, ref string) string {
 	for m := range mixins {
-		if strings.HasSuffix(ref, "defs.json#/$defs/"+m) || (file == "v1/defs.json" && ref == "#/$defs/"+m) {
+		if strings.HasSuffix(ref, "defs.json#/$defs/"+m) || (inVersion(file) == "defs.json" && ref == "#/$defs/"+m) {
 			return m
 		}
 	}
@@ -65,7 +72,7 @@ func mixinOf(file, ref string) string {
 }
 
 // mixinProblems returns where the mixin rules are broken:
-//   - x-memvoy-mixin appears only at v1/defs.json#/$defs/common and
+//   - x-memvoy-mixin appears only at v<N>/defs.json#/$defs/common and
 //     #/$defs/ledger_common;
 //   - every node that $refs a mixin sets unevaluatedProperties: false
 //     and properties.kind with a const, so the mixin is always closed and
@@ -75,7 +82,7 @@ func mixinProblems(t *testing.T, fsys fs.FS) []string {
 	t.Helper()
 	var bad []string
 	walkSchemas(t, fsys, func(file, ptr string, n map[string]any) {
-		if _, ok := n["x-memvoy-mixin"]; ok && (file != "v1/defs.json" || mixins[strings.TrimPrefix(ptr, "/$defs/")] == "") {
+		if _, ok := n["x-memvoy-mixin"]; ok && (inVersion(file) != "defs.json" || mixins[strings.TrimPrefix(ptr, "/$defs/")] == "") {
 			bad = append(bad, file+"#"+ptr+": x-memvoy-mixin outside defs common and ledger_common")
 		}
 		ref, _ := n["$ref"].(string)
@@ -84,7 +91,7 @@ func mixinProblems(t *testing.T, fsys fs.FS) []string {
 			return
 		}
 		for other, dir := range mixins {
-			if other != m && strings.HasPrefix(file, dir) {
+			if other != m && strings.HasPrefix(inVersion(file), dir) {
 				bad = append(bad, file+"#"+ptr+": refs defs "+m+", want "+other)
 			}
 		}
@@ -112,15 +119,22 @@ func TestMixinRules(t *testing.T) {
 			refs[m]++
 		}
 	})
-	if refs["common"] != 11 || refs["ledger_common"] != 11 { // 11 wire event kinds and their 11 ledgered forms
-		t.Fatalf("mixin refs %v, want 11 each", refs)
+	// 11 wire event kinds and their 11 ledgered forms, in every version.
+	if n := 11 * len(Versions); refs["common"] != n || refs["ledger_common"] != n {
+		t.Fatalf("mixin refs %v, want %d each", refs, n)
 	}
 }
 
 // ledger_common is common with agent_source widened by "token", and
 // nothing else: a field added to one must be added to the other.
 func TestLedgerCommonMatchesCommon(t *testing.T) {
-	b, err := fs.ReadFile(FS(), "v1/defs.json")
+	for _, v := range Versions {
+		t.Run("v"+strconv.Itoa(v), func(t *testing.T) { ledgerCommonMatchesCommon(t, "v"+strconv.Itoa(v)+"/defs.json") })
+	}
+}
+
+func ledgerCommonMatchesCommon(t *testing.T, file string) {
+	b, err := fs.ReadFile(FS(), file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -172,6 +186,8 @@ func TestMixinRulesCatchViolations(t *testing.T) {
 		{"kind enum, not const", "v1/events/x.json", `{` + ref + `, "unevaluatedProperties": false, "properties": {"kind": {"enum": ["x", "y"]}}}`},
 		{"ledger mixin on the wire", "v1/events/x.json", `{"$ref": "../defs.json#/$defs/ledger_common", "unevaluatedProperties": false, "properties": {"kind": {"const": "x"}}}`},
 		{"wire mixin in the ledger", "v1/ledger/x.json", `{` + ref + `, "unevaluatedProperties": false, "properties": {"kind": {"const": "x"}}}`},
+		{"ledger mixin on the wire in v2", "v2/events/x.json", `{"$ref": "../defs.json#/$defs/ledger_common", "unevaluatedProperties": false, "properties": {"kind": {"const": "x"}}}`},
+		{"mixin elsewhere in v2 defs", "v2/defs.json", `{"$defs": {"other": {"x-memvoy-mixin": true}}}`},
 		{"nested ref", "v1/events/x.json", `{"type": "object", "properties": {"e": {` + ref + `, "properties": {"kind": {"const": "x"}}}}, "additionalProperties": false}`},
 	}
 	for _, tt := range tests {

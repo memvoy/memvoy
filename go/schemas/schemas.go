@@ -1,12 +1,14 @@
-// Package schemas embeds Memvoy's v1 JSON schemas (schemas/v1 at the repo
-// root, the source of truth) and validates documents against them, so Go
-// services check events with exactly the rules the SDK and tests use.
+// Package schemas embeds Memvoy's JSON schemas, one directory per schema
+// version (schemas/v<N> at the repo root, the source of truth), and
+// validates documents against them, so Go services check events with
+// exactly the rules the SDK and tests use.
 //
-// go/schemas/v1 is a generated copy (go:embed cannot reach outside the Go
-// module); a test fails unless it is byte-identical to schemas/v1.
+// go/schemas/v<N> are generated copies (go:embed cannot reach outside the
+// Go module); a test fails unless each is byte-identical to its source.
 package schemas
 
 //go:generate go run ./internal/copyschemas ../../schemas/v1 v1
+//go:generate go run ./internal/copyschemas ../../schemas/v2 v2
 
 import (
 	"bytes"
@@ -27,10 +29,14 @@ import (
 	"github.com/santhosh-tekuri/jsonschema/v6/kind"
 )
 
-//go:embed v1
+//go:embed v1 v2
 var files embed.FS
 
-// FS returns the embedded schemas, rooted so that "v1/defs.json" is a path.
+// Versions are the schema versions embedded, oldest first.
+var Versions = []int{1, 2}
+
+// FS returns the embedded schemas, rooted so that "v1/defs.json" and
+// "v2/defs.json" are paths.
 func FS() fs.FS { return files }
 
 // Form says which shape of a document is being validated.
@@ -38,11 +44,11 @@ type Form string
 
 // Forms.
 const (
-	// Wire is an event as a producer sends it (schemas/v1/events).
+	// Wire is an event as a producer sends it (schemas/v<N>/events).
 	Wire Form = "wire"
-	// Ledgered is the payload the sequencer stores (schemas/v1/ledger).
+	// Ledgered is the payload the sequencer stores (schemas/v<N>/ledger).
 	Ledgered Form = "ledger"
-	// Batch is the ingest envelope (schemas/v1/batch.json); its kind is "batch".
+	// Batch is the ingest envelope (schemas/v<N>/batch.json); its kind is "batch".
 	Batch Form = "batch"
 )
 
@@ -111,11 +117,12 @@ func ValidateBatch(version int, doc []byte) error {
 // Kinds returns the kinds a form has schemas for at version, sorted. Wire
 // lists "audit.*" kinds individually.
 func Kinds(form Form, version int) ([]string, error) {
-	set, err := compiled()
+	all, err := compiled()
 	if err != nil {
 		return nil, err
 	}
-	if version != 1 {
+	set, ok := all[version]
+	if !ok {
 		return nil, ErrUnsupportedVersion
 	}
 	var out []string
@@ -127,11 +134,12 @@ func Kinds(form Form, version int) ([]string, error) {
 }
 
 func validate(form Form, kind string, version int, doc []byte) error {
-	set, err := compiled()
+	all, err := compiled()
 	if err != nil {
 		return err
 	}
-	if version != 1 {
+	set, ok := all[version]
+	if !ok {
 		return ErrUnsupportedVersion
 	}
 	sch, ok := set[form][kind]
@@ -285,11 +293,25 @@ func pointer(loc []string) string {
 	return b.String()
 }
 
-// compiled builds every validator once.
-var compiled = sync.OnceValues(func() (map[Form]map[string]*jsonschema.Schema, error) {
+// compiled builds every validator once, per schema version. Each version
+// is compiled on its own; its files' $ids name the version, so no $ref
+// reaches across versions.
+var compiled = sync.OnceValues(func() (map[int]map[Form]map[string]*jsonschema.Schema, error) {
+	out := map[int]map[Form]map[string]*jsonschema.Schema{}
+	for _, v := range Versions {
+		set, err := compileVersion("v" + strconv.Itoa(v))
+		if err != nil {
+			return nil, err
+		}
+		out[v] = set
+	}
+	return out, nil
+})
+
+func compileVersion(root string) (map[Form]map[string]*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
-	ids := map[string]string{} // path under v1 without .json -> $id
-	err := fs.WalkDir(files, "v1", func(p string, d fs.DirEntry, err error) error {
+	ids := map[string]string{} // path under root without .json -> $id
+	err := fs.WalkDir(files, root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil || d.IsDir() || path.Ext(p) != ".json" {
 			return err
 		}
@@ -306,7 +328,11 @@ var compiled = sync.OnceValues(func() (map[Form]map[string]*jsonschema.Schema, e
 		if id == "" {
 			return errors.New("schemas: schema without $id")
 		}
-		ids[strings.TrimSuffix(strings.TrimPrefix(p, "v1/"), ".json")] = id
+		rel := strings.TrimSuffix(strings.TrimPrefix(p, root+"/"), ".json")
+		if !strings.HasSuffix(id, "/schemas/"+root+"/"+rel+".json") {
+			return errors.New("schemas: " + p + ": $id does not name its version and path")
+		}
+		ids[rel] = id
 		return c.AddResource(id, doc)
 	})
 	if err != nil {
@@ -334,7 +360,7 @@ var compiled = sync.OnceValues(func() (map[Form]map[string]*jsonschema.Schema, e
 			return nil, err
 		}
 		if form == Wire && name == "audit" {
-			kinds, err := auditKinds(rel)
+			kinds, err := auditKinds(root + "/" + rel)
 			if err != nil {
 				return nil, err
 			}
@@ -346,12 +372,13 @@ var compiled = sync.OnceValues(func() (map[Form]map[string]*jsonschema.Schema, e
 		set[form][name] = sch
 	}
 	return set, nil
-})
+}
 
 // auditKinds reads the audit.* kinds from events/audit.json's kind enum:
-// one schema covers them all (design 5.12).
-func auditKinds(rel string) ([]string, error) {
-	b, err := files.ReadFile("v1/" + rel + ".json")
+// one schema covers them all (design 5.12). file is the path under FS
+// without .json.
+func auditKinds(file string) ([]string, error) {
+	b, err := files.ReadFile(file + ".json")
 	if err != nil {
 		return nil, err
 	}

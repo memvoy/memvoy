@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/ledger.restore.json",
+  "title": "ledger.restore (design 7.11): acknowledges a database restore; seqs from reissued_from_seq were re-issued",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "ledger.restore"},
+    "backup_time": {"$ref": "../defs.json#/$defs/timestamp"},
+    "db_head_before": {
+      "type": "object",
+      "properties": {
+        "next_seq": {"$ref": "../defs.json#/$defs/seq"},
+        "head_hash": {"$ref": "../defs.json#/$defs/sha256_hex"}
+      },
+      "required": ["next_seq", "head_hash"],
+      "additionalProperties": false
+    },
+    "anchored_tree_size": {"$ref": "../defs.json#/$defs/seq"},
+    "reissued_from_seq": {"$ref": "../defs.json#/$defs/seq"},
+    "operator": {"description": "ULID of the operator's native_id row (kind oidc.sub), never a name or email", "$ref": "../defs.json#/$defs/ulid"},
+    "reason_code": {"$ref": "../defs.json#/$defs/reason_code"}
+  },
+  "required": ["kind", "backup_time", "db_head_before", "anchored_tree_size", "reissued_from_seq", "operator", "reason_code"],
+  "additionalProperties": false
+}

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/events/memory.read.json",
+  "title": "memory.read (design 5.6)",
+  "$ref": "../defs.json#/$defs/common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "memory.read"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "scope": {"$ref": "../defs.json#/$defs/scope"},
+    "op": {"enum": ["search", "get", "get_all", "retrieve", "list_events", "file_load"]},
+    "query_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
+    "filters_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
+    "top_k": {"$ref": "../defs.json#/$defs/uint53"},
+    "reranked": {"type": "boolean"},
+    "reader": {"enum": ["agent", "memory_manager"]},
+    "page": {
+      "description": "One page of a read longer than results allows (v2): the pages share op_id, index counts from 0 and is below count, and ranks run across all pages.",
+      "type": "object",
+      "properties": {
+        "index": {"$ref": "../defs.json#/$defs/uint53"},
+        "count": {"$ref": "../defs.json#/$defs/uint53", "minimum": 1}
+      },
+      "required": ["index", "count"],
+      "additionalProperties": false
+    },
+    "total_results": {"$ref": "../defs.json#/$defs/uint53"},
+    "results": {
+      "type": "array",
+      "maxItems": 1000,
+      "items": {
+        "type": "object",
+        "properties": {
+          "native_id": {"$ref": "../defs.json#/$defs/native"},
+          "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
+          "rank": {"$ref": "../defs.json#/$defs/uint53"},
+          "score": {"$ref": "../defs.json#/$defs/bounded_number"},
+          "score_details": {
+            "type": "object",
+            "propertyNames": {"enum": ["vector", "bm25", "rerank", "recency"]},
+            "additionalProperties": {"$ref": "../defs.json#/$defs/bounded_number"}
+          }
+        },
+        "required": ["native_id", "rank"],
+        "additionalProperties": false
+      }
+    }
+  },
+  "required": ["kind", "store", "scope", "op", "reader", "results"],
+  "dependentRequired": {"page": ["op_id", "total_results"]},
+  "$comment": "v2: content_hash is absent when the store returned no text for a result. total_results counts the results of the whole read, every page included.",
+  "unevaluatedProperties": false
+}

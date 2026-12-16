@@ -139,9 +139,10 @@ Maruf agent in the PR thread. Design: memvoy-hub `docs/ENGINEERING-DESIGN.md`; d
   else is private (`_name` in Python, `internal/` in Go).
 - **R2** Go `ledger` does no logging, no network and no file I/O of its own; it takes `io.Reader`s or
   bytes. `memvoy-verify` writes results to stdout and failure codes to stderr.
-- **R3 Schemas.** `schemas/v1/` is the source of truth. Event bodies stay `additionalProperties: false`.
-  Every schema change ships `valid-*` and `invalid-*` examples in `testdata/schemas/`; removing or
-  retyping a field needs a new schema version (design §4.5).
+- **R3 Schemas.** `schemas/v<N>/` is the source of truth, one directory per schema version. Event bodies
+  stay `additionalProperties: false`. Every schema change ships `valid-*` and `invalid-*` examples in
+  `testdata/schemas/` (checked against every version) or `testdata/schemas-v<N>/` (only that version);
+  removing or retyping a field needs a new schema version (design §4.5).
 - **R4** Python code runs on 3.10+ (CI matrix 3.10 and 3.12). The SDK has no required dependencies;
   store integrations live in extras.
 - **R5** This repo is public: no internal hostnames, customer names, private design text or

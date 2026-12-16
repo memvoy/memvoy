@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/version.observed.json",
+  "title": "version.observed as ledgered (derived from events/version.observed.json; native values are native_id ULIDs)",
+  "$ref": "../defs.json#/$defs/ledger_common",
+  "type": "object",
+  "properties": {
+    "kind": {"const": "version.observed"},
+    "store": {"$ref": "../defs.json#/$defs/store"},
+    "scope": {"$ref": "../defs.json#/$defs/ledger_scope"},
+    "native_id": {"$ref": "../defs.json#/$defs/ulid"},
+    "content_hash": {"$ref": "../defs.json#/$defs/keyed_hash"},
+    "fps": {"$ref": "../defs.json#/$defs/fingerprints"},
+    "native_version_ref": {"oneOf": [{"$ref": "../defs.json#/$defs/ref_token"}, {"type": "null"}]},
+    "store_ts": {"oneOf": [{"$ref": "../defs.json#/$defs/timestamp"}, {"type": "null"}]},
+    "store_author": {
+      "description": "Personal authors (git author email, Mem0 attributed_to) are sent as a keyed hash only; {v,h} only for non-personal ids",
+      "oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"$ref": "../defs.json#/$defs/ulid"}, {"type": "null"}]
+    },
+    "alias_of": {"$ref": "../defs.json#/$defs/keyed_hash"},
+    "supersedes": {
+      "description": "The native id this version replaces under a new id, e.g. a git section whose heading changed with an unchanged body (design 10.6): a supersedes edge from the old version",
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "observation": {"enum": ["poll", "snapshot", "stream", "reconcile"]},
+    "precision": {"enum": ["exact", "coarse"]},
+    "history": {"enum": ["full", "partial", "none"]}
+  },
+  "required": ["kind", "seq", "ts", "store", "native_id", "content_hash", "observation", "precision", "history"],
+  "unevaluatedProperties": false,
+  "$comment": "git author emails and Mem0 attributed_to are personal: for these stores store_author is a keyed hash or null, never a {v,h} pair",
+  "if": {
+    "properties": {"store": {"properties": {"kind": {"enum": ["git", "mem0"]}}, "required": ["kind"]}},
+    "required": ["store"]
+  },
+  "then": {
+    "properties": {"store_author": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]}}
+  }
+}
