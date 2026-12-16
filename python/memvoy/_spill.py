@@ -1,6 +1,6 @@
 """Spill files (design 9.8; criterion 5).
 
-`<spill_dir>/<producer_id>.spill` (a held file: `<producer_id>.<ulid>.spill`): a JSON header line
+`<spill_dir>/<producer_id>.spill` (a held file: `<producer_id>.held.<ulid>.spill`): a JSON header line
 `{"v": 1, "destination": D, "producer": P}`, then frames `[u32 big-endian length][zstd payload]`.
 A payload is the JSON object
 `{"highest_seq_assigned": H, "dropped": [[from, to], ...], "events": [...]}`: the events of one batch
@@ -21,6 +21,11 @@ The owning process holds an exclusive `flock` on its file for its whole life. A 
 taken belongs to a dead process: the next SDK process on the host adopts it, uploads it under the
 original producer id and deletes it. Files are created as `<id>.spill.tmp`, locked, given their header
 and only then renamed, so a scanner never sees an unlocked file that is still being created.
+
+A held file (events the collector refused one by one, retried hourly) is adopted only once it is
+`held_min_age` old (untouched since its owner's last retry), and stays a held file: retried in the
+adopter's next round, never at the replay rate. A round rewrites it without what it delivered
+(`compact`), so the next process starts where this one stopped.
 
 Durability: the file is fsynced before its rename, the directory after it, and each frame after it is
 appended, so a power loss does not turn a renamed file into an empty one that is deleted unsent.
@@ -56,6 +61,7 @@ except ImportError:  # pragma: no cover - Windows
 MB = 1024 * 1024
 DIR_CAP_BYTES = 1024 * MB  # design 9.1: total directory cap
 SUFFIX = ".spill"
+HELD_MARK = ".held."  # in a held file's name
 TMP_SUFFIX = ".spill.tmp"
 MAX_HEADER_BYTES = 64 * 1024
 MAX_FRAME_BYTES = 64 * MB
@@ -311,6 +317,40 @@ class SpillFile:
         """Frames up to `end` are delivered (or deliberately discarded)."""
         self.offset = max(self.offset, end)
 
+    def compact(self, directory: str) -> None:
+        """Rewrite the file without the frames before `offset`, as create does (tmp, lock, fsync,
+        rename); the lock moves to the new file. OSError leaves the file as it was."""
+        if self.offset <= self.header_len:
+            return
+        tmp = self.path[: -len(SUFFIX)] + TMP_SUFFIX
+        fd = os.open(tmp, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
+        try:
+            if not _try_lock(fd):
+                raise OSError("spill file is locked")
+            _pwrite_all(fd, os.pread(self.fd, self.header_len, 0), 0)
+            pos, out = self.offset, self.header_len
+            while pos < self.size:
+                data = os.pread(self.fd, min(MB, self.size - pos), pos)
+                if not data:
+                    raise OSError("short read")
+                _pwrite_all(fd, data, out)
+                pos, out = pos + len(data), out + len(data)
+            os.fsync(fd)
+            os.rename(tmp, self.path)
+        except BaseException:
+            os.close(fd)
+            with suppress(OSError):
+                os.unlink(tmp)
+            raise
+        with suppress(OSError):
+            _fsync_dir(directory)
+        old, self.fd = self.fd, fd
+        os.close(old)
+        shift = self.offset - self.header_len
+        self.size -= shift
+        self.round_end = max(self.header_len, self.round_end - shift)
+        self.offset = self.header_len
+
     def reset(self) -> None:
         """Own file caught up: cut it back to its header so a long life does not grow it."""
         os.ftruncate(self.fd, self.header_len)
@@ -324,8 +364,9 @@ class SpillFile:
             os.close(self.fd)  # releases the flock
 
 
-def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
-    """The first spill file in `directory` whose lock can be taken and whose destination is `dest`.
+def find_orphan(directory: str, own: str | None, dest: str, held_min_age: float = 0.0) -> SpillFile | None:
+    """The first spill file in `directory` whose lock can be taken and whose destination is `dest`; a
+    held file only once unmodified for `held_min_age` s (it comes back with `held` set).
     Files of another destination are left for a process with that token, unless unmodified for
     `FOREIGN_TTL_S`: those are deleted. Files of another format version are left alone. Files with an
     unreadable header, and stale `.spill.tmp` files (a crash between create and rename, header at
@@ -336,14 +377,19 @@ def find_orphan(directory: str, own: str | None, dest: str) -> SpillFile | None:
         return None
     deleted: dict[str, list[int]] = {}  # reason -> [files, bytes]
     try:
-        return _scan(directory, names, own, dest, deleted)
+        return _scan(directory, names, own, dest, deleted, held_min_age)
     finally:
         for reason, (files, size) in deleted.items():
             logger.warning("memvoy: deleted %d spill file(s), %d bytes: %s", files, size, reason)
 
 
 def _scan(
-    directory: str, names: list[str], own: str | None, dest: str, deleted: dict[str, list[int]]
+    directory: str,
+    names: list[str],
+    own: str | None,
+    dest: str,
+    deleted: dict[str, list[int]],
+    held_min_age: float,
 ) -> SpillFile | None:
     def count(reason: str, size: int) -> None:
         entry = deleted.setdefault(reason, [0, 0])
@@ -364,10 +410,18 @@ def _scan(
             if stale is not None:
                 stale.close(unlink=True)
         elif name.endswith(SUFFIX):
+            held = HELD_MARK in name
+            if held:
+                try:
+                    if time.time() - os.lstat(path).st_mtime < held_min_age:
+                        continue  # retried by its owner within the hour: not yet due
+                except FileNotFoundError:
+                    continue
             found = SpillFile.adopt(path)
             if found is None:
                 continue
             if found.destination == dest:
+                found.held = held
                 return found
             if found.unknown_version:
                 found.close(unlink=False)  # a newer SDK's file: it uploads its own

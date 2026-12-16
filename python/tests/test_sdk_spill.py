@@ -490,15 +490,33 @@ def test_orphan_with_a_poison_event_is_finished_and_the_event_held(collector, tm
         p.stop()
 
 
+def held_paths(spill_dir: Path) -> list[Path]:
+    return sorted(f for f in spill_dir.iterdir() if ".held." in f.name and f.name.endswith(".spill"))
+
+
+def held_seqs(path: Path) -> list[int]:
+    _, fs = frames(path)
+    return sorted(e["seq"] for f in fs for e in f["events"])
+
+
+def age(path: Path, seconds: float = 2 * 3600.0) -> None:
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
+def refuse_seq(*seqs: int):
+    def refuse(b):
+        bad = [e["seq"] for e in b["events"] if e["seq"] in seqs]
+        return (400, {}, b'{"error":"schema_invalid","event_seq":%d}' % bad[0]) if bad else None
+
+    return refuse
+
+
 def test_held_events_outlive_the_process(collector, tmp_path):
-    """A held event is never lost at exit: its file stays (no close(final_seq) is sent) and the next
-    process uploads it under the first producer's id."""
+    """A held event is never lost at exit: its file stays (no close(final_seq) is sent), and a later
+    process uploads it under the first producer's id once the file is an hour old."""
     spill_dir = tmp_path / "spill"
-    collector.refuse = lambda b: (
-        (400, {}, b'{"error":"schema_invalid","event_seq":1}')
-        if any(e["seq"] == 1 for e in b["events"])
-        else None
-    )
+    collector.refuse = refuse_seq(1)
     first = make(collector.url, spill_dir, batch_events=3)
     first.start()
     for i in range(3):
@@ -507,15 +525,64 @@ def test_held_events_outlive_the_process(collector, tmp_path):
     eventually(lambda: uploaded(collector, first.id) == [0, 2])
     first.shutdown(1.0)
     assert not any("close" in b for b in collector.batches)
-    assert [f.name for f in spill_dir.iterdir()] != []
+    [held] = held_paths(spill_dir)
+    assert held_seqs(held) == [1]
     collector.refuse = None
+    age(held)
     second = make(collector.url, spill_dir)
     second.start()
     try:
         eventually(lambda: uploaded(collector, first.id) == [0, 1, 2])
+        late = [
+            b for b in collector.batches if b["_status"] == 202 and [e["seq"] for e in b["events"]] == [1]
+        ]
+        assert late[0]["producer"]["id"] == first.id and late[0]["batch"]["priority"] == "spill"
         eventually(lambda: list(spill_dir.iterdir()) == [])
     finally:
         second.stop()
+
+
+def test_short_lived_processes_do_not_multiply_held_files(collector, tmp_path):
+    """Review of memvoy#79 @ 008cb01 F1: hook-like processes (a second each) must neither replay a
+    held file at once nor copy it. A young held file is left alone; an hour-old one is retried in a
+    round, refused events move to its end, and it is compacted: still one file, no duplicates."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(*range(0, 60, 2))  # every even seq, always
+    first = make(collector.url, spill_dir, batch_events=60, flush_ms=200)
+    first.start()
+    for i in range(60):
+        first.capture(event(i))
+    eventually(lambda: len(uploaded(collector, first.id)) + first.status()["held"] == 60)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    kept = held_seqs(held)
+    assert set(range(0, 60, 2)) <= set(kept) and len(kept) == len(set(kept))
+    for _ in range(3):  # young file: not touched
+        posts = len(collector.batches)
+        p = make(collector.url, spill_dir)
+        p.start()
+        p.replay_orphans(0.5)
+        p.shutdown(0.5)
+        assert len(collector.batches) == posts and held_paths(spill_dir) == [held]
+    for _ in range(3):  # an hour old each time: one round each, still refused
+        age(held)
+        p = make(collector.url, spill_dir)
+        p.start()
+        eventually(lambda p=p: p._held and not p._held_round and p._held_due > 0.0)
+        p.shutdown(0.5)
+        [held] = held_paths(spill_dir)
+        now = held_seqs(held)  # moved to the end and compacted: no copies; good ones held whole go out
+        assert len(now) == len(set(now)) and set(range(0, 60, 2)) <= set(now) <= set(kept)
+        assert set(now) | set(uploaded(collector, first.id)) == set(range(60))
+    collector.refuse = None
+    age(held)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: set(kept) <= set(uploaded(collector, first.id)))
+        eventually(lambda: held_paths(spill_dir) == [])
+    finally:
+        p.stop()
 
 
 @pytest.mark.parametrize("events", [range(0, 10), range(0)], ids=["event_frame", "drops_only_frame"])

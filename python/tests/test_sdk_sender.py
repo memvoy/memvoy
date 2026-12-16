@@ -233,6 +233,18 @@ def next_round(p: _producer.Producer) -> None:
     p._held_due = 0.0
 
 
+def file_seqs(path: Path) -> list[int]:
+    """Seqs in a spill file's frames, as on disk."""
+    rest = path.read_bytes().split(b"\n", 1)[1]
+    seqs, pos = [], 0
+    while pos < len(rest):
+        n = int.from_bytes(rest[pos : pos + 4], "big")
+        doc = json.loads(zstandard.ZstdDecompressor().decompress(rest[pos + 4 : pos + 4 + n]))
+        seqs += [e["seq"] for e in doc["events"]]
+        pos += 4 + n
+    return seqs
+
+
 def held_files(p: _producer.Producer) -> list[Path]:
     return [Path(f.path) for f in p._held.values()]
 
@@ -241,13 +253,13 @@ def test_400_naming_an_event_holds_it_and_sends_the_rest(collector, started):
     """Review of memvoy#79: one event the collector refuses must not stop the line. A 400 naming
     `event_seq` is retried once with fresh capabilities; then that event is held (kept, not dropped)
     and the rest is sent. The held event is retried hourly and delivered once the collector takes it."""
-    collector.script.extend([(400, {}, b'{"error":"schema_invalid","event_seq":1}')] * 2)
+    collector.script.append((400, {}, b'{"error":"schema_invalid","event_seq":1}'))
     p = started(make(collector, batch_events=3))
     for i in range(3):
         p.capture(event(i))
     eventually(lambda: collector.accepted_seqs() == [0, 2])
     assert collector.log[:2] == ["GET", "POST"]  # capabilities before the first send
-    assert collector.log.count("GET") >= 2  # and again after the 400
+    assert collector.log.count("GET") == 1  # just fetched: no second fetch nor retry for the 400
     st = p.status()
     assert st["held"] == 1 and st["held_code"] == "schema_invalid" and st["last_reject"] == "schema_invalid"
     assert st["dropped"] == 0 and all(b["batch"]["dropped"] == [] for b in collector.batches)
@@ -260,6 +272,21 @@ def test_400_naming_an_event_holds_it_and_sends_the_rest(collector, started):
     eventually(lambda: collector.accepted_seqs() == [0, 1, 2, 3])
     assert p.flush(2.0) is True
     eventually(lambda: p.status()["held"] == 0 and not held.exists() and p._held == {})
+
+
+def test_a_400_long_after_the_capabilities_fetch_is_retried_once_with_fresh_ones(
+    collector, started, monkeypatch
+):
+    """The collector may have been upgraded since the last fetch: the batch is resent once after
+    fetching capabilities again (here it then goes through), before anything is held."""
+    monkeypatch.setattr(_producer, "CAPS_FRESH_S", 0.0)
+    collector.script.append((400, {}, b'{"error":"schema_invalid","event_seq":1}'))
+    p = started(make(collector, batch_events=3))
+    for i in range(3):
+        p.capture(event(i))
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2])
+    assert collector.log == ["GET", "POST", "GET", "POST"]
+    assert p.status()["held"] == 0 and p.flush(1.0) is True
 
 
 def poison(seqs: set[int], body: bytes = b'{"error":"agent_not_allowed"}'):
@@ -284,6 +311,7 @@ def test_one_poison_event_in_ten_is_held_and_later_events_flow(collector, starte
     next_round(p)  # still refused: kept for the next round
     eventually(lambda: p._held_round is False and p._held_due > 0.0)
     assert p.status()["held"] == 1 and len(held_files(p)) == 1
+    assert file_seqs(held_files(p)[0]) == [4]  # moved to the end, and the file compacted right away
     collector.refuse = None  # the token now allows the agent
     next_round(p)
     eventually(lambda: 4 in collector.accepted_seqs())
@@ -321,6 +349,49 @@ def caps(drop: dict[str, set[str]] | None = None, versions: tuple[int, ...] = (1
     doc = {"schema_versions": list(versions), "current_schema_version": versions[-1]}
     doc["kinds"] = {str(v): kinds for v in versions}
     return json.dumps(doc).encode()
+
+
+@pytest.mark.parametrize("named", [True, False], ids=["event_seq", "bisect"])
+def test_many_refused_events_cost_a_bounded_number_of_requests(collector, started, named):
+    """Review of memvoy#79 @ 008cb01 F2: a whole batch of refused events must not take a round trip
+    each (the queue would fill and good events drop). Past the budget the rest is held whole."""
+
+    def refuse(b):
+        if not b["events"]:
+            return None
+        if named:
+            return (400, {}, b'{"error":"schema_invalid","event_seq":%d}' % b["events"][-1]["seq"])
+        return (400, {}, b'{"error":"agent_not_allowed"}')
+
+    collector.refuse = refuse
+    p = started(make(collector, batch_events=200, flush_ms=300))
+    for i in range(200):
+        p.capture(event(i))
+    eventually(lambda: p.status()["held"] == 200)
+    assert len(collector.batches) <= 20 and collector.log.count("GET") == 1
+    assert p.status()["dropped"] == 0 and collector.accepted_seqs() == []
+    collector.refuse = None
+    next_round(p)
+    eventually(lambda: collector.accepted_seqs() == list(range(200)))
+    eventually(lambda: p.status()["held"] == 0)
+
+
+def test_the_probe_carries_the_drop_report_like_the_batch(collector, started):
+    """Review F3: a collector refusing the drop report is refusing every batch alike; the empty probe
+    carries the same report, so the events are kept whole, not held one by one."""
+    collector.refuse = lambda b: (
+        (400, {}, b'{"error":"agent_not_allowed"}') if b["batch"]["dropped"] else None
+    )
+    p = make(collector, queue_events=3, batch_events=10)
+    for i in range(5):
+        p.capture(event(i))  # seqs 3 and 4 are dropped
+    started(p)
+    eventually(lambda: len(collector.batches) >= 4)
+    assert all(b["batch"]["dropped"] == [[3, 4]] for b in collector.batches)
+    assert p.status()["held"] == 0
+    collector.refuse = None
+    eventually(lambda: collector.accepted_seqs() == [0, 1, 2])
+    assert p.status()["held"] == 0 and p.flush(2.0) is True
 
 
 def test_capabilities_leave_out_optional_fields_the_collector_lacks(collector, started, caplog):
