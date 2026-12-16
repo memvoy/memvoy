@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 import zstandard
-from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually
+from test_sdk_sender import BATCH, KEY, TOKEN, Collector, eventually, next_round
 
 from memvoy import _config, _events, _producer, _spill
 from memvoy._errors import SpillCorruptError
@@ -355,7 +355,7 @@ def own_orphan(spill_dir: Path, donor: _producer.Producer, frames: list[bytes]) 
     return write_orphan(spill_dir, json.dumps(header).encode() + b"\n", b"".join(frames))
 
 
-def frame_of(seqs: range, highest: int = 29) -> bytes:
+def frame_of(seqs: range | list[int], highest: int = 29) -> bytes:
     return _spill.encode_frame(zstandard.ZstdCompressor(), [seq_event(s) for s in seqs], highest, [])
 
 
@@ -443,7 +443,8 @@ def test_orphan_split_by_413_is_kept_until_every_half_is_delivered(collector, tm
         p.stop()
 
 
-def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
+def test_rejected_orphan_batch_stays_in_its_file_and_is_retried(collector, tmp_path):
+    """briefs/sdk-capabilities.md: a 400 is never a discard, for a dead producer's file too."""
     spill_dir = tmp_path / "spill"
     donor = make(collector.url, tmp_path / "unused")
     path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), frame_of(range(10, 20))])
@@ -453,9 +454,356 @@ def test_rejected_orphan_batch_is_reported_as_dropped(collector, tmp_path):
     try:
         eventually(lambda: not path.exists())
         mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
-        assert [b["_status"] for b in mine] == [400, 202]
-        assert mine[1]["events"] == [] and mine[1]["batch"]["dropped"] == [[0, 19]]
-        assert mine[1]["batch"]["highest_seq_assigned"] == 29
+        assert [b["_status"] for b in mine][0] == 400
+        assert set(uploaded(collector, ORPHAN_ID)) == set(range(20))
+        assert all(b["batch"]["dropped"] == [] for b in mine)
+    finally:
+        p.stop()
+
+
+def test_orphan_with_a_poison_event_is_finished_and_the_event_held(collector, tmp_path):
+    """Review of memvoy#79 finding 3: a dead producer's file with one event the collector refuses is
+    still uploaded and deleted; that event is held under the dead producer's id, not reported lost,
+    and goes out (under that id) once the collector takes it."""
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    path = own_orphan(spill_dir, donor, [frame_of(range(0, 10)), frame_of(range(10, 20))])
+    bad = b'{"error":"kind_not_allowed","event_seq":13}'
+    collector.refuse = lambda b: (400, {}, bad) if any(e["seq"] == 13 for e in b["events"]) else None
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: not path.exists())
+        assert uploaded(collector, ORPHAN_ID) == [s for s in range(20) if s != 13]
+        mine = [b for b in collector.batches if b["producer"]["id"] == ORPHAN_ID]
+        assert all(b["batch"]["dropped"] == [] for b in mine)  # not a gap
+        eventually(lambda: p.status()["held"] == 1)
+        [held] = p._held.values()
+        assert held.producer["id"] == ORPHAN_ID and os.path.exists(held.path)
+        collector.refuse = None
+        next_round(p)
+        eventually(lambda: 13 in uploaded(collector, ORPHAN_ID))
+        late = [b for b in collector.batches if b["_status"] == 202 and 13 in [e["seq"] for e in b["events"]]]
+        assert late[0]["producer"]["id"] == ORPHAN_ID and late[0]["batch"]["priority"] == "spill"
+        eventually(lambda: p._held == {} and not os.path.exists(held.path))
+    finally:
+        p.stop()
+
+
+def held_paths(spill_dir: Path) -> list[Path]:
+    return sorted(f for f in spill_dir.iterdir() if ".held." in f.name and f.name.endswith(".spill"))
+
+
+def held_seqs(path: Path) -> list[int]:
+    _, fs = frames(path)
+    return sorted(e["seq"] for f in fs for e in f["events"])
+
+
+def age(path: Path, seconds: float = 2 * 3600.0) -> None:
+    t = time.time() - seconds
+    os.utime(path, (t, t))
+
+
+def refuse_seq(*seqs: int):
+    def refuse(b):
+        bad = [e["seq"] for e in b["events"] if e["seq"] in seqs]
+        return (400, {}, b'{"error":"schema_invalid","event_seq":%d}' % bad[0]) if bad else None
+
+    return refuse
+
+
+def test_held_events_outlive_the_process(collector, tmp_path):
+    """A held event is never lost at exit: its file stays (no close(final_seq) is sent), and a later
+    process uploads it under the first producer's id once the file is an hour old."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(1)
+    first = make(collector.url, spill_dir, batch_events=3)
+    first.start()
+    for i in range(3):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 1)
+    eventually(lambda: uploaded(collector, first.id) == [0, 2])
+    first.shutdown(1.0)
+    assert not any("close" in b for b in collector.batches)
+    [held] = held_paths(spill_dir)
+    assert held_seqs(held) == [1]
+    collector.refuse = None
+    age(held)
+    second = make(collector.url, spill_dir)
+    second.start()
+    try:
+        eventually(lambda: uploaded(collector, first.id) == [0, 1, 2])
+        late = [
+            b for b in collector.batches if b["_status"] == 202 and [e["seq"] for e in b["events"]] == [1]
+        ]
+        assert late[0]["producer"]["id"] == first.id and late[0]["batch"]["priority"] == "spill"
+        eventually(lambda: list(spill_dir.iterdir()) == [])
+    finally:
+        second.stop()
+
+
+ADOPTER = textwrap.dedent(
+    """
+    import os, signal, sys, time
+    from memvoy import _config, _producer, _spill
+    if sys.argv[1] == "kill_before_compact":  # SIGKILL where the round would be written back
+        _producer.Producer._compact = lambda self, f: os.kill(os.getpid(), signal.SIGKILL)
+    if sys.argv[1] == "kill_in_compact":  # SIGKILL with the new file written, before its rename
+        real = os.rename
+        def rename(a, b):
+            if a.endswith(".spill.tmp"):
+                os.kill(os.getpid(), signal.SIGKILL)
+            return real(a, b)
+        _spill.os.rename = rename
+    env = {k: v for k, v in os.environ.items() if k.startswith("MEMVOY_")}
+    p = _producer.Producer(_config.resolve(env, {"agent": "support", "flush_ms": 10}), backoff_base_s=0.01)
+    p.start()
+    end = time.time() + 20
+    while time.time() < end and not (p._held and not p._held_round and p._held_due > 0):
+        time.sleep(0.01)
+    p.shutdown(1.0)
+    """
+)
+
+
+def adopt_in_subprocess(collector: Collector, spill_dir: Path, mode: str) -> int:
+    env = dict(os.environ, MEMVOY_ENDPOINT=collector.url, MEMVOY_TOKEN=TOKEN, MEMVOY_HMAC_KEY=KEY)
+    env["MEMVOY_SPILL_DIR"] = str(spill_dir)
+    return subprocess.run([sys.executable, "-c", ADOPTER, mode], env=env, timeout=60).returncode
+
+
+def test_a_kill_mid_round_leaves_the_held_file_as_it_was(collector, tmp_path):
+    """Review of memvoy#79 @ 18249ab F1a/F1b: nothing is appended to a held file during a round, so a
+    SIGKILL before the round is written back changes nothing (no copies, however often), and one
+    inside the rewrite leaves only a stale tmp file, which does not stop later rewrites."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(1, 3)
+    first = make(collector.url, spill_dir, batch_events=5)
+    first.start()
+    for i in range(5):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 2)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    assert held_seqs(held) == [1, 3]
+    for _ in range(4):
+        age(held)
+        assert adopt_in_subprocess(collector, spill_dir, "kill_before_compact") == -signal.SIGKILL
+        assert held_paths(spill_dir) == [held] and held_seqs(held) == [1, 3]
+        tmps = [f for f in spill_dir.iterdir() if f.name.endswith(".tmp")]
+        assert len(tmps) <= 1  # the next version the killed round wrote; the next adopter removes it
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "kill_in_compact") == -signal.SIGKILL
+    assert held_seqs(held) == [1, 3] and [f for f in spill_dir.iterdir() if f.name.endswith(".tmp")]
+    collector.refuse = refuse_seq(3)  # a stale tmp file does not block the next rewrite
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "normal") == 0
+    assert held_paths(spill_dir) == [held] and held_seqs(held) == [3]
+    collector.refuse = None
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "normal") == 0
+    assert held_paths(spill_dir) == [] and set(uploaded(collector, first.id)) == set(range(5))
+
+
+def test_a_held_file_with_copies_sends_and_keeps_one_per_seq(collector, tmp_path):
+    """A held file left with two copies of an event (an older crash): its round sends the event once
+    and rewrites the file with one copy."""
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    header = {"v": 1, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    body = frame_of(range(1, 2)) + frame_of(range(1, 3)) + frame_of(range(2, 3))
+    held = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", body, name=ORPHAN_ID + ".held.X")
+    age(held)
+    collector.refuse = refuse_seq(1, 2)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: p._held and not p._held_round and p._held_due > 0)
+        sent = [e["seq"] for b in collector.batches for e in b["events"]]
+        assert sorted(sent) == [1, 2] and held_seqs(held) == [1, 2] and p.status()["held"] == 2
+    finally:
+        p.stop()
+
+
+def held_file(spill_dir: Path, tmp_path: Path, frames: list[bytes], name: str = "X") -> Path:
+    donor = make("http://127.0.0.1:9", tmp_path / "unused")
+    header = {"v": 1, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    return write_orphan(
+        spill_dir, json.dumps(header).encode() + b"\n", b"".join(frames), ORPHAN_ID + ".held." + name
+    )
+
+
+def test_rewrite_keeps_one_copy_per_seq_and_skips_what_was_settled(tmp_path):
+    spill_dir = tmp_path / "spill"
+    path = held_file(spill_dir, tmp_path, [frame_of(range(0, 2)), frame_of(range(1, 3)), frame_of([0, 2, 3])])
+    f = _spill.SpillFile.adopt(str(path))
+    assert f is not None
+    try:
+        first = f.read(1)
+        assert first is not None and [s for s, _ in first.events] == [0, 1]
+        f.seen.add(0)  # delivered in the round
+        f.keep(zstandard.ZstdCompressor(), [seq_event(1)])  # refused again
+        f.keep(zstandard.ZstdCompressor(), [seq_event(1)])  # (a resent piece refused again: one copy)
+        f.seen.add(1)
+        f.advance(first.end)
+        assert held_seqs(path) == [0, 0, 1, 1, 2, 2, 3]  # untouched until the round ends
+        f.finish_rewrite(str(spill_dir), zstandard.ZstdCompressor())
+        assert held_seqs(path) == [1, 2, 3]  # 0 delivered (its later copy too); one copy of 1, 2, 3
+        assert f.offset == f.header_len and f.count == 3 and f.size == path.stat().st_size
+        assert [p.name for p in spill_dir.iterdir()] == [path.name]  # no tmp left
+    finally:
+        f.close(unlink=False)
+
+
+def test_seqset_ranges():
+    s = _spill.SeqSet()
+    for x in [5, 3, 4, 10, 1, 2, 9, 4]:
+        s.add(x)
+    assert len(s) == 7 and s._lo == [1, 9] and s._hi == [5, 10]
+    assert all(x in s for x in [1, 2, 3, 4, 5, 9, 10]) and not any(x in s for x in [0, 6, 8, 11, "1"])
+
+
+def big_held_file(spill_dir: Path, tmp_path: Path, n: int) -> Path:
+    c = zstandard.ZstdCompressor()
+    frames = [
+        _spill.encode_frame(c, [seq_event(s) for s in range(i, min(n, i + 50))], n, [])
+        for i in range(0, n, 50)
+    ]
+    return held_file(spill_dir, tmp_path, frames, "BIG")
+
+
+def test_a_large_held_file_is_rewritten_in_flat_memory(tmp_path):
+    """Review of memvoy#79 @ 8d27750: 200k held events, all refused again, rewritten frame by frame:
+    memory does not grow with the file (it was ~900 MB when the rewrite built it in memory)."""
+    import tracemalloc
+
+    spill_dir = tmp_path / "spill"
+    path = big_held_file(spill_dir, tmp_path, 200_000)
+    f = _spill.SpillFile.adopt(str(path))
+    assert f is not None
+    c = zstandard.ZstdCompressor()
+    try:
+        assert f.unique_events(1 << 20) is None  # too large to count at adoption
+        tracemalloc.start()
+        while (chunk := f.read(1)) is not None:
+            f.keep(c, chunk.events)
+            f.seen.update(s for s, _ in chunk.events)
+            f.advance(chunk.end)
+        f.finish_rewrite(str(spill_dir), c)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+        assert peak < 8 * 1024 * 1024, peak
+        assert f.count == 200_000 and f.unique_events(1 << 30) == 200_000
+    finally:
+        f.close(unlink=False)
+
+
+def test_exit_does_not_wait_for_a_large_unfinished_round(collector, tmp_path, monkeypatch):
+    """Review: a large held file whose round is in progress at exit is left complete (and touched, so
+    the next process waits an hour) instead of being rewritten inside the exit budget."""
+    monkeypatch.setattr(_producer, "EXIT_REWRITE_BYTES", 4096)  # "large": more than this left to read
+    spill_dir = tmp_path / "spill"
+    path = big_held_file(spill_dir, tmp_path, 50_000)
+    age(path)
+    inode = path.stat().st_ino
+    collector.refuse = lambda b: (400, {}, b'{"error":"agent_not_allowed"}') if b["events"] else None
+    p = make(collector.url, spill_dir)
+    p.start()
+    eventually(lambda: bool(p._held) and next(iter(p._held.values())).next is not None)
+    t0 = time.monotonic()
+    p.shutdown(1.0)
+    assert time.monotonic() - t0 < 2.0
+    assert [f.name for f in spill_dir.iterdir()] == [path.name]  # complete, no tmp left
+    assert path.stat().st_ino == inode  # not rewritten
+    assert time.time() - path.stat().st_mtime < 60  # touched: not due for another hour
+    f = _spill.SpillFile.adopt(str(path))
+    assert f is not None and f.unique_events(1 << 30) == 50_000
+    f.close(unlink=False)
+
+
+@pytest.mark.parametrize("failure", [(503, {"Retry-After": "0"}, b""), "disconnect"], ids=["503", "network"])
+def test_a_held_event_whose_retry_fails_retryably_is_sent_again(collector, tmp_path, failure):
+    """Review BLOCKER (s12): a held event's round send failing retryably (503, a dropped connection)
+    must be read and sent again, not skipped as a copy: it arrives exactly once, then the file goes."""
+    spill_dir = tmp_path / "spill"
+    path = held_file(spill_dir, tmp_path, [frame_of(range(7, 8))])
+    age(path)
+    collector.script.append(failure)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: uploaded(collector, ORPHAN_ID) == [7])
+        eventually(lambda: not path.exists() and p._held == {})
+        assert uploaded(collector, ORPHAN_ID) == [7] and p.status()["held"] == 0 and p.flush(1.0) is True
+    finally:
+        p.stop()
+
+
+def test_an_adopted_held_file_does_not_fail_this_process_flush(collector, tmp_path):
+    """Review F1c: a dead process's held file (still refused) is shown in status() but does not make
+    flush() of this process's own, delivered events report failure."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(1)
+    first = make(collector.url, spill_dir, batch_events=3)
+    first.start()
+    for i in range(3):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 1)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    age(held)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: bool(p._held))
+        assert p.status()["held"] == 1  # counted at adoption
+        eventually(lambda: not p._held_round and p._held_due > 0)
+        assert p.status()["held"] == 1 and p._held_target(p.id) is None
+        p.capture(event(99))
+        assert p.flush(2.0) is True
+    finally:
+        p.stop()
+
+
+def test_short_lived_processes_do_not_multiply_held_files(collector, tmp_path):
+    """Review of memvoy#79 @ 008cb01 F1: hook-like processes (a second each) must neither replay a
+    held file at once nor copy it. A young held file is left alone; an hour-old one is retried in a
+    round, refused events move to its end, and it is compacted: still one file, no duplicates."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(*range(0, 60, 2))  # every even seq, always
+    first = make(collector.url, spill_dir, batch_events=60, flush_ms=200)
+    first.start()
+    for i in range(60):
+        first.capture(event(i))
+    eventually(lambda: len(uploaded(collector, first.id)) + first.status()["held"] == 60)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    kept = held_seqs(held)
+    assert set(range(0, 60, 2)) <= set(kept) and len(kept) == len(set(kept))
+    for _ in range(3):  # young file: not touched
+        posts = len(collector.batches)
+        p = make(collector.url, spill_dir)
+        p.start()
+        p.replay_orphans(0.5)
+        p.shutdown(0.5)
+        assert len(collector.batches) == posts and held_paths(spill_dir) == [held]
+    for _ in range(3):  # an hour old each time: one round each, still refused
+        age(held)
+        p = make(collector.url, spill_dir)
+        p.start()
+        eventually(lambda p=p: p._held and not p._held_round and p._held_due > 0.0)
+        p.shutdown(0.5)
+        [held] = held_paths(spill_dir)
+        now = held_seqs(held)  # moved to the end and compacted: no copies; good ones held whole go out
+        assert len(now) == len(set(now)) and set(range(0, 60, 2)) <= set(now) <= set(kept)
+        assert set(now) | set(uploaded(collector, first.id)) == set(range(60))
+    collector.refuse = None
+    age(held)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: set(kept) <= set(uploaded(collector, first.id)))
+        eventually(lambda: held_paths(spill_dir) == [])
     finally:
         p.stop()
 

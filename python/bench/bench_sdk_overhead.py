@@ -76,6 +76,8 @@ class H(http.server.BaseHTTPRequestHandler):
             count += len(batch["events"])
         self.reply(202, b"{}")
     def do_GET(self):
+        if self.path.endswith("/v1/capabilities"):
+            return self.reply(404, b"{}")  # unknown capabilities: events go unchanged
         with lock:
             self.reply(200, str(count).encode())
     def reply(self, status, body):
