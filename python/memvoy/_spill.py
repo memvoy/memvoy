@@ -24,8 +24,9 @@ and only then renamed, so a scanner never sees an unlocked file that is still be
 
 A held file (events the collector refused one by one, retried hourly) is adopted only once it is
 `held_min_age` old (untouched since its owner's last retry), and stays a held file: retried in the
-adopter's next round, never at the replay rate. A round rewrites it without what it delivered
-(`compact`), so the next process starts where this one stopped.
+adopter's next round, never at the replay rate. During a round nothing is written to it; the round
+ends by rewriting it (`compact`) as the events still refused plus any held since, one copy per seq, so
+a crash mid-round leaves the file as it was and the next process starts where this one stopped.
 
 Durability: the file is fsynced before its rename, the directory after it, and each frame after it is
 appended, so a power loss does not turn a renamed file into an empty one that is deleted unsent.
@@ -193,6 +194,9 @@ class SpillFile:
         # retried hourly. `round_end`: the retry round in progress covers frames before this offset.
         self.held = False
         self.round_end = header_len
+        self.seen: set[int] = set()  # seqs read in the round in progress (a later copy is skipped)
+        self.keep: list[tuple[int, bytes]] = []  # read in the round and refused again: kept by compact
+        self.count = 0  # events held in the file (exact after each compact)
 
     @property
     def pending(self) -> bool:
@@ -317,24 +321,59 @@ class SpillFile:
         """Frames up to `end` are delivered (or deliberately discarded)."""
         self.offset = max(self.offset, end)
 
-    def compact(self, directory: str) -> None:
-        """Rewrite the file without the frames before `offset`, as create does (tmp, lock, fsync,
-        rename); the lock moves to the new file. OSError leaves the file as it was."""
-        if self.offset <= self.header_len:
-            return
-        tmp = self.path[: -len(SUFFIX)] + TMP_SUFFIX
+    def unique_events(self) -> int:
+        """Distinct seqs in the frames from `offset` on (an adopted held file's count)."""
+        start, seqs = self.offset, set[int]()
+        try:
+            while (chunk := self.read(1 << 20)) is not None:
+                seqs.update(s for s, _ in chunk.events)
+                self.offset = chunk.end
+        except SpillCorruptError:
+            pass
+        finally:
+            self.offset = start
+        return len(seqs)
+
+    def compact(
+        self,
+        directory: str,
+        compressor: zstandard.ZstdCompressor,
+        keep: Sequence[tuple[int, bytes]],
+        frame_events: int = 50,
+    ) -> int:
+        """Rewrite the file as `keep` plus the events of the frames from `offset` on, one copy per seq,
+        in frames of up to `frame_events` (tmp under a fresh name, lock, fsync, rename, as create does;
+        the lock moves to the new file). Returns the events written. OSError leaves the file as it was,
+        and a crash before the rename too: nothing is ever appended to a held file during a round."""
+        events: dict[int, bytes] = {}
+        for seq, raw in keep:
+            events.setdefault(seq, raw)
+        highest, pos = self.highest, self.offset
+        while pos + _LEN.size <= self.size:
+            (n,) = _LEN.unpack(os.pread(self.fd, _LEN.size, pos))
+            if n == 0 or n > MAX_FRAME_BYTES or pos + _LEN.size + n > self.size:
+                break  # unreadable from here (read() would not deliver it either)
+            data = os.pread(self.fd, n, pos + _LEN.size)
+            pos += _LEN.size + n
+            try:
+                more, h, _ = _decode_frame(data)
+            except SpillCorruptError:
+                continue
+            highest = max(highest, h)
+            for seq, raw in more:
+                events.setdefault(seq, raw)
+        items = list(events.items())
+        highest = max([highest, *events])
+        body = b"".join(
+            encode_frame(compressor, items[i : i + frame_events], highest, [])
+            for i in range(0, len(items), frame_events)
+        )
+        tmp = f"{self.path[: -len(SUFFIX)]}.{os.urandom(6).hex()}{TMP_SUFFIX}"  # never a stale one's name
         fd = os.open(tmp, _FLAGS | os.O_CREAT | os.O_EXCL, 0o600)
         try:
             if not _try_lock(fd):
                 raise OSError("spill file is locked")
-            _pwrite_all(fd, os.pread(self.fd, self.header_len, 0), 0)
-            pos, out = self.offset, self.header_len
-            while pos < self.size:
-                data = os.pread(self.fd, min(MB, self.size - pos), pos)
-                if not data:
-                    raise OSError("short read")
-                _pwrite_all(fd, data, out)
-                pos, out = pos + len(data), out + len(data)
+            _pwrite_all(fd, os.pread(self.fd, self.header_len, 0) + body, 0)
             os.fsync(fd)
             os.rename(tmp, self.path)
         except BaseException:
@@ -346,10 +385,10 @@ class SpillFile:
             _fsync_dir(directory)
         old, self.fd = self.fd, fd
         os.close(old)
-        shift = self.offset - self.header_len
-        self.size -= shift
-        self.round_end = max(self.header_len, self.round_end - shift)
-        self.offset = self.header_len
+        self.size = self.header_len + len(body)
+        self.offset = self.round_end = self.header_len
+        self.highest, self.count = highest, len(items)
+        return len(items)
 
     def reset(self) -> None:
         """Own file caught up: cut it back to its header so a long life does not grow it."""

@@ -542,6 +542,132 @@ def test_held_events_outlive_the_process(collector, tmp_path):
         second.stop()
 
 
+ADOPTER = textwrap.dedent(
+    """
+    import os, signal, sys, time
+    from memvoy import _config, _producer, _spill
+    if sys.argv[1] == "kill_before_compact":  # SIGKILL where the round would be written back
+        _producer.Producer._compact = lambda self, f: os.kill(os.getpid(), signal.SIGKILL)
+    if sys.argv[1] == "kill_in_compact":  # SIGKILL with the new file written, before its rename
+        real = os.rename
+        def rename(a, b):
+            if a.endswith(".spill.tmp"):
+                os.kill(os.getpid(), signal.SIGKILL)
+            return real(a, b)
+        _spill.os.rename = rename
+    env = {k: v for k, v in os.environ.items() if k.startswith("MEMVOY_")}
+    p = _producer.Producer(_config.resolve(env, {"agent": "support", "flush_ms": 10}), backoff_base_s=0.01)
+    p.start()
+    end = time.time() + 20
+    while time.time() < end and not (p._held and not p._held_round and p._held_due > 0):
+        time.sleep(0.01)
+    p.shutdown(1.0)
+    """
+)
+
+
+def adopt_in_subprocess(collector: Collector, spill_dir: Path, mode: str) -> int:
+    env = dict(os.environ, MEMVOY_ENDPOINT=collector.url, MEMVOY_TOKEN=TOKEN, MEMVOY_HMAC_KEY=KEY)
+    env["MEMVOY_SPILL_DIR"] = str(spill_dir)
+    return subprocess.run([sys.executable, "-c", ADOPTER, mode], env=env, timeout=60).returncode
+
+
+def test_a_kill_mid_round_leaves_the_held_file_as_it_was(collector, tmp_path):
+    """Review of memvoy#79 @ 18249ab F1a/F1b: nothing is appended to a held file during a round, so a
+    SIGKILL before the round is written back changes nothing (no copies, however often), and one
+    inside the rewrite leaves only a stale tmp file, which does not stop later rewrites."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(1, 3)
+    first = make(collector.url, spill_dir, batch_events=5)
+    first.start()
+    for i in range(5):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 2)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    assert held_seqs(held) == [1, 3]
+    for _ in range(4):
+        age(held)
+        assert adopt_in_subprocess(collector, spill_dir, "kill_before_compact") == -signal.SIGKILL
+        assert held_paths(spill_dir) == [held] and held_seqs(held) == [1, 3]
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "kill_in_compact") == -signal.SIGKILL
+    assert held_seqs(held) == [1, 3] and [f for f in spill_dir.iterdir() if f.name.endswith(".tmp")]
+    collector.refuse = refuse_seq(3)  # a stale tmp file does not block the next rewrite
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "normal") == 0
+    assert held_paths(spill_dir) == [held] and held_seqs(held) == [3]
+    collector.refuse = None
+    age(held)
+    assert adopt_in_subprocess(collector, spill_dir, "normal") == 0
+    assert held_paths(spill_dir) == [] and set(uploaded(collector, first.id)) == set(range(5))
+
+
+def test_a_held_file_with_copies_sends_and_keeps_one_per_seq(collector, tmp_path):
+    """A held file left with two copies of an event (an older crash): its round sends the event once
+    and rewrites the file with one copy."""
+    spill_dir = tmp_path / "spill"
+    donor = make(collector.url, tmp_path / "unused")
+    header = {"v": 1, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    body = frame_of(range(1, 2)) + frame_of(range(1, 3)) + frame_of(range(2, 3))
+    held = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", body, name=ORPHAN_ID + ".held.X")
+    age(held)
+    collector.refuse = refuse_seq(1, 2)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: p._held and not p._held_round and p._held_due > 0)
+        sent = [e["seq"] for b in collector.batches for e in b["events"]]
+        assert sorted(sent) == [1, 2] and held_seqs(held) == [1, 2] and p.status()["held"] == 2
+    finally:
+        p.stop()
+
+
+def test_compact_keeps_one_copy_per_seq_and_skips_what_was_read(tmp_path):
+    spill_dir = tmp_path / "spill"
+    donor = make("http://127.0.0.1:9", tmp_path / "unused")
+    header = {"v": 1, "destination": donor._destination(), "producer": dict(donor._header(), id=ORPHAN_ID)}
+    body = frame_of(range(0, 2)) + frame_of(range(1, 3)) + frame_of(range(2, 4))
+    path = write_orphan(spill_dir, json.dumps(header).encode() + b"\n", body, name=ORPHAN_ID + ".held.X")
+    f = _spill.SpillFile.adopt(str(path))
+    assert f is not None
+    try:
+        first = f.read(1)
+        assert first is not None and [s for s, _ in first.events] == [0, 1]
+        f.advance(first.end)  # frame [0, 1] read in the round; 1 was refused again
+        assert f.compact(str(spill_dir), zstandard.ZstdCompressor(), [seq_event(1)]) == 3
+        assert held_seqs(path) == [1, 2, 3]  # 0 delivered; one copy each of 1 (kept), 2 and 3
+        assert f.offset == f.header_len and f.count == 3 and f.size == path.stat().st_size
+    finally:
+        f.close(unlink=False)
+
+
+def test_an_adopted_held_file_does_not_fail_this_process_flush(collector, tmp_path):
+    """Review F1c: a dead process's held file (still refused) is shown in status() but does not make
+    flush() of this process's own, delivered events report failure."""
+    spill_dir = tmp_path / "spill"
+    collector.refuse = refuse_seq(1)
+    first = make(collector.url, spill_dir, batch_events=3)
+    first.start()
+    for i in range(3):
+        first.capture(event(i))
+    eventually(lambda: first.status()["held"] == 1)
+    first.shutdown(1.0)
+    [held] = held_paths(spill_dir)
+    age(held)
+    p = make(collector.url, spill_dir)
+    p.start()
+    try:
+        eventually(lambda: bool(p._held))
+        assert p.status()["held"] == 1  # counted at adoption
+        eventually(lambda: not p._held_round and p._held_due > 0)
+        assert p.status()["held"] == 1 and p._held_target(p.id) is None
+        p.capture(event(99))
+        assert p.flush(2.0) is True
+    finally:
+        p.stop()
+
+
 def test_short_lived_processes_do_not_multiply_held_files(collector, tmp_path):
     """Review of memvoy#79 @ 008cb01 F1: hook-like processes (a second each) must neither replay a
     held file at once nor copy it. A young held file is left alone; an hour-old one is retried in a
