@@ -97,6 +97,7 @@
   "events/audit/invalid-verify-run-by-agent.json": {"json_path": "$.actor.type", "validator": "enum"},
   "events/audit/invalid-verify-run-error-result-ok-status.json": {"json_path": "$.verify_status", "validator": "const"},
   "events/audit/invalid-verify-run-error-status-ok-result.json": {"json_path": "$.result", "validator": "const"},
+  "ledger/audit/invalid-view-content-unknown-match.json": {"json_path": "$.match", "validator": "enum"},
   "ledger/audit/invalid-role-grant-without-role.json": {"json_path": "$", "validator": "required"},
   "ledger/audit/invalid-extra-field.json": {"json_path": "$", "validator": "additionalProperties"},
   "events/audit/invalid-token-grant-without-allowed-agents.json": {"json_path": "$", "validator": "required"},
