@@ -943,6 +943,9 @@ STORE_REF_CASES = [
     ("mem0-platform-bad-port", MP, {"host": "https://api.mem0.ai:99999", "project_id": "proj_A1"}, None),
     ("mem0-platform-host-not-string", MP, {"host": 443, "project_id": "proj_A1"}, None),
     ("mem0-platform-no-project", MP, {"host": "https://api.mem0.ai"}, None),
+    ("mem0-platform-empty-project", MP, {"host": "https://api.mem0.ai", "project_id": ""}, None),
+    ("mem0-platform-project-not-string", MP, {"host": "https://api.mem0.ai", "project_id": 42}, None),
+    ("mem0-platform-no-project-override", MP, {"host": "https://api.mem0.ai"}, PROD),
     ("mem0-platform-collection-name-ignored", MP, {"collection_name": "proj_A1"}, None),
     ("mem0-platform-override", MP, {"project_id": "proj_A1"}, "proj_A1=" + PROD),
     ("git-https-token-canary", GIT, {"url": "https://x-access-token:CANARY@github.com/o/r.git"}, None),
@@ -1224,6 +1227,8 @@ _HTTP_PORTS = {"https": "443", "http": "80"}
 
 
 def _ref_mem0_platform(cfg):
+    if _absent(cfg.get("project_id")) or not isinstance(cfg.get("project_id"), str):
+        return None  # fail closed: no default project
     url = cfg.get("host")
     if _absent(url):
         url = "https://api.mem0.ai"
@@ -1285,7 +1290,7 @@ def ref_override(text, coll):
 def ref_store_ref(provider, cfg, override, root, kid, tenant):
     coll = cfg.get("project_id" if ref_provider(provider) == MP else "collection_name")
     if _absent(coll) or not isinstance(coll, str):
-        coll = "files" if ref_provider(provider) == "git" else "mem0"
+        coll = {"git": "files", MP: "unparsed"}.get(ref_provider(provider), "mem0")
     elif not _is_unicode(coll):
         coll = "unparsed"
     if override is not None:

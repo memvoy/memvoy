@@ -329,10 +329,18 @@ def _qdrant_endpoint(config: object) -> str:
 # --- mem0_platform -------------------------------------------------------------------------------
 
 
+def _project_id(config: object) -> str | None:
+    value = _field(config, "project_id")
+    return value if isinstance(value, str) and value else None
+
+
 def _mem0_platform_endpoint(config: object) -> str:
     """`<host>:<port>` of the client's base URL (`host`, default https://api.mem0.ai). The scheme is
     `https` (443) or `http` (80), any case; without `://` the text is an authority alone (port 443).
-    The path, query and userinfo are dropped."""
+    The path, query and userinfo are dropped. Without a project id (absent, empty or not a string) the
+    endpoint is `unparsed` (fail closed): a guessed default would merge every such project into one store."""
+    if _project_id(config) is None:
+        raise _Unparsed
     url = _opt_str(_field(config, "host")) or MEM0_PLATFORM_HOST
     scheme, sep, rest = url.partition("://")
     if sep:
@@ -439,8 +447,11 @@ def endpoint(provider: str, config: object) -> str:
 
 
 def collection_name(config: object, provider: str = "") -> str:
-    """`collection_name`; for hosted Mem0 the project id (`project_id`), which names the store."""
-    name = _field(config, "project_id" if provider == MEM0_PLATFORM else "collection_name")
+    """`collection_name`; for hosted Mem0 the project id (`project_id`), which names the store, and
+    `unparsed` without one (never the default collection: see `_mem0_platform_endpoint`)."""
+    if provider == MEM0_PLATFORM:
+        return _project_id(config) or UNPARSED
+    name = _field(config, "collection_name")
     if isinstance(name, str) and name:
         return name
     return GIT_COLLECTION if provider == "git" else DEFAULT_COLLECTION

@@ -131,7 +131,10 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   the pgvector URI rules (a missing host is `unparsed`), and everything after it is dropped. Endpoint
   `<host>:<port>`, so `https://api.mem0.ai` and `HTTPS://API.Mem0.ai:443/v1/` are both `api.mem0.ai:443`.
   An SDK wrapper must resolve the project id (`/v1/ping/`) before computing the ref when the client was
-  built without one.
+  built without one. Fail closed: a `project_id` that is absent, empty or not a string gives endpoint
+  `unparsed` and collection `unparsed` (never the default collection, which would merge every such
+  project, of any org, into one store); `MEMVOY_STORE_REF` is the way out. The provider name
+  `mem0_platform` is reserved for the hosted client: Mem0 OSS has no vector store of that name.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different

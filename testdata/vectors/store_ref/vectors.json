@@ -1005,8 +1005,37 @@
    "config": {
     "host": "https://api.mem0.ai"
    },
-   "endpoint": "api.mem0.ai:443",
-   "ref": "mem0_platform:k1:WPPN5USdZe1KH0IIfEZWXSnDwO1CAkyEsFpBcBgGS2g:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+   "endpoint": "unparsed",
+   "ref": "mem0_platform:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:byzcB7qKcl_MHVmCqfjDljbsAjvdSJIYeY48TjnFP0U"
+  },
+  {
+   "name": "mem0-platform-empty-project",
+   "provider": "mem0_platform",
+   "config": {
+    "host": "https://api.mem0.ai",
+    "project_id": ""
+   },
+   "endpoint": "unparsed",
+   "ref": "mem0_platform:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:byzcB7qKcl_MHVmCqfjDljbsAjvdSJIYeY48TjnFP0U"
+  },
+  {
+   "name": "mem0-platform-project-not-string",
+   "provider": "mem0_platform",
+   "config": {
+    "host": "https://api.mem0.ai",
+    "project_id": 42
+   },
+   "endpoint": "unparsed",
+   "ref": "mem0_platform:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:byzcB7qKcl_MHVmCqfjDljbsAjvdSJIYeY48TjnFP0U"
+  },
+  {
+   "name": "mem0-platform-no-project-override",
+   "provider": "mem0_platform",
+   "config": {
+    "host": "https://api.mem0.ai"
+   },
+   "override": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI",
+   "ref": "pgvector:k1:aT12dz0_pY_Q-jv0QpupQboZTQwX-QJ12ObNd2floAY:k1:Mz3SF3oBsIN-cIPF6ihSHOQ7awNpoP6-COGkMS2kiMI"
   },
   {
    "name": "mem0-platform-collection-name-ignored",
@@ -1014,8 +1043,8 @@
    "config": {
     "collection_name": "proj_A1"
    },
-   "endpoint": "api.mem0.ai:443",
-   "ref": "mem0_platform:k1:WPPN5USdZe1KH0IIfEZWXSnDwO1CAkyEsFpBcBgGS2g:k1:yM7m6lNi1JuJksi37rIAFoyuTrDHbuQav78lUEjmUu0"
+   "endpoint": "unparsed",
+   "ref": "mem0_platform:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:byzcB7qKcl_MHVmCqfjDljbsAjvdSJIYeY48TjnFP0U"
   },
   {
    "name": "mem0-platform-override",

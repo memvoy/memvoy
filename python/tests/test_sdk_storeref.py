@@ -277,3 +277,17 @@ def test_mem0_platform_ref_never_echoes_userinfo(caplog):
     ref = _storeref.store_ref("mem0_platform", cfg, HASHER)
     assert "CANARY" not in ref and "CANARY" not in caplog.text
     assert _storeref.endpoint("mem0_platform", cfg) == "api.mem0.ai:443"
+
+
+def test_mem0_platform_without_project_fails_closed(caplog):
+    """A client built without a project id must not share one valid-looking ref with every other such
+    client (projects of different orgs on api.mem0.ai): the ref is visibly degraded, never the default."""
+    caplog.set_level(logging.WARNING)
+    _storeref._warned = False
+    client = types.SimpleNamespace(host="https://api.mem0.ai", org_id="org_CANARY", project_id=None)
+    ref = _storeref.store_ref("mem0_platform", client, HASHER)
+    assert ref == _mem0_platform_case("mem0-platform-no-project")["ref"]
+    assert ref != _mem0_platform_case("mem0-platform-https")["ref"]
+    assert _storeref.endpoint("mem0_platform", client) == "unparsed"
+    assert _storeref.collection_name(client, "mem0_platform") == "unparsed"
+    assert "reported once" in caplog.text and "CANARY" not in caplog.text
