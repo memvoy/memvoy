@@ -10,7 +10,7 @@ orphan upload) run as one connector instance: its own ingest token, producer id 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from datetime import datetime, timezone
 from typing import cast
 
@@ -34,6 +34,7 @@ REF_TOKEN = re.compile(r"[\x21-\x7e]{1,256}")  # defs.json ref_token
 MAX_SCOPE_KEYS = 16  # defs.json scope maxProperties
 RUN_LINKS = frozenset({"explicit", "otel", "framework", "unattributed"})  # defs.json run.link_source
 MAX_UINT53 = 2**53 - 1
+MAX_DERIVED_FROM = 1000  # version.observed.json derived_from maxItems
 # One accepted form on every Python version (3.11+ fromisoformat accepts more than 3.10's).
 _ISO = re.compile(
     r"([0-9]{4}-[0-9]{2}-[0-9]{2})[Tt ]([0-9]{2}:[0-9]{2}:[0-9]{2})"
@@ -158,11 +159,28 @@ class Builder:
         history: History,
         run: Mapping[str, str] | None = None,
         supersedes: str | None = None,
+        derived_from: Sequence[str] | None = None,
     ) -> Observation:
         """`record.text` is hashed here (content hash and sentence fingerprints) and not kept.
-        `supersedes` is the native id this version replaces under its new id (a renamed git heading)."""
+        `supersedes` is the native id this version replaces under its new id (a renamed git heading).
+        `derived_from` (side copies only) lists the main store's native ids this row came from: values
+        that are not native ids are left out, repeats once, and past MAX_DERIVED_FROM the list is cut
+        and marked `derived_from_truncated`. Empty after that: left out."""
         native_id = self.native(record.native_id)
         replaced = self.native(supersedes) if supersedes is not None else None
+        derived: list[dict[str, str]] = []
+        truncated = False
+        if derived_from is not None:
+            if "side_of" not in self.store:
+                raise ValueError("derived_from is for side copy stores only")
+            for value in dict.fromkeys(v for v in derived_from if isinstance(v, str)):
+                pair = _events.native(self.hasher, value)
+                if pair is None:
+                    continue
+                if len(derived) == MAX_DERIVED_FROM:
+                    truncated = True
+                    break
+                derived.append(pair)
         event = self._event("version.observed")
         if run is not None:
             event["run"] = _run(run)
@@ -172,6 +190,10 @@ class Builder:
         event["native_id"] = native_id
         if replaced is not None:
             event["supersedes"] = replaced
+        if derived:
+            event["derived_from"] = derived
+            if truncated:
+                event["derived_from_truncated"] = True
         event["content_hash"] = self.hasher.content(record.text)
         fps = self.hasher.fingerprints(record.text)
         if fps:

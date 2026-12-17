@@ -143,6 +143,9 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   the computed shape `^[a-z0-9_]{1,32}:k<kid>:<43 base64url>:k<kid>:<43 base64url>$` (kid 1-9999 without
   leading zeros, canonical base64url of 32 bytes). Any other whitespace or shape is invalid
   (`invalid_overrides` must be rejected). A collection without a pair uses the computed ref.
+- *Side copy* (memvoy#108; a Mem0 entity index, history or messages table): the main store's ref (computed
+  or override) with its provider replaced by the side kind, `mem0_entities:<host hash>:<collection hash>`;
+  `store.side_of` carries the main ref.
 
 **Sections (§9.3, DECISIONS 2026-12-15).** A memory file is split into sections; each section is one memory
 with `native_id = <path> "#" <slug>`, where the path is repo-relative POSIX, as given.

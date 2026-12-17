@@ -38,6 +38,16 @@ ids and stamps; full rows are read only for the ones it sends. It sends:
 A known row whose change committed later than `poll_lag_s` after its stamp is not detected: the state
 keeps no content hashes. Text is read only for rows sent, hashed, and dropped. A pass holds one id hash
 per row (about 100 B each) to find absences.
+
+After the collection's pass, reconcile reads Mem0's side copies (see `mem0_side`) as their own stores
+(`store.side_of` = this store's ref): the entity table `<collection>_entities` (the read-only role
+needs SELECT on it too), with a `derived_from` edge per `linked_memory_ids`, and the history file's
+`history` and `messages` tables. Side native ids are prefixed (`entity:`, `history:`, `message:`) and
+`known` is split by prefix, so the collection's absence check never sees them. Polls and snapshots read
+the collection only; a side row is first sent by the next reconcile. Entities have no timestamp: the
+connector keeps one payload digest per entity id in memory and resends an entity whose payload changed
+(after a restart, every entity once). Messages are churn (Mem0 keeps the last 10 per scope): their
+observations carry no id hash and their pass sends no absences.
 """
 
 from __future__ import annotations
@@ -45,13 +55,14 @@ from __future__ import annotations
 import os
 import sqlite3
 import uuid
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from memvoy import _storeref
 
+from . import mem0_side as side_mod
 from . import register
 from .contract import (
     PAUSE,
@@ -137,6 +148,9 @@ class Mem0PgvectorConnector(Connector):
     limits = {"poll_interval_s": 60, "reconcile_interval_s": 300, "max_rows_per_s": 2000}
 
     _conn: psycopg.Connection[Any] | None = None
+    _side_builders: dict[str, Builder] | None = None
+    _entity_digests: dict[str, int] | None = None  # entity id -> payload digest of the last pass
+    _messages_sent: frozenset[str] = frozenset()  # id hashes of messages sent and still there
 
     def make_builder(self) -> Builder:
         raw = self.config.get("store_ref")
@@ -161,15 +175,15 @@ class Mem0PgvectorConnector(Connector):
         )
 
     def side_copies(self) -> Sequence[SideCopy]:
-        """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`
-        (when its graph/entity feature is on), old and new text in the history file's `history` table,
-        and the conversation in its `messages` table. None is erased and re-checked yet, so a deletion
-        receipt names all three as not verified; history is readable when the history file is."""
+        """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`,
+        old and new text in the history file's `history` table, and the conversation in its `messages`
+        table. Reconcile reads all three (history and messages when the history file is readable). None
+        is erased and re-checked yet (G3), so a deletion receipt names all three as not verified."""
         history = self._history_mode() == "full"
         return (
-            SideCopy("entities", readable=False, checked=False),
+            SideCopy("entities", readable=True, checked=False),
             SideCopy("history", readable=history, checked=False),
-            SideCopy("messages", readable=False, checked=False),
+            SideCopy("messages", readable=history, checked=False),
         )
 
     # ---- database ------------------------------------------------------------------------------
@@ -199,10 +213,12 @@ class Mem0PgvectorConnector(Connector):
             raise ValueError("poll_lag_s must be an integer from 0 to 3600")
         return lag
 
-    def _query(self, query: str, params: Sequence[object] = ()) -> list[Row]:
+    def _query(
+        self, query: str, params: Sequence[object] = (), table: psycopg.sql.Identifier | None = None
+    ) -> list[Row]:
         from psycopg import sql
 
-        statement = sql.SQL(query).format(table=self._table())
+        statement = sql.SQL(query).format(table=table if table is not None else self._table())
         try:
             conn = self._connection()
             with conn.transaction(), conn.cursor() as cur:
@@ -310,7 +326,12 @@ class Mem0PgvectorConnector(Connector):
 
     def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | Pause]:
         started = datetime.now(timezone.utc)
-        valid = {h: v for h, v in known.items() if isinstance(v, str) and self._native_hash(v) == h}
+        valid: dict[str, str] = {}  # the collection's known ids
+        side_known: dict[str, dict[str, str]] = {side: {} for side in side_mod.SIDES}
+        for id_hash, value in known.items():
+            if isinstance(value, str) and self._native_hash(value) == id_hash:
+                side = side_mod.side_of(value)
+                (valid if side is None else side_known[side])[id_hash] = value
         observed = {v for v in known.values() if isinstance(v, str)}  # plain ids, under any key
         seen: set[str] = set()
         rows_seen = missed = 0
@@ -366,6 +387,7 @@ class Mem0PgvectorConnector(Connector):
         yield self.builder.reconcile_done(
             started_at=started, ended_at=ended, seen=rows_seen, absent=len(absent)
         )
+        yield from self._reconcile_sides(side_known, seen)
 
     def _native_hash(self, value: str) -> str | None:
         try:
@@ -377,6 +399,260 @@ class Mem0PgvectorConnector(Connector):
         rows = self._query(f"SELECT {_COLUMNS} FROM {{table}} WHERE id = ANY(%s::uuid[]) ORDER BY id", [ids])
         self.throttle(len(rows))
         return rows
+
+    # ---- side copies (Mem0 gaps G2, memvoy#108) ----------------------------------------------------
+
+    def _side_builder(self, side: str) -> Builder:
+        if self._side_builders is None:
+            main = self.builder.store["ref"]
+            self._side_builders = {
+                s: Builder(self.hasher, kind, _storeref.side_ref(kind, main), side_of=main)
+                for s, kind in side_mod.SIDE_KIND.items()
+            }
+        return self._side_builders[side]
+
+    def _entity_name(self) -> str:
+        return _storeref.collection_name(self.config, "pgvector") + side_mod.ENTITY_SUFFIX
+
+    def _reconcile_sides(
+        self, side_known: Mapping[str, Mapping[str, str]], main_seen: set[str]
+    ) -> Iterator[Observation | Pause]:
+        """One pass per side copy after the collection's pass: version.observed(reconcile) for rows not
+        known yet (entities: also for rows whose payload changed since this process last sent them),
+        record.absent for known ids gone, then that side store's reconcile.done. A side copy that is
+        not there and never was is skipped silently; one whose ids were seen before but that is gone or
+        unreadable, or one without the pinned columns, gets reconcile.done(status error) and no
+        absences. A failing side pass never stops the next one.
+
+        Messages are the exception: Mem0 keeps only the last 10 per scope and deletes the rest on each
+        add, so a message going away is normal churn, not a delete. The messages pass sends no
+        record.absent, and its observations carry no id hash, so the host never keeps message ids
+        (they would pile up with nothing to remove them). This process remembers which messages it
+        sent; after a restart the current ones (at most 10 per scope) are sent once again."""
+        passes: tuple[tuple[str, Callable[..., Generator[Observation | Pause, None, bool]]], ...] = (
+            (side_mod.ENTITIES, self._entity_pass),
+            (side_mod.HISTORY, self._file_pass),
+            (side_mod.MESSAGES, self._file_pass),
+        )
+        scopes: list[set[tuple[object, ...]]] = []  # the collection's scopes, read once when needed
+        for side, run in passes:
+            builder = self._side_builder(side)
+            known = side_known[side]
+            if side == side_mod.MESSAGES:
+                known = {**known, **dict.fromkeys(self._messages_sent, "")}
+            started = datetime.now(timezone.utc)
+            seen: set[str] = set()
+            counts = [0]
+            try:
+                present = yield from run(side, known, seen, counts, main_seen, scopes)
+                if not present:
+                    if known:
+                        raise side_mod.SideStoreMissing()
+                    continue
+            except Exception as exc:  # noqa: BLE001 - reported on that side store's reconcile.done
+                yield builder.reconcile_done(
+                    started_at=started,
+                    ended_at=datetime.now(timezone.utc),
+                    seen=counts[0],
+                    absent=0,
+                    error=exc,
+                )
+                continue
+            absent = [] if side == side_mod.MESSAGES else [v for h, v in known.items() if h not in seen]
+            for value in absent:
+                yield builder.record_absent(value, observation="reconcile")
+            yield builder.reconcile_done(
+                started_at=started, ended_at=datetime.now(timezone.utc), seen=counts[0], absent=len(absent)
+            )
+
+    def _side_hash(self, side: str, store_id: str) -> tuple[str, str] | None:
+        value = side_mod.PREFIX[side] + store_id
+        try:
+            return value, self._side_builder(side).native(value)["h"]
+        except ValueError:
+            return None
+
+    def _entity_pass(
+        self,
+        side: str,
+        known: Mapping[str, str],
+        seen: set[str],
+        counts: list[int],
+        main_seen: set[str],
+        scopes: list[set[tuple[object, ...]]],
+    ) -> Generator[Observation | Pause, None, bool]:
+        from psycopg import sql
+
+        # The entity table lives in the collection table's schema (Mem0 copies the collection's config).
+        info = self._query(
+            "SELECT e.oid IS NOT NULL, n.nspname, "
+            "e.oid IS NOT NULL AND has_table_privilege(e.oid, 'SELECT'), "
+            "ARRAY(SELECT attname || ' ' || format_type(atttypid, NULL) FROM pg_attribute "
+            "WHERE attrelid = e.oid AND attnum > 0 AND NOT attisdropped) "
+            "FROM pg_class m JOIN pg_namespace n ON n.oid = m.relnamespace "
+            "LEFT JOIN pg_class e ON e.relnamespace = m.relnamespace AND e.relname = %s "
+            "WHERE m.oid = to_regclass(quote_ident(%s))",
+            [self._entity_name(), _storeref.collection_name(self.config, "pgvector")],
+        )
+        if not info or not info[0][0]:
+            return False
+        _, schema, granted, columns = info[0]
+        table = sql.Identifier(schema, self._entity_name())
+        if not granted:
+            raise side_mod.SideStoreMissing()  # the read-only role needs SELECT on the entity table too
+        if not {"id uuid", "payload jsonb"} <= set(columns or ()):
+            raise side_mod.SideSchemaUnknown()
+        digests: dict[str, int] = {}
+        sent = self._entity_digests or {}
+        last = NIL_ID
+        while True:
+            rows = self._query(
+                "SELECT id, hashtextextended(payload::text, 0) FROM {table} "
+                f"WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}",
+                [last],
+                table,
+            )
+            if rows:
+                self.throttle(len(rows))
+            send: list[str] = []
+            for native_id, digest in rows:
+                nid = str(native_id)
+                pair = self._side_hash(side, nid)
+                if pair is None:
+                    continue
+                seen.add(pair[1])
+                digests[nid] = digest
+                if pair[1] not in known or sent.get(nid) != digest:
+                    send.append(nid)
+            counts[0] += len(rows)
+            if send:
+                yield from self._entity_observations(send, table)
+            yield PAUSE
+            if len(rows) < PAGE:
+                break
+            last = str(rows[-1][0])
+        self._entity_digests = digests  # a restart forgets them: every entity is sent once again
+        return True
+
+    def _entity_observations(self, ids: list[str], table: psycopg.sql.Identifier) -> Iterator[Observation]:
+        keys = ", ".join(f"payload->>'{k}'" for k in SCOPE_KEYS)
+        rows = self._query(
+            f"SELECT id, payload->>'data', payload->'linked_memory_ids', {keys} FROM {{table}} "
+            "WHERE id = ANY(%s::uuid[]) ORDER BY id",
+            [ids],
+            table,
+        )
+        self.throttle(len(rows))
+        builder = self._side_builder(side_mod.ENTITIES)
+        for row in rows:
+            native_id, text, linked = str(row[0]), row[1], row[2]
+            if not isinstance(text, str):
+                continue  # not a Mem0 entity row
+            scope = {k: v for k, v in zip(SCOPE_KEYS, row[3:], strict=True) if isinstance(v, str)}
+            linked_ids = [u for u in map(_uuid, linked if isinstance(linked, list) else []) if u is not None]
+            record = Record(side_mod.PREFIX[side_mod.ENTITIES] + native_id, text, scope=scope)
+            yield builder.version_observed(
+                record, observation="reconcile", precision="coarse", history="none", derived_from=linked_ids
+            )
+
+    def _file_pass(
+        self,
+        side: str,
+        known: Mapping[str, str],
+        seen: set[str],
+        counts: list[int],
+        main_seen: set[str],
+        scopes: list[set[tuple[object, ...]]],
+    ) -> Generator[Observation | Pause, None, bool]:
+        """history or messages. A row not known yet is sent only when it belongs to this collection: a
+        history row of a memory the collection's pass just saw, a message of a scope the collection
+        has. A history file shared by several collections is thus not attributed to each of them."""
+        path = self._history_path()
+        if path is None:
+            return False
+        file = side_mod.HistoryFile(path)
+        try:
+            if not file.has(side):
+                return False
+        except side_mod.SideStoreMissing:
+            return False  # the caller reports it if ids of this side were seen before
+        except sqlite3.Error:
+            raise side_mod.SideStoreMissing() from None
+        kept: set[str] = set()  # known or sent, and still there
+        last = ""
+        while True:
+            try:
+                rows = file.page(side, last, PAGE)
+            except sqlite3.Error:
+                raise side_mod.SideStoreMissing() from None
+            if rows:
+                self.throttle(len(rows))
+            send: list[str] = []
+            for store_id, key in rows:
+                if not isinstance(store_id, str):
+                    continue
+                pair = self._side_hash(side, store_id)
+                if pair is None:
+                    continue
+                seen.add(pair[1])
+                if pair[1] in known:
+                    kept.add(pair[1])
+                elif self._belongs(side, key, main_seen, scopes):
+                    send.append(store_id)
+                    kept.add(pair[1])
+            counts[0] += len(rows)
+            if send:
+                try:
+                    full = file.rows(side, send)
+                except sqlite3.Error:
+                    raise side_mod.SideStoreMissing() from None
+                self.throttle(len(full))
+                yield from self._file_observations(side, full)
+            yield PAUSE
+            if len(rows) < PAGE:
+                break
+            last = str(rows[-1][0])
+        if side == side_mod.MESSAGES:
+            self._messages_sent = frozenset(kept)
+        return True
+
+    def _belongs(
+        self, side: str, key: object, main_seen: set[str], scopes: list[set[tuple[object, ...]]]
+    ) -> bool:
+        if side == side_mod.HISTORY:
+            memory_id = _uuid(key)
+            return memory_id is not None and self._native_hash(memory_id) in main_seen
+        scope = side_mod.parse_session_scope(key)
+        if scope is None:
+            return False
+        if not scopes:
+            cols = ", ".join(f"payload->>'{k}'" for k in SCOPE_KEYS)
+            scopes.append({tuple(r) for r in self._query(f"SELECT DISTINCT {cols} FROM {{table}}")})
+        return side_mod.scope_key(scope) in scopes[0]
+
+    def _file_observations(self, side: str, rows: list[Row]) -> Iterator[Observation]:
+        builder = self._side_builder(side)
+        prefix = side_mod.PREFIX[side]
+        for row in rows:
+            if side == side_mod.HISTORY:
+                store_id, memory_id, new, old, updated_at, created_at = row
+                text = new if isinstance(new, str) else old  # a delete keeps the text in old_memory
+                record = Record(
+                    prefix + store_id, text if isinstance(text, str) else "", None, updated_at or created_at
+                )
+                linked = [m for m in (_uuid(memory_id),) if m is not None]
+                yield builder.version_observed(
+                    record, observation="reconcile", precision="coarse", history="none", derived_from=linked
+                )
+            else:
+                store_id, session_scope, content, created_at = row
+                scope = side_mod.parse_session_scope(session_scope) or {}
+                text = content if isinstance(content, str) else ""
+                record = Record(prefix + store_id, text, None, created_at, None, scope)
+                obs = builder.version_observed(
+                    record, observation="reconcile", precision="coarse", history="none"
+                )
+                yield Observation(obs.kind, obs.event)  # no id hash: the host does not keep message ids
 
     # ---- history file (design 10.3: get_version) --------------------------------------------------
 
