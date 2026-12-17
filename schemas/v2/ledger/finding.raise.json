@@ -1,0 +1,116 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/finding.raise.json",
+  "title": "finding.raise (design 5.3, 8.7): written only by the server producer; raises or updates a finding. Re-raising the same finding_id is idempotent; status only moves provisional to open",
+  "$comment": "finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "finding.raise"
+    },
+    "finding_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "finding_kind": {
+      "enum": [
+        "unmanaged_writer",
+        "projection_error"
+      ]
+    },
+    "status": {
+      "enum": [
+        "provisional",
+        "open"
+      ]
+    },
+    "severity": {
+      "enum": [
+        "info",
+        "low",
+        "medium",
+        "high"
+      ]
+    },
+    "due_at": {
+      "$ref": "../defs.json#/$defs/timestamp"
+    },
+    "refs": {
+      "description": "What the finding is about; refs[0] is the primary ref. A Memvoy id with its type, or a ledger seq (a projection_error names the entry it could not apply).",
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "uniqueItems": true,
+      "items": {
+        "oneOf": [
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "enum": [
+                  "version",
+                  "memory",
+                  "store"
+                ]
+              },
+              "id": {
+                "$ref": "../defs.json#/$defs/ulid"
+              }
+            },
+            "required": [
+              "type",
+              "id"
+            ],
+            "additionalProperties": false
+          },
+          {
+            "type": "object",
+            "properties": {
+              "type": {
+                "const": "seq"
+              },
+              "seq": {
+                "$ref": "../defs.json#/$defs/seq"
+              }
+            },
+            "required": [
+              "type",
+              "seq"
+            ],
+            "additionalProperties": false
+          }
+        ]
+      }
+    }
+  },
+  "required": [
+    "kind",
+    "finding_id",
+    "finding_kind",
+    "status",
+    "severity",
+    "refs"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "status": {
+        "const": "provisional"
+      }
+    },
+    "required": [
+      "status"
+    ]
+  },
+  "then": {
+    "required": [
+      "due_at"
+    ]
+  },
+  "else": {
+    "not": {
+      "required": [
+        "due_at"
+      ]
+    }
+  }
+}
