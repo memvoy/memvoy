@@ -118,6 +118,7 @@
   "events/audit/invalid-access-mode-health-enforce.json": {"json_path": "$.access_mode", "validator": "enum"},
   "events/audit/invalid-access-mode-finance-inherit.json": {"json_path": "$.access_mode", "validator": "enum"},
   "events/audit/invalid-access-mode-all-off.json": {"json_path": "$.access_mode", "validator": "not"},
+  "events/audit/invalid-access-mode-credential-off.json": {"json_path": "$.access_mode", "validator": "not"},
   "events/audit/invalid-access-mode-owner-off.json": {"json_path": "$.access_mode", "validator": "not"},
   "events/audit/invalid-access-mode-rule-off.json": {"json_path": "$.access_mode", "validator": "not"},
   "events/audit/invalid-access-rule-create-category-by-user.json": {"json_path": "$.actor.type", "validator": "const"},
