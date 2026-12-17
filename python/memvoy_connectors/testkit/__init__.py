@@ -12,6 +12,7 @@ import contextlib
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Iterator, Mapping
+from dataclasses import asdict
 
 import orjson
 
@@ -148,6 +149,13 @@ class ConnectorContract(ABC):
             assert isinstance(caps, Capabilities) and manifest["capabilities"]["history"] == caps.history  # type: ignore[index]
             first = self._check(list(c.observe_store()))[0]
             assert first.kind == "store.observed" and first.event["manifest"] == manifest
+            copies = c.side_copies()
+            if copies is None:
+                assert "side_copies" not in manifest
+            else:
+                names = [s.name for s in copies]
+                assert len(set(names)) == len(names), "side copy names must be unique"
+                assert manifest["side_copies"] == [asdict(s) for s in copies]
 
     def test_backfill_lists_memories_written_before_the_connector(self) -> None:
         with self._harness() as h:

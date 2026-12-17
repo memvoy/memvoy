@@ -50,7 +50,7 @@ from __future__ import annotations
 import random
 import time
 import uuid
-from collections.abc import Generator, Iterator, Mapping
+from collections.abc import Generator, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -69,6 +69,7 @@ from .contract import (
     Pause,
     Record,
     ScopeInfo,
+    SideCopy,
     Unknown,
 )
 from .emitter import Builder, utc_ts
@@ -243,6 +244,16 @@ class Mem0PlatformConnector(Connector):
             restore=False,
             erase=False,
             multi_get=False,
+        )
+
+    def side_copies(self) -> Sequence[SideCopy]:
+        """Hosted Mem0 keeps entities and the conversation messages, but its API exposes neither, so
+        they stay not verified on a deletion receipt; history is read through the history route. Whether
+        Mem0's delete also purges hosted history is not checked yet."""
+        return (
+            SideCopy("entities", readable=False, checked=False),
+            SideCopy("history", readable=True, checked=False),
+            SideCopy("messages", readable=False, checked=False),
         )
 
     # ---- API -----------------------------------------------------------------------------------
