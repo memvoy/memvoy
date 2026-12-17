@@ -19,7 +19,7 @@
             "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
             "version_id": {"$ref": "defs.json#/$defs/ulid"},
             "native_version_ref": {"oneOf": [{"$ref": "defs.json#/$defs/ref_token"}, {"type": "null"}]},
-            "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"}
+            "connector_id": {"$ref": "defs.json#/$defs/connector_id"}
           },
           "required": ["store_id", "native_id", "version_id", "connector_id"],
           "additionalProperties": false

@@ -87,6 +87,11 @@
       "additionalProperties": {"$ref": "#/$defs/ulid"},
       "maxProperties": 16
     },
+    "connector_id": {
+      "description": "A memvoy-data connector instance: its config id, unique within one data plane (memvoy-data's config ids are [a-z0-9][a-z0-9-]{0,39}). The same rule a view grant's target.connector_id follows, so every value here is one a grant accepts.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_.-]{1,64}$"
+    },
     "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]},
     "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages"]},
     "store": {

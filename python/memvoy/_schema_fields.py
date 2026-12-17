@@ -218,6 +218,7 @@ EVENT_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
             [
                 "agent",
                 "agent_source",
+                "connector_id",
                 "est_count",
                 "kind",
                 "manifest",
