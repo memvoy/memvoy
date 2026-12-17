@@ -528,7 +528,10 @@ def test_reconcile_pauses_after_each_page_and_the_poll_can_run_between(harness, 
         kinds.append("PAUSE" if o is PAUSE else o.kind)
         if o is PAUSE:
             c.changes(cursor)  # a poll between pages
-    assert kinds == ["PAUSE", "PAUSE", "PAUSE", "reconcile.done"]  # pages of 2, 2, 1; all known
+    assert kinds[:4] == ["PAUSE", "PAUSE", "PAUSE", "reconcile.done"]  # pages of 2, 2, 1; all known
+    # Then the side passes (history rows of the 5 writes: pages of 2, 2, 1), each page closed by a PAUSE.
+    history = kinds[4 : kinds.index("reconcile.done", 4) + 1]
+    assert history.count("PAUSE") == 3 and history.count("version.observed") == 5
 
 
 def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
