@@ -86,14 +86,14 @@
       "then": {"required": ["target", "allowed_agents"], "properties": {"actor": {"properties": {"type": {"enum": ["user", "system"]}}}, "target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
     },
     {
-      "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, a built-in category rule, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule; off (removed from the SDK document) only for a built-in category rule (Maruf, ask d0b9b972); health and finance only ever detect or are off (alert-only, specs/f2-minimal-setup-server.md).",
+      "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, a built-in category rule, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule; off (removed from the SDK document) only for health and finance (Maruf, asks d0b9b972, 7af8a1e3 A: credential, payment_card and gov_id never go below detect); health and finance only ever detect or are off (alert-only, specs/f2-minimal-setup-server.md).",
       "if": {"properties": {"kind": {"const": "audit.access_mode"}}, "required": ["kind"]},
       "then": {
         "required": ["access_rule", "access_mode"],
         "allOf": [
           {"if": {"properties": {"access_rule": {"const": "all"}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"enum": ["detect", "enforce"]}}}},
           {"if": {"properties": {"access_rule": {"enum": ["health", "finance"]}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"enum": ["detect", "off"]}}}},
-          {"if": {"properties": {"access_rule": {"enum": ["all", "owner"]}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"not": {"const": "off"}}}}},
+          {"if": {"properties": {"access_rule": {"enum": ["all", "owner", "credential", "payment_card", "gov_id"]}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"not": {"const": "off"}}}}},
           {"if": {"properties": {"access_rule": {"$ref": "../defs.json#/$defs/ulid"}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"not": {"const": "off"}}}}}
         ]
       }
