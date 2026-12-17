@@ -54,6 +54,9 @@ _GIT_DEFAULT_PORTS = {
 }
 DEFAULT = "default"
 UNPARSED = "unparsed"
+MEM0_PLATFORM = "mem0_platform"  # hosted Mem0 (Mem0 Platform, `MemoryClient`)
+MEM0_PLATFORM_HOST = "https://api.mem0.ai"  # MemoryClient's default base URL
+_HTTP_DEFAULT_PORTS = {"https": "443", "http": "80"}
 
 
 class _Unparsed(Exception):
@@ -323,6 +326,27 @@ def _qdrant_endpoint(config: object) -> str:
     return DEFAULT
 
 
+# --- mem0_platform -------------------------------------------------------------------------------
+
+
+def _mem0_platform_endpoint(config: object) -> str:
+    """`<host>:<port>` of the client's base URL (`host`, default https://api.mem0.ai). The scheme is
+    `https` (443) or `http` (80), any case; without `://` the text is an authority alone (port 443).
+    The path, query and userinfo are dropped."""
+    url = _opt_str(_field(config, "host")) or MEM0_PLATFORM_HOST
+    scheme, sep, rest = url.partition("://")
+    if sep:
+        default_port = _HTTP_DEFAULT_PORTS.get(scheme.translate(_UPPER_ASCII))
+        if default_port is None:
+            raise _Unparsed
+    else:
+        rest, default_port = url, _HTTP_DEFAULT_PORTS["https"]
+    _, host, port, _ = _authority(rest)
+    if host is None:
+        raise _Unparsed
+    return f"{_host(host)}:{_port(port) or default_port}"
+
+
 # --- git ----------------------------------------------------------------------------------------
 
 
@@ -392,7 +416,7 @@ def provider_name(provider: object) -> str:
 def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
-        if provider in ("pgvector", "qdrant", "git"):
+        if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM):
             for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
                 value = _field(config, name)
                 if isinstance(value, str):
@@ -403,6 +427,8 @@ def endpoint(provider: str, config: object) -> str:
             text = _qdrant_endpoint(config)
         elif provider == "git":
             text = _git_endpoint(config)
+        elif provider == MEM0_PLATFORM:
+            text = _mem0_platform_endpoint(config)
         else:
             return DEFAULT
         _check_utf8(text)
@@ -413,7 +439,8 @@ def endpoint(provider: str, config: object) -> str:
 
 
 def collection_name(config: object, provider: str = "") -> str:
-    name = _field(config, "collection_name")
+    """`collection_name`; for hosted Mem0 the project id (`project_id`), which names the store."""
+    name = _field(config, "project_id" if provider == MEM0_PLATFORM else "collection_name")
     if isinstance(name, str) and name:
         return name
     return GIT_COLLECTION if provider == "git" else DEFAULT_COLLECTION
@@ -428,8 +455,9 @@ def collection_hash(hasher: Hasher, name: str) -> str:
 
 
 def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefOverride | None = None) -> str:
-    """The store ref for a Mem0 `vector_store` (provider name and its config object or dict), or for
-    a git repository (provider "git", config {"url": <origin remote URL or None>})."""
+    """The store ref for a Mem0 `vector_store` (provider name and its config object or dict), for
+    a git repository (provider "git", config {"url": <origin remote URL or None>}), or for a hosted
+    Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"})."""
     prov = provider_name(provider)
     name = collection_name(config, prov)
     if override is not None:

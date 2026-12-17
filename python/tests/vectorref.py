@@ -809,6 +809,7 @@ PROD = "{PROD}"  # placeholder for a computed ref used as an override value
 PG = "pgvector"
 QD = "qdrant"
 GIT = "git"
+MP = "mem0_platform"
 
 
 def pg(**cfg):
@@ -923,6 +924,27 @@ STORE_REF_CASES = [
     ("override-by-collection", PG, pg(host="localhost"), "other={OTHER},memories=" + PROD),
     ("override-other-collection", PG, pg(host="localhost"), "other=" + PROD),
     # git repositories (memvoy-hook, git connector): config url = the origin remote
+    # hosted Mem0 (Mem0 Platform): config host = MemoryClient base URL, collection = project_id
+    ("mem0-platform-default-host", MP, {"project_id": "proj_A1"}, None),
+    ("mem0-platform-https", MP, {"host": "https://api.mem0.ai", "project_id": "proj_A1"}, None),
+    (
+        "mem0-platform-explicit-port",
+        MP,
+        {"host": "HTTPS://API.Mem0.ai:443/v1/?CANARY=1", "project_id": "proj_A1"},
+        None,
+    ),
+    ("mem0-platform-other-project", MP, {"host": "https://api.mem0.ai", "project_id": "proj_B2"}, None),
+    ("mem0-platform-org-ignored", MP, {"org_id": "org_CANARY", "project_id": "proj_A1"}, None),
+    ("mem0-platform-http", MP, {"host": "http://mem0-proxy.internal", "project_id": "proj_A1"}, None),
+    ("mem0-platform-no-scheme", MP, {"host": "mem0-proxy.internal:8443", "project_id": "proj_A1"}, None),
+    ("mem0-platform-userinfo", MP, {"host": "https://u:CANARY@api.mem0.ai", "project_id": "proj_A1"}, None),
+    ("mem0-platform-bad-scheme", MP, {"host": "ftp://api.mem0.ai", "project_id": "proj_A1"}, None),
+    ("mem0-platform-no-host", MP, {"host": "https://:443", "project_id": "proj_A1"}, None),
+    ("mem0-platform-bad-port", MP, {"host": "https://api.mem0.ai:99999", "project_id": "proj_A1"}, None),
+    ("mem0-platform-host-not-string", MP, {"host": 443, "project_id": "proj_A1"}, None),
+    ("mem0-platform-no-project", MP, {"host": "https://api.mem0.ai"}, None),
+    ("mem0-platform-collection-name-ignored", MP, {"collection_name": "proj_A1"}, None),
+    ("mem0-platform-override", MP, {"project_id": "proj_A1"}, "proj_A1=" + PROD),
     ("git-https-token-canary", GIT, {"url": "https://x-access-token:CANARY@github.com/o/r.git"}, None),
     ("git-https", GIT, {"url": "https://github.com/o/r"}, None),
     ("git-scp", GIT, {"url": "git@GitHub.com:o/r.git"}, None),
@@ -1198,13 +1220,37 @@ def _ref_git(cfg):
     return None if h is None or repo is None else f"{h}/{repo}"
 
 
+_HTTP_PORTS = {"https": "443", "http": "80"}
+
+
+def _ref_mem0_platform(cfg):
+    url = cfg.get("host")
+    if _absent(url):
+        url = "https://api.mem0.ai"
+    if not isinstance(url, str):
+        return None
+    default = "443"
+    if "://" in url:
+        scheme, url = url.split("://", 1)
+        default = _HTTP_PORTS.get("".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in scheme))
+        if default is None:
+            return None
+    parts = _split_authority(url)
+    if parts is None or not parts[1]:
+        return None
+    h, p = _endpoint_host(parts[1]), default if _absent(parts[2]) else _canon_port(parts[2])
+    return None if h is None or p is None else f"{h}:{p}"
+
+
 def ref_provider(provider):
     p = provider.lower()
     return p if re.fullmatch(r"[a-z0-9_]{1,32}", p) else "other"
 
 
 def ref_endpoint(provider, cfg):
-    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant, "git": _ref_git}.get(ref_provider(provider))
+    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant, "git": _ref_git, MP: _ref_mem0_platform}.get(
+        ref_provider(provider)
+    )
     if fn is None:
         return "default"
     for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
@@ -1237,7 +1283,7 @@ def ref_override(text, coll):
 
 
 def ref_store_ref(provider, cfg, override, root, kid, tenant):
-    coll = cfg.get("collection_name")
+    coll = cfg.get("project_id" if ref_provider(provider) == MP else "collection_name")
     if _absent(coll) or not isinstance(coll, str):
         coll = "files" if ref_provider(provider) == "git" else "mem0"
     elif not _is_unicode(coll):

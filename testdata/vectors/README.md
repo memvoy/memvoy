@@ -14,7 +14,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `entry/` | Salted payload hash, entry hash, chain links, edge values (§7.2) | Go, Python |
 | `merkle/` | RFC 6962 root and compact range for tree sizes 0-33 (§7.5, PC-11) | Go (plus `x/mod/sumdb/tlog`), Python |
 | `note/` | C2SP checkpoint body signed as a C2SP signed note (Ed25519) (§7.5) | Go (`x/mod/sumdb/note`), Python |
-| `store_ref/` | `store.ref` natural key (Mem0 stores and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
+| `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
 | `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 
@@ -122,6 +122,16 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   the endpoint. Case is kept because self-hosted servers can be case-sensitive; a hook and a connector that
   see one GitHub or GitLab repository under differently-cased URLs get different refs: set the
   `MEMVOY_STORE_REF` override (`files=<ref>`) on one side.
+- `mem0_platform` (hosted Mem0, Mem0 Platform; config = the `MemoryClient`, or `{host, project_id}` in the
+  connector): the *collection* is `project_id` (not `collection_name`; same default and hashing rules), so
+  the overrides' collection keys are project ids. The org id is not part of the ref: a project id names
+  one project on the service. The endpoint comes from `host`, the client's base URL, default
+  `https://api.mem0.ai`. With `://`, the scheme (any case) must be `https` (default port 443) or `http`
+  (80), else `unparsed`. Without `://`, the text is an authority alone (port 443). The authority follows
+  the pgvector URI rules (a missing host is `unparsed`), and everything after it is dropped. Endpoint
+  `<host>:<port>`, so `https://api.mem0.ai` and `HTTPS://API.Mem0.ai:443/v1/` are both `api.mem0.ai:443`.
+  An SDK wrapper must resolve the project id (`/v1/ping/`) before computing the ref when the client was
+  built without one.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different
