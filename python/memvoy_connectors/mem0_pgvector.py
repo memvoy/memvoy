@@ -177,13 +177,14 @@ class Mem0PgvectorConnector(Connector):
     def side_copies(self) -> Sequence[SideCopy]:
         """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`,
         old and new text in the history file's `history` table, and the conversation in its `messages`
-        table. Reconcile reads all three (history and messages when the history file is readable). None
-        is erased and re-checked yet (G3), so a deletion receipt names all three as not verified."""
+        table. Reconcile reads all three (history and messages when the history file is readable).
+        memvoy-executor erases and re-checks all three with `memvoy_writers.mem0_side` (G3); its probe
+        result per copy decides what a deletion receipt may call verified."""
         history = self._history_mode() == "full"
         return (
-            SideCopy("entities", readable=True, checked=False),
-            SideCopy("history", readable=history, checked=False),
-            SideCopy("messages", readable=history, checked=False),
+            SideCopy("entities", readable=True, checked=True),
+            SideCopy("history", readable=history, checked=True),
+            SideCopy("messages", readable=history, checked=True),
         )
 
     # ---- database ------------------------------------------------------------------------------
