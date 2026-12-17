@@ -280,6 +280,7 @@ EVENT_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
                 "fps",
                 "history",
                 "kind",
+                "labels",
                 "native_id",
                 "native_version_ref",
                 "observation",
