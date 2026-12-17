@@ -282,3 +282,107 @@ def test_changes_stops_within_its_budget(monkeypatch):
         assert seen == ids and cut  # some calls stopped at the budget, and none started over
     finally:
         h.close()
+
+
+# ---- P4: expiry, history, observe_ids -----------------------------------------------------------
+
+
+def test_versions_carry_expires_at(harness):
+    dated = harness.write("Expires later.", {"user_id": "u1"})
+    plain = harness.write("Never expires.", {"user_id": "u1"})
+    harness.fake.set_expiry(dated, "2099-12-31")
+    seen = {o.native_value: o.event for o in harness.connector().snapshot_all()}
+    for event in seen.values():
+        check(event, "version.observed")
+    assert seen[dated]["expires_at"] == "2099-12-30T10:00:00.000000Z"  # 00:00 at UTC+14
+    assert seen[plain]["expires_at"] is None and seen[plain]["history"] == "full"
+
+
+def test_expires_at_left_out_when_the_store_does_not_say():
+    from memvoy_connectors.mem0_platform import _expiry
+
+    assert _expiry({}) is memvoy_connectors.UNKNOWN
+    assert _expiry({"expiration_date": "31/12/2099"}) is memvoy_connectors.UNKNOWN
+    assert _expiry({"expiration_date": "2099-12-31T08:00:00+02:00"}) == "2099-12-31T06:00:00.000000Z"
+    record = memvoy_connectors.Record("m1", CANARY, expires_at=memvoy_connectors.UNKNOWN)
+    event = (
+        memvoy_connectors.Builder(HASHER, "mem0", "x:k1:" + "A" * 43 + ":k1:" + "A" * 43)
+        .version_observed(record, observation="poll", precision="coarse", history="full")
+        .event
+    )
+    assert "expires_at" not in event
+
+
+def test_reconcile_reports_an_expiry_not_a_bare_delete(harness):
+    gone = harness.write("Expired.", {"user_id": "u1"})
+    kept = harness.write("Kept.", {"user_id": "u1"})
+    harness.fake.set_expiry(gone, "2020-01-01")
+    out = _reconcile(harness.connector(), {HASHER.native(gone): gone, HASHER.native(kept): kept})
+    mine = [(o.kind, o.event.get("expires_at")) for o in out if o.native_value == gone]
+    assert mine == [("version.observed", "2019-12-31T10:00:00.000000Z"), ("record.absent", None)]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 1
+
+
+def test_get_version_reads_the_history_route(harness):
+    mid = harness.write("First version.", {"user_id": "u1", "run_id": "r9"})
+    harness.update(mid, "Second version.")
+    harness.delete(mid)
+    rows = harness.fake.histories[mid]
+    c = harness.connector()
+    first = c.get_version(mid, rows[0]["id"])
+    assert first is not None and first.text == "First version." and first.native_version_ref == rows[0]["id"]
+    assert first.scope == {"user_id": "u1", "run_id": "r9"}
+    assert c.get_version(mid, rows[1]["id"]).text == "Second version."
+    assert c.get_version(mid, rows[2]["id"]) is None  # the DELETE row
+    assert c.get_version(mid, "no-such-row") is None
+
+
+def _ids(c, ids, known) -> list[Observation]:
+    out = []
+    items = list(c.observe_ids(ids, known))
+    assert items[-1] is PAUSE
+    for item in items:
+        if item is not PAUSE:
+            check(item.event, item.kind)
+            out.append(item)
+    return out
+
+
+def test_observe_ids_reads_hinted_ids_and_believes_only_the_store(harness):
+    live = harness.write("Live.", {"agent_id": "a1"})
+    gone = harness.write("Gone.", {"agent_id": "a1"})
+    stranger = harness.write("Never known.", {"agent_id": "a1"})
+    harness.delete(gone)
+    harness.delete(stranger)
+    forged = "00000000-0000-4000-8000-000000000000"
+    c = harness.connector()
+    known = {HASHER.native(live): live, HASHER.native(gone): gone}
+    out = _ids(c, [live, gone, stranger, forged, live], known)
+    assert [(o.kind, o.native_value, o.event["observation"]) for o in out] == [
+        ("version.observed", live, "stream"),
+        ("record.absent", gone, "stream"),
+    ]
+    assert set(out[0].event["scope"]) == {"agent_id"}
+    harness.fake.fail_next(503, times=50)
+    c2 = harness.connector()
+    c2._api = lambda: _fast_failing(harness)  # an outage: raises, never an absence
+    with pytest.raises(Exception) as err:
+        list(c2.observe_ids([gone], known))
+    assert type(err.value).__name__ == "Unavailable"
+
+
+def _fast_failing(harness):
+    from memvoy_connectors.mem0_platform_api import PlatformClient
+
+    return PlatformClient(harness.fake.api_key, harness.fake.url, requests_per_s=0, retry_budget_s=0)
+
+
+def test_observe_ids_default_works_for_any_connector():
+    from memvoy_connectors.testkit import FakeHarness
+
+    h = FakeHarness(HASHER)
+    live = h.write("Fake live.", {"user_id": "u1"})
+    gone = h.write("Fake gone.", {"user_id": "u1"})
+    h.delete(gone)
+    out = _ids(h.connector(), [live, gone], {HASHER.native(gone): gone})
+    assert [(o.kind, o.native_value) for o in out] == [("version.observed", live), ("record.absent", gone)]

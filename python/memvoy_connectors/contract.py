@@ -12,6 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
+from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Literal, final
 
 from memvoy._keys import Hasher
@@ -43,6 +44,16 @@ class ScopeInfo:
     est_count: int | None = None
 
 
+class Unknown(Enum):
+    """A field the store did not say anything about (as opposed to None: the store said "none")."""
+
+    UNKNOWN = "unknown"
+
+
+UNKNOWN = Unknown.UNKNOWN
+OBSERVE_BATCH = 20  # ids read per step of observe_ids()
+
+
 @dataclass(frozen=True)
 class Record:
     """One memory version as read from the store. Transient: never persisted. Every field is left out
@@ -55,6 +66,9 @@ class Record:
     store_ts: str | None = field(default=None, repr=False)
     store_author: str | None = field(default=None, repr=False)  # personal ones are sent as a keyed hash
     scope: Mapping[str, str] = field(default_factory=dict, repr=False)
+    # When the store will expire the memory (a timestamp, or a store value utc_ts reads), None for no
+    # expiry, UNKNOWN when the store has no expiry or did not say.
+    expires_at: str | None | Unknown = field(default=UNKNOWN, repr=False)
 
 
 @dataclass(frozen=True)
@@ -179,6 +193,8 @@ class Connector(ABC):
         """Current version of one memory, for the Content API."""
 
     def get_many(self, native_ids: list[str]) -> dict[str, Record]:
+        """Current versions of the ids the store has. An id is left out only when the store says it
+        is gone; any other failure raises (observe_ids turns a left-out known id into a delete)."""
         out: dict[str, Record] = {}
         for native_id in native_ids:
             record = self.get(native_id)
@@ -216,6 +232,37 @@ class Connector(ABC):
         reported may be reported absent again. Both are expected and harmless (version ids
         deduplicate; the control plane folds repeated absences): do not track the polls' changes."""
         raise NotImplementedError
+
+    def observe_ids(
+        self, native_ids: Iterable[str], known: Mapping[str, str]
+    ) -> Iterator[Observation | Pause]:
+        """Read these ids now, because a store event named them (e.g. a Mem0 webhook): version.observed
+        (observation "stream") for each id the store has, record.absent for each id of `known` (id
+        hash -> native value, hash under this connector's key) it does not have. Ids neither found nor
+        known are skipped. Reads through get_many, OBSERVE_BATCH ids at a time, with PAUSE after each
+        batch. The ids come from an unauthenticated hint, so nothing is believed without the read."""
+        ids = list(dict.fromkeys(i for i in native_ids if isinstance(i, str) and i))
+        for start in range(0, len(ids), OBSERVE_BATCH):
+            chunk = ids[start : start + OBSERVE_BATCH]
+            found = self.get_many(chunk)
+            for native_id in chunk:
+                record = found.get(native_id)
+                if record is not None:
+                    yield self.observe_record(record, "stream")
+                    continue
+                try:
+                    pair = self.builder.native(native_id)
+                except ValueError:
+                    continue
+                if known.get(pair["h"]) == native_id:
+                    yield self.builder.record_absent(native_id, observation="stream")
+            yield PAUSE
+
+    def observe_record(self, record: Record, observation: ObservationMode) -> Observation:
+        """version.observed for a record read now (coarse: versions in between may be missed)."""
+        return self.builder.version_observed(
+            record, observation=observation, precision="coarse", history=self.capabilities().history
+        )
 
     def observe_store(self) -> Iterator[Observation]:
         """store.observed for the store (with the manifest), then one per discovered scope."""

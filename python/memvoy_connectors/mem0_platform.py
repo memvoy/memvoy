@@ -35,7 +35,12 @@ kept). HTTP(S) proxies from the environment are not used: the key goes to `host`
   /v1/ping/ again (a key rotated or re-scoped to another project since the start would answer "not
   found" for every id: ProjectMismatch or AuthFailed ends the pass with an error and no absence), then
   a random sample of up to VERIFY_MAX candidates one by one, and the rest only if every sampled one
-  was gone. Then a `poll_window` gap for missed rows, and `reconcile.done`.
+  was gone. Then a `poll_window` gap for missed rows, and `reconcile.done`. A memory Mem0 expired
+  (hidden from the listing, still served by GET) is sent with its `expires_at`, then as absent: the
+  control plane reads that as an expiry, not an unmanaged delete.
+- Every version carries `expires_at` (Mem0 `expiration_date`). History is `full`: `get_version` reads
+  the history route (`ref` = history row id). `observe_ids` (webhook hints) is the contract default
+  over `get`, which returns None only for a positive "Memory not found!".
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ from memvoy import _storeref
 from . import register
 from .contract import (
     PAUSE,
+    UNKNOWN,
     Capabilities,
     ChangeBatch,
     Connector,
@@ -60,6 +66,7 @@ from .contract import (
     Pause,
     Record,
     ScopeInfo,
+    Unknown,
 )
 from .emitter import Builder, utc_ts
 from .mem0_platform_api import DEFAULT_BASE_URL, MAX_PAGE_SIZE, PlatformClient, PlatformError
@@ -135,6 +142,32 @@ def _sort_key(row: Mapping[str, Any]) -> Key:
     return key
 
 
+UTC_PLUS_14 = timezone(timedelta(hours=14))
+
+
+def _expiry(row: Mapping[str, Any]) -> str | None | Unknown:
+    """Mem0 `expiration_date` as the wire expires_at: None for no expiry, UNKNOWN when the field is
+    missing. A date alone is its earliest possible instant (00:00 at UTC+14, schemas version.observed);
+    an unreadable value is UNKNOWN, never "no expiry"."""
+    if "expiration_date" not in row:
+        return UNKNOWN
+    value = row["expiration_date"]
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return UNKNOWN
+        return _iso(day.replace(tzinfo=UTC_PLUS_14))
+    return utc_ts(value) or UNKNOWN
+
+
+def _expired(row: Mapping[str, Any], now: datetime) -> bool:
+    expiry = _expiry(row)
+    return isinstance(expiry, str) and (_stamp(expiry) or now) <= now
+
+
 def _key(row: Mapping[str, Any]) -> Key | None:
     stamp, native_id = _stamp(row.get("updated_at")), row.get("id")
     return (stamp, native_id) if stamp is not None and isinstance(native_id, str) and native_id else None
@@ -170,7 +203,7 @@ class Mem0PlatformConnector(Connector):
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
-            history="partial",
+            history="full",
             change_detection="poll_updated_at",
             read_events=False,
             history_purge=False,
@@ -297,19 +330,10 @@ class Mem0PlatformConnector(Connector):
         if not isinstance(text, str) or not isinstance(native_id, str):
             return None
         scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
-        return Record(native_id, text, None, row.get("updated_at"), None, scope)
+        return Record(native_id, text, None, row.get("updated_at"), None, scope, _expiry(row))
 
     def _observe(self, rows: list[Any], observation: ObservationMode) -> list[Observation]:
-        out = []
-        for row in rows:
-            record = self._record(row)
-            if record is not None:
-                out.append(
-                    self.builder.version_observed(
-                        record, observation=observation, precision="coarse", history="partial"
-                    )
-                )
-        return out
+        return [self.observe_record(r, observation) for row in rows if (r := self._record(row)) is not None]
 
     def discover(self) -> list[ScopeInfo]:
         """One scope per entity (user, agent, app, run) of the project."""
@@ -367,8 +391,22 @@ class Mem0PlatformConnector(Connector):
         return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], top != bound)
 
     def get(self, native_id: str) -> Record | None:
+        """The memory, or None only when Mem0 answers "Memory not found!" (any other failure raises)."""
         row = self._api().get_memory(native_id)
         return self._record(row) if row is not None else None
+
+    def get_version(self, native_id: str, ref: str) -> Record | None:
+        """The version a history row (`ref` = its id) wrote: its new text and scope. None for a DELETE
+        row or an unknown ref."""
+        for row in self._api().history(native_id):
+            if row.get("id") != ref or row.get("memory_id") not in (None, native_id):
+                continue
+            text = row.get("new_memory")
+            if row.get("event") == "DELETE" or not isinstance(text, str):
+                return None
+            scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
+            return Record(native_id, text, ref, row.get("updated_at") or row.get("created_at"), None, scope)
+        return None
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------
 
@@ -432,9 +470,15 @@ class Mem0PlatformConnector(Connector):
         sample = set(random.sample(candidates, min(VERIFY_MAX, len(candidates))))
         gone: list[str] = []
         present = 0
+        now = self._now()
         for value in sample:
             row = api.get_memory(value)
             if row is None:
+                gone.append(value)
+            elif _expired(row, now):
+                # Hidden from the listing because Mem0 expired it: its expires_at goes first, so the
+                # control plane reads the absence as an expiry, not an unmanaged delete.
+                yield from self._observe([row], "reconcile")
                 gone.append(value)
             else:
                 present += 1

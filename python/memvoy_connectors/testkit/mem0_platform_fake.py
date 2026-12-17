@@ -103,6 +103,12 @@ class FakePlatform:
             rec = self.memories.pop(mid)
             self.histories[mid].append(self._history(rec, "DELETE", rec["memory"]))
 
+    def set_expiry(self, mid: str, date: str | None) -> None:
+        """Mem0 `expiration_date` (YYYY-MM-DD). An expired memory is left out of the list (Mem0's
+        `show_expired` defaults to false) but GET still returns it."""
+        with self._lock:
+            self.memories[mid]["expiration_date"] = date
+
     def fail_next(
         self, status: int, body: Any = None, *, retry_after: str | None = None, times: int = 1
     ) -> None:
@@ -208,7 +214,12 @@ class FakePlatform:
                 or not 1 <= size <= 200
             ):
                 raise ValueError
-            rows = [r for r in self.memories.values() if _match(filters, r)]
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            rows = [
+                r
+                for r in self.memories.values()
+                if _match(filters, r) and not (r["expiration_date"] and r["expiration_date"] < today)
+            ]
         except (ValueError, TypeError, AttributeError):
             return 400, {"error": "invalid filters"}
         if self.shuffle:
