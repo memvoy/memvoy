@@ -203,3 +203,82 @@ def test_reconcile_trusts_no_absence_the_api_cannot_confirm(harness):
     assert type(err.value).__name__ == "ListingIncomplete"
     assert not [o for o in out if o.kind == "record.absent"]
     assert out[-1].kind == "reconcile.done" and out[-1].event["status"] == "error"
+
+
+def test_reconcile_rechecks_the_project_before_trusting_not_found(harness):
+    """The key is re-scoped to another project after the start-up check: the walk sees nothing of
+    ours and every GET answers "not found". No record.absent, and the pass ends with an error."""
+    ids = [harness.write(f"Kept {i}.", {"user_id": "u1"}) for i in range(5)]
+    c = harness.connector()
+    c._api()  # confirmed once, at start
+    harness.fake.project_id, harness.fake.memories = "proj_other", {}  # what the key now reaches
+    out = []
+    with pytest.raises(ProjectMismatch):
+        for item in c.reconcile({HASHER.native(i): i for i in ids}):
+            if item is not PAUSE:
+                out.append(item)
+    assert not [o for o in out if o.kind == "record.absent"]
+    assert out[-1].kind == "reconcile.done" and out[-1].event["status"] == "error"
+    assert not [p for m, p in harness.fake.requests if p.startswith("/v1/memories/")]
+
+
+def _requests_per_step(fake: FakePlatform, it) -> list[int]:
+    """Requests made by each next() of `it` (after the first, which also pings)."""
+    counts, before = [], len(fake.requests)
+    for _ in it:
+        counts.append(len(fake.requests) - before)
+        before = len(fake.requests)
+    return counts[1:]
+
+
+def test_reconcile_makes_one_request_per_step():
+    """Narrowing, paging and the absence checks each yield: no next() makes more than one request,
+    so a pass with many deletions never runs into the host's call timeout. Absences are checked on
+    a random sample of VERIFY_MAX, and the rest follow."""
+    fake = FakePlatform(shuffle=True, realtime=False)
+    ids = [fake.add(f"Memory {i}.", step=10.0, user_id=f"u{i % 3}") for i in range(700)]
+    h = PlatformHarness(fake)
+    try:
+        for mid in ids[:60]:
+            fake.delete(mid)
+        c = h.connector()
+        known = {HASHER.native(i): i for i in ids}
+        counts = _requests_per_step(fake, c.reconcile(known))
+        assert counts and max(counts) <= 1
+        out = _reconcile(h.connector(), known)
+        assert sorted(o.native_value for o in out if o.kind == "record.absent") == sorted(ids[:60])
+        gets = [p for m, p in fake.requests if p.startswith("/v1/memories/")]
+        assert len(gets) == 2 * 50  # VERIFY_MAX per pass
+    finally:
+        h.close()
+
+
+def test_changes_stops_within_its_budget(monkeypatch):
+    """A slow clock (1 s per step): one changes() call stops after CHANGES_BUDGET_S with more=True,
+    and the next call continues from the narrowed width instead of starting over."""
+    import memvoy_connectors.mem0_platform as mp
+
+    clock = iter(range(10**6))
+    monkeypatch.setattr(mp, "_monotonic", lambda: float(next(clock)))
+    fake = FakePlatform(shuffle=True, realtime=False)
+    h = PlatformHarness(fake)
+    try:
+        c = h.connector()
+        c._api()
+        cursor: str | None = "u:" + fake.tick(0) + "|"
+        ids = [fake.add(f"Backlog {i}.", step=0.5, agent_id="a1") for i in range(2000)]
+        seen: list[str] = []
+        calls = cut = 0
+        while True:
+            before = len(fake.requests)
+            batch = c.changes(cursor)
+            assert len(fake.requests) - before <= mp.CHANGES_BUDGET_S + 1
+            cut += batch.more and not batch.observations
+            seen += [o.native_value for o in batch.observations]
+            cursor, calls = batch.next_cursor, calls + 1
+            if not batch.more:
+                break
+            assert calls < 200
+        assert seen == ids and cut  # some calls stopped at the budget, and none started over
+    finally:
+        h.close()

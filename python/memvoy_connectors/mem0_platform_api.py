@@ -292,7 +292,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No ProxyHandler from the environment (HTTPS_PROXY, ALL_PROXY): the key goes to the base URL directly.
+_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
 
 def _path_id(memory_id: str) -> str:

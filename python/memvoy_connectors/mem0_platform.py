@@ -18,21 +18,30 @@ Every read is therefore a **window** on `updated_at` that fits in one page (200)
 `count` must equal the rows returned (asked twice at most, then `UnstableListing`). When more match,
 the window's upper bound is halved (each probe costs one request) and the next window starts where it
 ended. The width of the last window that fit is kept and doubled, so quiet stretches are crossed in few
-requests. Windows overlap by OVERLAP_S, and rows at or before the previous position are filtered out
-locally.
+requests; each walk keeps its own width, and polling keeps another. Windows overlap by OVERLAP_S, and
+rows at or before the previous position are filtered out locally.
+
+The host times every call (and every next() of a generator), and requests run at `requests_per_s`, so
+no call makes an unbounded number of requests: reconcile yields PAUSE after every request, and
+`changes()` stops after CHANGES_BUDGET_S (more=True, so the host calls again; the narrowed width is
+kept). HTTP(S) proxies from the environment are not used: the key goes to `host` directly.
 - `changes()` reads (cursor, now - poll_lag_s]. The lag leaves time for Mem0's asynchronous adds and for
   clock skew. The cursor is `u:<updated_at>|<id>` like pgvector's. Versions between polls are missed,
   so precision is `coarse`.
 - `snapshot_all()` and `reconcile()` walk the whole project window by window, oldest first. The last
   window is open-ended, so a memory updated during the pass is still seen.
 - `reconcile()` sends `version.observed` for ids not in `known`, and `record.absent` for known ids the
-  walk did not see. An id is only reported absent after GET answers Mem0's "Memory not found": up to
-  VERIFY_MAX per pass are checked one by one, and the rest only if every checked one was gone. Then a
-  `poll_window` gap for missed rows, and `reconcile.done`. It yields PAUSE after each window.
+  walk did not see. An id is only reported absent after GET answers Mem0's "Memory not found": first
+  /v1/ping/ again (a key rotated or re-scoped to another project since the start would answer "not
+  found" for every id: ProjectMismatch or AuthFailed ends the pass with an error and no absence), then
+  a random sample of up to VERIFY_MAX candidates one by one, and the rest only if every sampled one
+  was gone. Then a `poll_window` gap for missed rows, and `reconcile.done`.
 """
 
 from __future__ import annotations
 
+import random
+import time
 import uuid
 from collections.abc import Generator, Iterator, Mapping
 from datetime import datetime, timedelta, timezone
@@ -63,7 +72,7 @@ SCOPE_FIELDS = (
 )
 ENTITY_KEYS = {"user": "user_id", "agent": "agent_id", "app": "app_id", "run": "run_id"}
 EVERYTHING: dict[str, Any] = {"OR": [{key: "*"} for key, _ in SCOPE_FIELDS]}
-MAX_PROBES = 8  # halvings of a window's upper bound in one call
+CHANGES_BUDGET_S = 10.0  # one changes() call stops requesting after this (the host times calls at 30 s)
 OVERLAP_S = 1.0  # the API may compare stamps at a coarser precision
 MIN_SPAN = timedelta(seconds=OVERLAP_S)
 POLL_LAG_S = 30
@@ -75,6 +84,14 @@ FLOOR = datetime(2023, 1, 1, tzinfo=timezone.utc)  # before Mem0 Platform: the s
 CURSOR_PREFIX = "u:"
 
 Key = tuple[datetime, str]
+_monotonic = time.monotonic  # tests replace it with a slow clock
+Steps = Generator[None, None, Any]  # yields None after each request but the last: one request per step
+
+
+class _Span:
+    """The width of the last window that fit in one page, kept per walk (and one for polling)."""
+
+    width: timedelta | None = None
 
 
 class UnstableListing(PlatformError):
@@ -134,7 +151,7 @@ class Mem0PlatformConnector(Connector):
 
     _client: PlatformClient | None = None
     _confirmed = False
-    _span: timedelta | None = None  # width of the last window that fit in one page
+    _poll_span: _Span | None = None
 
     def make_builder(self) -> Builder:
         project = self.config.get("project_id")
@@ -205,17 +222,20 @@ class Mem0PlatformConnector(Connector):
 
     def _read(
         self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None, force: bool = False
-    ) -> list[Any] | None:
-        """Every memory in the window after `lo`, or None when more than one page matches (unless
-        `force`: then all pages are read, which only an order-stable listing can do)."""
+    ) -> Steps:
+        """Steps returning every memory in the window after `lo`, or None when more than one page
+        matches (unless `force`: then all pages are read, which only an order-stable listing can do)."""
         api = self._api()
         filters = self._filters(base, lo, hi)
-        for _ in range(2):
+        for attempt in range(2):
+            if attempt:
+                yield
             first = api.list_memories(filters, 1, MAX_PAGE_SIZE)
             if first.count > MAX_PAGE_SIZE and not force:
                 return None
             rows = {r.get("id"): r for r in first.results}
             for number in range(2, -(-first.count // MAX_PAGE_SIZE) + 1):
+                yield
                 page = api.list_memories(filters, number, MAX_PAGE_SIZE)
                 if page.count != first.count:
                     break
@@ -225,38 +245,41 @@ class Mem0PlatformConnector(Connector):
                 return [r for r in rows.values() if (k := _key(r)) is not None and (lo is None or k > lo)]
         raise UnstableListing
 
-    def _window(
-        self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None
-    ) -> tuple[list[Any] | None, datetime | None]:
-        """(rows after `lo` up to the bound actually read, that bound). The bound is `hi` (None:
-        open-ended) unless the window held more than one page and was cut short. Rows are None when
-        no short enough window was found in this call: call again, it continues from the last span."""
+    def _window(self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None, span: _Span) -> Steps:
+        """Steps returning (rows after `lo` up to the bound actually read, that bound). The bound is
+        `hi` (None: open-ended) unless the window held more than one page and was cut short. `span`
+        is narrowed at every probe, so a caller that stops early continues from it next time."""
         start = lo[0] if lo is not None else FLOOR
         top = hi
-        if self._span is not None and start + self._span < (hi if hi is not None else self._now()):
-            top = start + self._span  # else the whole rest, `hi` or open-ended
-        for _ in range(MAX_PROBES):
-            rows = self._read(base, lo, top)
+        if span.width is not None and start + span.width < (hi if hi is not None else self._now()):
+            top = start + span.width  # else the whole rest, `hi` or open-ended
+        while True:
+            rows = yield from self._read(base, lo, top)
             if rows is not None:
                 if top is not None:
-                    self._span = max(top - start, MIN_SPAN) * 2  # quiet stretches are crossed fast
+                    span.width = max(top - start, MIN_SPAN) * 2  # quiet stretches are crossed fast
                 return rows, top
+            yield
             end = top if top is not None else self._now()
-            if end - start <= 2 * MIN_SPAN:
-                return self._read(base, lo, top, force=True) or [], top  # one instant, over a page
+            if end - start <= 2 * MIN_SPAN:  # one instant, over a page
+                return (yield from self._read(base, lo, top, force=True)) or [], top
             top = start + (end - start) / 2
-            self._span = top - start
-        return None, top
+            span.width = top - start
 
     def _walk(self, base: Mapping[str, Any], until: datetime | None) -> Iterator[list[Any]]:
-        """Windows from the oldest memory up to `until` (None: open-ended), sorted, one list per call
-        (empty while a large window is being narrowed)."""
+        """Windows from the oldest memory up to `until` (None: open-ended), sorted: one list per
+        request (empty while a window is being narrowed or paged)."""
         lo: Key | None = None
+        span = _Span()
         while True:
-            rows, top = self._window(base, lo, until)
-            if rows is None:
+            steps = self._window(base, lo, until, span)
+            while True:
+                try:
+                    next(steps)
+                except StopIteration as stop:
+                    rows, top = stop.value
+                    break
                 yield []
-                continue
             rows.sort(key=_sort_key)
             yield rows
             if top == until:
@@ -320,9 +343,19 @@ class Mem0PlatformConnector(Connector):
         bound = self._bound()
         if last is not None and last[0] >= bound:
             return ChangeBatch([], str(cursor), [], False)
-        rows, top = self._window(EVERYTHING, last, bound)
-        if rows is None:  # narrowing a large backlog: call again at once
-            return ChangeBatch([], str(cursor) if cursor is not None else _cursor((FLOOR, "")), [], True)
+        if self._poll_span is None:
+            self._poll_span = _Span()
+        steps = self._window(EVERYTHING, last, bound, self._poll_span)
+        deadline = _monotonic() + CHANGES_BUDGET_S
+        while True:
+            try:
+                next(steps)
+            except StopIteration as stop:
+                rows, top = stop.value
+                break
+            if _monotonic() >= deadline:  # narrowing a large backlog: call again at once
+                steps.close()
+                return ChangeBatch([], str(cursor) if cursor is not None else _cursor((FLOOR, "")), [], True)
         rows.sort(key=_sort_key)
         if rows:
             nxt: Key | None = _sort_key(rows[-1])
@@ -384,24 +417,32 @@ class Mem0PlatformConnector(Connector):
             started_at=started, ended_at=ended, seen=rows_seen, absent=len(confirmed)
         )
 
-    def _confirm_absent(self, candidates: list[str]) -> Generator[Observation, None, list[str]]:
-        """Generator returning the candidates that are really gone: each checked one answered "not
-        found"; the unchecked rest only if all checked ones did. A checked id that is still there is
-        sent as version.observed, and ListingIncomplete is raised after the checks."""
+    def _confirm_absent(self, candidates: list[str]) -> Generator[Observation | Pause, None, list[str]]:
+        """Generator returning the candidates that are really gone: each sampled one answered "not
+        found"; the unsampled rest only if all sampled ones did. A sampled id that is still there is
+        sent as version.observed, and ListingIncomplete is raised after the checks. PAUSE follows
+        every request."""
+        candidates = [v for v in candidates if self._valid_id(v)]  # anything else cannot be checked: kept
+        if not candidates:
+            return []
         api = self._api()
+        # Fresh, not the cached start-up check: a key changed mid-run answers "not found" for every id.
+        api.confirm_project(str(self.config["project_id"]))  # ProjectMismatch / AuthFailed: no absence
+        yield PAUSE
+        sample = set(random.sample(candidates, min(VERIFY_MAX, len(candidates))))
         gone: list[str] = []
         present = 0
-        candidates = [v for v in candidates if self._valid_id(v)]  # anything else cannot be checked: kept
-        for value in candidates[:VERIFY_MAX]:
+        for value in sample:
             row = api.get_memory(value)
             if row is None:
                 gone.append(value)
             else:
                 present += 1
                 yield from self._observe([row], "reconcile")
+            yield PAUSE
         if present:
             raise ListingIncomplete
-        return gone + candidates[VERIFY_MAX:]
+        return gone + [v for v in candidates if v not in sample]
 
     @staticmethod
     def _valid_id(value: str) -> bool:
@@ -420,3 +461,4 @@ class Mem0PlatformConnector(Connector):
     def close(self) -> None:
         self._client = None
         self._confirmed = False
+        self._poll_span = None

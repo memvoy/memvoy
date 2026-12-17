@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import urllib.request
+
 import pytest
 
 from memvoy_connectors import mem0_platform_api as api
@@ -160,3 +162,9 @@ def test_errors_and_repr_carry_no_text_or_key(fake):
     assert err.value.__cause__ is None and (err.value.__context__ is None or err.value.__suppress_context__)
     with pytest.raises(ValueError):
         c.get_memory("../v1/ping")
+
+
+def test_environment_proxy_is_not_used():
+    """HTTP(S)_PROXY / ALL_PROXY in memvoy-data's environment never receive the key: the opener has
+    no proxy handler (urllib's default one reads the environment when an opener is built)."""
+    assert not [h for h in api._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]
