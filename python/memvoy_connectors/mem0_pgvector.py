@@ -128,7 +128,10 @@ class Mem0PgvectorConnector(Connector):
     backend = "pgvector"
     store_lib = "mem0ai>=2,<3"
     credentials_read = "postgres SELECT-only role with default_transaction_read_only"
-    limits = {"poll_interval_s": 60, "reconcile_interval_s": 86400, "max_rows_per_s": 2000}
+    # reconcile is how this connector sees deletes (polling by updated_at cannot): every 5 min, so a
+    # direct delete is flagged in minutes (platform task 1ed452c7). A run is id-only (pages of ids,
+    # full rows only for unknown ids); memvoy-data stretches the interval when a run takes over half.
+    limits = {"poll_interval_s": 60, "reconcile_interval_s": 300, "max_rows_per_s": 2000}
 
     _conn: psycopg.Connection[Any] | None = None
 
