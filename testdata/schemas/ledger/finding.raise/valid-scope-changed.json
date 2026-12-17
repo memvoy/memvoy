@@ -1,0 +1,17 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000005",
+  "finding_kind": "scope_changed",
+  "status": "open",
+  "severity": "medium",
+  "refs": [
+    {
+      "type": "version",
+      "id": "01JF8V00000000000000000002"
+    },
+    {
+      "type": "memory",
+      "id": "01JF8M00000000000000000002"
+    }
+  ]
+}

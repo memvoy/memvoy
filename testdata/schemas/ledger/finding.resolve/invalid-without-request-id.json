@@ -1,0 +1,9 @@
+{
+  "kind": "finding.resolve",
+  "finding_id": "01JF8F00000000000000000005",
+  "actor": {
+    "type": "user",
+    "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
+  },
+  "reason": "intended"
+}

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/finding.raise.json",
   "title": "finding.raise (design 5.3, 8.7): written only by the server producer; raises or updates a finding. Re-raising the same finding_id is idempotent; status only moves provisional to open",
-  "$comment": "mass_loss: a large share of a store's memories vanished in a short window (expiries excluded), SDK or not (Maruf, ask 19ed4528 A); the thresholds are platform config (start: over 20% of the store or over 100 memories within 1 h); refs[0] is the seq of the episode's first absence, so each episode is its own finding (a later one on the same store is new, even after the first is resolved), and refs[1] is the store; always open and high; no count field: counts come from the projections. ledger_verify_failed: the nightly full verify found that the ledger does not check out (a broken chain, a checkpoint or anchor mismatch); refs[0] is the seq of the first entry that fails, or for a checkpoint or anchor mismatch the checkpoint's head seq (tree_size - 1, whose entry_hash is its head_hash), so it always names an entry; the stable code is in that run's audit.verify_run. finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
+  "$comment": "scope_changed: a memory version's owner scope (user, agent, run or actor) changed or was removed by something other than a Memvoy command; refs[0] is that version, refs[1] its memory; one finding per change. placeholder_owner: a store's memories are owned by a placeholder (\"default\", \"user\", \"anonymous\", known plugin defaults); refs[0] is the store; one finding per store. mass_loss: a large share of a store's memories vanished in a short window (expiries excluded), SDK or not (Maruf, ask 19ed4528 A); the thresholds are platform config (start: over 20% of the store or over 100 memories within 1 h); refs[0] is the seq of the episode's first absence, so each episode is its own finding (a later one on the same store is new, even after the first is resolved), and refs[1] is the store; always open and high; no count field: counts come from the projections. ledger_verify_failed: the nightly full verify found that the ledger does not check out (a broken chain, a checkpoint or anchor mismatch); refs[0] is the seq of the first entry that fails, or for a checkpoint or anchor mismatch the checkpoint's head seq (tree_size - 1, whose entry_hash is its head_hash), so it always names an entry; the stable code is in that run's audit.verify_run. finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
   "type": "object",
   "properties": {
     "kind": {
@@ -16,7 +16,9 @@
         "unmanaged_writer",
         "projection_error",
         "ledger_verify_failed",
-        "mass_loss"
+        "mass_loss",
+        "scope_changed",
+        "placeholder_owner"
       ]
     },
     "status": {
@@ -159,6 +161,83 @@
               }
             ],
             "minItems": 2
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "finding_kind": {
+            "const": "scope_changed"
+          }
+        },
+        "required": [
+          "finding_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "severity": {
+            "const": "medium"
+          },
+          "refs": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "version"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              },
+              {
+                "properties": {
+                  "type": {
+                    "const": "memory"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ],
+            "minItems": 2
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "finding_kind": {
+            "const": "placeholder_owner"
+          }
+        },
+        "required": [
+          "finding_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "severity": {
+            "const": "info"
+          },
+          "refs": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "store"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ]
           }
         }
       }

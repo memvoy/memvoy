@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/finding.resolve.json",
+  "title": "finding.resolve (design 5.3, 13.3 POST /v1/findings/{id}/resolve): written only by the server producer; a person closes a finding",
+  "$comment": "intended: the change the finding names was meant (e.g. a scope_changed relabel: the memory leaves its first-seen owner's protection). fixed: the cause was dealt with. false_positive: the finding was wrong. A resolved finding stays closed: a later raise of the same finding_id does not reopen it (a retract is a job's decision, a resolve a person's). No free text.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "finding.resolve"
+    },
+    "finding_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "reason": {
+      "enum": [
+        "intended",
+        "fixed",
+        "false_positive"
+      ]
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    }
+  },
+  "required": [
+    "kind",
+    "finding_id",
+    "actor",
+    "reason",
+    "request_id"
+  ],
+  "additionalProperties": false
+}
