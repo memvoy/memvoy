@@ -19,6 +19,10 @@
     },
     "alias_of": {"$ref": "../defs.json#/$defs/keyed_hash"},
     "labels": {"$ref": "../defs.json#/$defs/content_labels"},
+    "expires_at": {
+      "description": "When the store will expire this memory (Mem0 expiration_date), or null: no expiry. Absent: not known (the store has no expiry, or an older connector). The control plane keeps the latest observed expires_at per memory (by the same observation order as the memory's state), whether or not the version changed; an absence of the id at or after it is an expiry, not an unmanaged delete. A date-only store value is sent as its earliest possible instant: that date at 00:00 in UTC+14, i.e. 10:00Z the day before. That errs toward excusing: a delete up to about 38 h before the store's real expiry reads as expiry (a known limit of the unmanaged-delete finding).",
+      "oneOf": [{"$ref": "../defs.json#/$defs/timestamp"}, {"type": "null"}]
+    },
     "supersedes": {
       "description": "The native id this version replaces under a new id, e.g. a git section whose heading changed with an unchanged body (design 10.6): a supersedes edge from the old version",
       "$ref": "../defs.json#/$defs/ulid"
