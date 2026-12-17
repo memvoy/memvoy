@@ -72,7 +72,8 @@
             "required": ["key_hash", "value_hash"],
             "additionalProperties": false
           },
-          "native_version_ref": {"$ref": "../defs.json#/$defs/ref_token"}
+          "native_version_ref": {"$ref": "../defs.json#/$defs/ref_token"},
+          "labels": {"$ref": "../defs.json#/$defs/content_labels"}
         },
         "required": ["native_id", "event"],
         "additionalProperties": false

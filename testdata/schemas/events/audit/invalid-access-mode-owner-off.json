@@ -1,0 +1,8 @@
+{
+  "kind": "audit.access_mode",
+  "actor": {"type": "user", "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"},
+  "result": "ok",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "access_rule": "owner",
+  "access_mode": "off"
+}
