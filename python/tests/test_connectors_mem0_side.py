@@ -212,17 +212,31 @@ def test_history_and_messages_of_this_collection_are_sent_then_known(history, mo
 
     assert len([q for q in stub.calls if "DISTINCT" in q]) == 1  # the scopes are read once a pass
 
-    known = {str(o.id_hash): str(o.native_value) for o in got if o.kind == "version.observed"}
+    assert msg.id_hash is None and msg.native_value is None  # the host keeps no message ids
+    known = {str(o.id_hash): str(o.native_value) for o in got if o.kind == "version.observed" and o.id_hash}
     again = sides(c, known, [])  # the memory is gone from the collection now: its history stays known
-    assert not [o for o in again if o.kind in ("version.observed", "record.absent")]
+    assert not [o for o in again if o.kind in ("version.observed", "record.absent")]  # messages: sent before
+
+    # Mem0 keeps the last 10 messages per scope: an 11th evicts the first. Churn, not a delete: no absence.
+    db.save_messages([{"role": "user", "content": f"{CANARY} {i}"} for i in range(10)], "user_id=alice")
+    churn = sides(c, known, [])
+    assert len(of(churn, "version.observed", "mem0_messages")) == 10
+    assert not of(churn, "record.absent", "mem0_messages")
+    assert (
+        next(
+            o for o in churn if o.kind == "reconcile.done" and o.event["store"]["kind"] == "mem0_messages"
+        ).event[  # type: ignore[index]
+            "absent"
+        ]
+        == 0
+    )
 
     with sqlite3.connect(path) as conn:
-        conn.execute("DELETE FROM messages")
         conn.execute("DELETE FROM history WHERE event = 'DELETE'")
     gone = sides(c, known, [])
-    absent = {o.event["store"]["kind"]: o.native_value for o in gone if o.kind == "record.absent"}  # type: ignore[index]
-    assert absent == {"mem0_messages": msg.native_value, "mem0_history": absent["mem0_history"]}
-    assert absent["mem0_history"] in {o.native_value for o in hist}
+    (absent,) = [o for o in gone if o.kind == "record.absent"]
+    assert absent.event["store"]["kind"] == "mem0_history"  # type: ignore[index]
+    assert absent.native_value in {o.native_value for o in hist}
 
 
 def test_unknown_schema_and_a_lost_side_copy_are_reported_not_silent(tmp_path, monkeypatch):
