@@ -391,7 +391,10 @@ class Mem0PlatformConnector(Connector):
         return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], top != bound)
 
     def get(self, native_id: str) -> Record | None:
-        """The memory, or None only when Mem0 answers "Memory not found!" (any other failure raises)."""
+        """The memory, or None only when Mem0 answers "Memory not found!" or the id is not a Mem0 id
+        (a UUID; never sent). Any other failure raises."""
+        if not self._valid_id(native_id):
+            return None
         row = self._api().get_memory(native_id)
         return self._record(row) if row is not None else None
 

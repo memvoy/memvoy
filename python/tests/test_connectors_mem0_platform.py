@@ -4,6 +4,7 @@ the fake Mem0 Platform API."""
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -386,3 +387,41 @@ def test_observe_ids_default_works_for_any_connector():
     h.delete(gone)
     out = _ids(h.connector(), [live, gone], {HASHER.native(gone): gone})
     assert [(o.kind, o.native_value) for o in out] == [("version.observed", live), ("record.absent", gone)]
+
+
+def test_observe_ids_drops_bad_ids_before_the_store_and_caps_each_call(harness):
+    """A forged hint: ids that are not valid native values never reach the store, a non-UUID id is not
+    sent to Mem0 and does not fail its batch, and one call reads at most OBSERVE_MAX ids."""
+    from memvoy_connectors.contract import OBSERVE_MAX
+
+    live = harness.write("Live.", {"agent_id": "a1"})
+    c = harness.connector()
+    c._api()
+    before = len(harness.fake.requests)
+    out = _ids(c, ["", "x" * 2000, "not-a-uuid/../ping", live], {})
+    assert [(o.kind, o.native_value) for o in out] == [("version.observed", live)]
+    assert [p for _, p in harness.fake.requests[before:]] == [f"/v1/memories/{live}/"]
+    forged = [str(uuid.UUID(int=i)) for i in range(OBSERVE_MAX + 50)]
+    before = len(harness.fake.requests)
+    assert _ids(c, forged, {}) == []
+    assert len(harness.fake.requests) - before == OBSERVE_MAX and c.ids_over_cap == 50
+
+
+def test_observe_ids_failing_batch_raises_and_reports_no_absence():
+    """get_many failing for a batch: the exception propagates and no known id of it is sent as absent."""
+    from memvoy_connectors.testkit import FakeHarness
+
+    h = FakeHarness(HASHER)
+    gone = h.write("Fake gone.", {"user_id": "u1"})
+    h.delete(gone)
+    c = h.connector()
+
+    def outage(native_ids):
+        raise ConnectionError
+
+    c.get_many = outage  # type: ignore[method-assign]
+    sent = []
+    with pytest.raises(ConnectionError):
+        for item in c.observe_ids([gone], {HASHER.native(gone): gone}):
+            sent.append(item)
+    assert sent == []

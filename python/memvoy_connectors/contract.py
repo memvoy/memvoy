@@ -52,6 +52,7 @@ class Unknown(Enum):
 
 UNKNOWN = Unknown.UNKNOWN
 OBSERVE_BATCH = 20  # ids read per step of observe_ids()
+OBSERVE_MAX = 200  # ids read per observe_ids() call; the rest are counted in ids_over_cap, not read
 
 
 @dataclass(frozen=True)
@@ -142,6 +143,7 @@ class Connector(ABC):
     credentials_read: ClassVar[str | None] = None  # human-readable access description, never a secret
     credentials_write: ClassVar[str | None] = None
     limits: ClassVar[Mapping[str, int]] = {}
+    ids_over_cap: int = 0  # observe_ids hints over OBSERVE_MAX, not read (the host may report the count)
 
     def __init__(
         self,
@@ -190,11 +192,13 @@ class Connector(ABC):
 
     @abstractmethod
     def get(self, native_id: str) -> Record | None:
-        """Current version of one memory, for the Content API."""
+        """Current version of one memory, for the Content API. None only when the store says the
+        memory does not exist, or the id is not valid for this store; any other failure raises."""
 
     def get_many(self, native_ids: list[str]) -> dict[str, Record]:
         """Current versions of the ids the store has. An id is left out only when the store says it
-        is gone; any other failure raises (observe_ids turns a left-out known id into a delete)."""
+        is gone, or when it is not valid for this store (one such id never fails the batch); any
+        other failure raises (observe_ids turns a left-out known id into a delete)."""
         out: dict[str, Record] = {}
         for native_id in native_ids:
             record = self.get(native_id)
@@ -240,8 +244,22 @@ class Connector(ABC):
         (observation "stream") for each id the store has, record.absent for each id of `known` (id
         hash -> native value, hash under this connector's key) it does not have. Ids neither found nor
         known are skipped. Reads through get_many, OBSERVE_BATCH ids at a time, with PAUSE after each
-        batch. The ids come from an unauthenticated hint, so nothing is believed without the read."""
-        ids = list(dict.fromkeys(i for i in native_ids if isinstance(i, str) and i))
+        batch; a failing get_many raises and sends nothing for its batch.
+
+        The ids come from an unauthenticated hint, so nothing is believed without the read, and one
+        call reads at most OBSERVE_MAX ids: the rest are added to `ids_over_cap`, not read. An id that
+        is not a valid native value never reaches the store."""
+        ids: list[str] = []
+        hashes: dict[str, str] = {}
+        for value in dict.fromkeys(i for i in native_ids if isinstance(i, str)):
+            try:
+                hashes[value] = self.builder.native(value)["h"]
+            except ValueError:
+                continue
+            ids.append(value)
+        if len(ids) > OBSERVE_MAX:
+            self.ids_over_cap += len(ids) - OBSERVE_MAX
+            ids = ids[:OBSERVE_MAX]
         for start in range(0, len(ids), OBSERVE_BATCH):
             chunk = ids[start : start + OBSERVE_BATCH]
             found = self.get_many(chunk)
@@ -249,12 +267,7 @@ class Connector(ABC):
                 record = found.get(native_id)
                 if record is not None:
                     yield self.observe_record(record, "stream")
-                    continue
-                try:
-                    pair = self.builder.native(native_id)
-                except ValueError:
-                    continue
-                if known.get(pair["h"]) == native_id:
+                elif known.get(hashes[native_id]) == native_id:
                     yield self.builder.record_absent(native_id, observation="stream")
             yield PAUSE
 
