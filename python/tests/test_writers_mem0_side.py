@@ -22,7 +22,7 @@ from memvoy_writers import mem0_side as w
 mem0_main = pytest.importorskip("mem0.memory.main")
 from mem0.memory.storage import SQLiteManager  # type: ignore[import-untyped]  # noqa: E402
 
-MINE, OTHER, ACTED, FOREIGN = (str(uuid.uuid4()) for _ in range(4))
+MINE, OTHER, ACTED, FOREIGN, BOTS = (str(uuid.uuid4()) for _ in range(5))
 ALICE = [{"user_id": "alice"}]
 
 
@@ -55,6 +55,7 @@ def fill(db: SQLiteManager) -> None:
     db.add_history(OTHER, None, f"{CANARY} other", "ADD")
     db.add_history(ACTED, None, f"{CANARY} said by alice", "ADD", actor_id="alice")  # attributed_to her
     db.add_history(FOREIGN, None, f"{CANARY} another collection", "ADD")  # a shared history file
+    db.add_history(BOTS, None, f"{CANARY} said by the bot", "ADD", actor_id="bot")  # another user's row
     for filters in (
         {"user_id": "alice"},
         {"user_id": "alice", "agent_id": "bot", "run_id": "r1"},
@@ -79,19 +80,21 @@ def test_erase_then_probe_removes_only_the_subjects_rows(history, monkeypatch):
     path, db = history
     fill(db)
     c = writer(path, monkeypatch)
-    subject = [{"user_id": "alice"}, {"user_id": "a&b=c%d"}]
+    subject = [{"user_id": "alice", "agent_id": "bot"}, {"user_id": "a&b=c%d"}]
     before = c.probe([MINE, OTHER.upper()], subject)
     assert before[w.HISTORY] == w.SideResult(w.HISTORY, "remaining", 4)  # MINE x2, OTHER, ACTED
-    assert before[w.MESSAGES] == w.SideResult(w.MESSAGES, "remaining", 3)
+    assert before[w.MESSAGES] == w.SideResult(w.MESSAGES, "remaining", 2)  # alice+bot+r1, a&b=c%d+x
     got = c.erase([MINE, OTHER.upper()], subject, purge_history=True)
     assert got == {
         w.ENTITIES: w.SideResult(w.ENTITIES, "clean"),
         w.HISTORY: w.SideResult(w.HISTORY, "erased", 4),
-        w.MESSAGES: w.SideResult(w.MESSAGES, "erased", 3),
+        w.MESSAGES: w.SideResult(w.MESSAGES, "erased", 2),
     }
-    assert rows(path, "history") == [(FOREIGN,)]
+    # only user_id values match actor_id: the bot's row for another user stays
+    assert sorted(rows(path, "history")) == sorted([(FOREIGN,), (BOTS,)])
     assert sorted(r[0] for r in rows(path, "messages")) == sorted(
         [
+            scope(user_id="alice"),
             scope(user_id="malice"),
             scope(agent_id="user_id=alice"),
             scope(user_id="alice-2"),
@@ -133,7 +136,7 @@ def test_history_is_kept_without_purge_history_and_probe_writes_nothing(history,
     assert got[w.HISTORY] == w.SideResult(w.HISTORY, "kept", 3)
     assert got[w.MESSAGES].status == "erased"
     assert c.probe([MINE], [])[w.HISTORY] == w.SideResult(w.HISTORY, "remaining", 2)
-    assert os.stat(path).st_mtime_ns != mtime and len(rows(path, "history")) == 5
+    assert os.stat(path).st_mtime_ns != mtime and len(rows(path, "history")) == 6
 
 
 def test_without_a_subject_scope_messages_are_kept_not_clean(history, monkeypatch):
@@ -146,7 +149,7 @@ def test_without_a_subject_scope_messages_are_kept_not_clean(history, monkeypatc
         w.MESSAGES: w.SideResult(w.MESSAGES, "kept"),
     }
     assert c.probe([MINE], [])[w.MESSAGES].status == "kept"
-    assert len(rows(path, "history")) == 5 and len(rows(path, "messages")) == 7
+    assert len(rows(path, "history")) == 6 and len(rows(path, "messages")) == 7
 
 
 def test_unverifiable_history_files_are_never_clean(tmp_path, monkeypatch):
@@ -183,7 +186,7 @@ def test_a_read_only_history_file_fails_the_erase(history, monkeypatch):
     got = writer(path, monkeypatch).erase([MINE], ALICE, purge_history=True)
     assert {got[w.HISTORY].status, got[w.MESSAGES].status} == {"error"}
     assert got[w.HISTORY].error_class == "OperationalError"
-    assert len(rows(path, "history")) == 5
+    assert len(rows(path, "history")) == 6
 
 
 @pytest.mark.parametrize("bad", ["entity:" + MINE, "history:1", "not-a-uuid", "", 7])
@@ -232,7 +235,7 @@ def test_a_read_only_credential_is_refused_before_any_write(history, monkeypatch
     with pytest.raises(w.ReadOnlyCredential):
         c.erase([MINE], ALICE, purge_history=True)
     assert conn.closed_by_writer
-    assert len(rows(path, "history")) == 5 and len(rows(path, "messages")) == 7  # nothing touched
+    assert len(rows(path, "history")) == 6 and len(rows(path, "messages")) == 7  # nothing touched
     with pytest.raises(ValueError, match="conninfo"):
         w.Mem0SideWriter({"host": "db", "collection_name": "m"}, {}).erase([MINE], [], purge_history=True)
 

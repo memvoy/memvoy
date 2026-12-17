@@ -178,13 +178,13 @@ class Mem0PgvectorConnector(Connector):
         """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`,
         old and new text in the history file's `history` table, and the conversation in its `messages`
         table. Reconcile reads all three (history and messages when the history file is readable).
-        memvoy-executor erases and re-checks all three with `memvoy_writers.mem0_side` (G3); its probe
-        result per copy decides what a deletion receipt may call verified."""
+        `memvoy_writers.mem0_side` (G3) can erase and re-check all three, but none is marked checked
+        until memvoy-executor calls it (G3b), so a deletion receipt never claims more than was checked."""
         history = self._history_mode() == "full"
         return (
-            SideCopy("entities", readable=True, checked=True),
-            SideCopy("history", readable=history, checked=True),
-            SideCopy("messages", readable=history, checked=True),
+            SideCopy("entities", readable=True, checked=False),
+            SideCopy("history", readable=history, checked=False),
+            SideCopy("messages", readable=history, checked=False),
         )
 
     # ---- database ------------------------------------------------------------------------------

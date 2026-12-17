@@ -9,7 +9,9 @@ scope (a dict over user_id/agent_id/run_id) when it carries all of the dict's ke
   in a subject scope (entity names about the subject).
 - history (history file `history`), when `purge_history`: every row of an erased memory id (Mem0's own
   delete keeps them, and even adds a DELETE row holding the last text), and every row whose `actor_id`
-  is a subject value. Without `purge_history` they are counted and kept.
+  is a subject `user_id` (Mem0's attributed_to names a person; an agent id is not matched, so erasing one
+  user's scope with an agent never touches other users' rows attributed to that agent). Without
+  `purge_history` they are counted and kept.
 - messages (history file `messages`): every row whose session scope is in a subject scope. Messages have
   no memory link, so with no subject scope nothing is selected and they are reported kept.
 Each side copy is one transaction, so a crash leaves all or nothing, and running it again is harmless
@@ -284,7 +286,7 @@ class Mem0SideWriter:
         self, side: str, ids: list[str], subject: list[dict[str, str]], erase: bool, keep: bool = False
     ) -> SideResult:
         """history: rows of an erased memory, and rows whose actor_id (Mem0's attributed_to, a person) is
-        a subject value, so the subject's identifier does not survive in other memories' history; `keep`
+        a subject user_id, so the subject's identifier does not survive in other memories' history; `keep`
         (no purge_history) only counts them. messages: rows of a subject scope; with no subject scope
         nothing can be selected, so they are reported kept, never clean."""
         path = self._history_path()
@@ -305,7 +307,7 @@ class Mem0SideWriter:
                 return SideResult(side, "absent")
             selections: list[tuple[str, list[object]]]
             if side == HISTORY:
-                actors = sorted({v for scope in subject for v in scope.values()})
+                actors = sorted({scope["user_id"] for scope in subject if "user_id" in scope})
                 if actors and "actor_id" not in {r[1] for r in conn.execute("PRAGMA table_info(history)")}:
                     raise side_mod.SideSchemaUnknown()
                 selections = _in("memory_id", ids) + _in("actor_id", actors)
