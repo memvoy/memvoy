@@ -243,8 +243,11 @@ class Connector(ABC):
         """Read these ids now, because a store event named them (e.g. a Mem0 webhook): version.observed
         (observation "stream") for each id the store has, record.absent for each id of `known` (id
         hash -> native value, hash under this connector's key) it does not have. Ids neither found nor
-        known are skipped. Reads through get_many, OBSERVE_BATCH ids at a time, with PAUSE after each
-        batch; a failing get_many raises and sends nothing for its batch.
+        known are skipped. Reads through get_many, OBSERVE_BATCH ids at a time (one at a time when the
+        connector has no multi_get, so one step is one request), with PAUSE after each batch; a
+        failing get_many raises and sends nothing for its batch. Before the call's first
+        record.absent it runs _before_absence() once, between PAUSEs: a check there that raises sends no
+        absence.
 
         The ids come from an unauthenticated hint, so nothing is believed without the read, and one
         call reads at most OBSERVE_MAX ids: the rest are added to `ids_over_cap`, not read. An id that
@@ -260,16 +263,30 @@ class Connector(ABC):
         if len(ids) > OBSERVE_MAX:
             self.ids_over_cap += len(ids) - OBSERVE_MAX
             ids = ids[:OBSERVE_MAX]
-        for start in range(0, len(ids), OBSERVE_BATCH):
-            chunk = ids[start : start + OBSERVE_BATCH]
+        step = OBSERVE_BATCH if self.capabilities().multi_get else 1
+        checked = False
+        for start in range(0, len(ids), step):
+            chunk = ids[start : start + step]
             found = self.get_many(chunk)
+            absent = [n for n in chunk if n not in found and known.get(hashes[n]) == n]
+            if absent and not checked:
+                yield PAUSE  # the check is a request of its own: its own step
+                self._before_absence()
+                checked = True
+                yield PAUSE
             for native_id in chunk:
                 record = found.get(native_id)
                 if record is not None:
                     yield self.observe_record(record, "stream")
-                elif known.get(hashes[native_id]) == native_id:
+                elif native_id in absent:
                     yield self.builder.record_absent(native_id, observation="stream")
             yield PAUSE
+
+    def _before_absence(self) -> None:
+        """Runs once per observe_ids call before it trusts a "not found": re-check, fresh, that the
+        credentials still reach this store (a key moved to another project answers "not found" for
+        every id). Raise to send no absence. No-op by default."""
+        return None
 
     def observe_record(self, record: Record, observation: ObservationMode) -> Observation:
         """version.observed for a record read now (coarse: versions in between may be missed)."""

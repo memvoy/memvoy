@@ -163,9 +163,27 @@ def _expiry(row: Mapping[str, Any]) -> str | None | Unknown:
     return utc_ts(value) or UNKNOWN
 
 
-def _expired(row: Mapping[str, Any], now: datetime) -> bool:
+UTC_MINUS_12 = timezone(timedelta(hours=-12))
+
+
+def _expired(row: Mapping[str, Any], now: datetime) -> bool | None:
+    """True when Mem0 has surely expired the row, False when it surely has not, None in between. The
+    wire expires_at of a date alone is its earliest instant, but whether Mem0 still serves it is
+    decided at the latest (the end of the date at UTC-12): until then the row is neither present
+    nor gone."""
     expiry = _expiry(row)
-    return isinstance(expiry, str) and (_stamp(expiry) or now) <= now
+    if not isinstance(expiry, str):
+        return False
+    earliest = _stamp(expiry)
+    if earliest is None:
+        return False
+    value = row.get("expiration_date")
+    if isinstance(value, str) and len(value) == 10:
+        latest = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC_MINUS_12) + timedelta(days=1)
+        if now >= latest:
+            return True
+        return None if now >= earliest else False
+    return earliest <= now
 
 
 def _key(row: Mapping[str, Any]) -> Key | None:
@@ -458,6 +476,10 @@ class Mem0PlatformConnector(Connector):
             started_at=started, ended_at=ended, seen=rows_seen, absent=len(confirmed)
         )
 
+    def _before_absence(self) -> None:
+        # Fresh, not the cached start-up check: ProjectMismatch / AuthFailed raise, so no absence.
+        self._api().confirm_project(str(self.config["project_id"]))
+
     def _confirm_absent(self, candidates: list[str]) -> Generator[Observation | Pause, None, list[str]]:
         """Generator returning the candidates that are really gone: each sampled one answered "not
         found"; the unsampled rest only if all sampled ones did. A sampled id that is still there is
@@ -467,28 +489,32 @@ class Mem0PlatformConnector(Connector):
         if not candidates:
             return []
         api = self._api()
-        # Fresh, not the cached start-up check: a key changed mid-run answers "not found" for every id.
-        api.confirm_project(str(self.config["project_id"]))  # ProjectMismatch / AuthFailed: no absence
+        self._before_absence()  # a key changed mid-run answers "not found" for every id
         yield PAUSE
         sample = set(random.sample(candidates, min(VERIFY_MAX, len(candidates))))
         gone: list[str] = []
-        present = 0
+        present = pending = 0
         now = self._now()
         for value in sample:
             row = api.get_memory(value)
             if row is None:
                 gone.append(value)
-            elif _expired(row, now):
-                # Hidden from the listing because Mem0 expired it: its expires_at goes first, so the
-                # control plane reads the absence as an expiry, not an unmanaged delete.
-                yield from self._observe([row], "reconcile")
-                gone.append(value)
+                yield PAUSE
+                continue
+            # Its expires_at goes first, so the control plane can read an absence as an expiry.
+            yield from self._observe([row], "reconcile")
+            expired = _expired(row, now)
+            if expired:
+                gone.append(value)  # hidden from the listing because Mem0 expired it
+            elif expired is None:
+                pending += 1  # a date-only expiry that may or may not have passed: next pass decides
             else:
                 present += 1
-                yield from self._observe([row], "reconcile")
             yield PAUSE
         if present:
             raise ListingIncomplete
+        if pending:
+            return gone  # the listing may be missing rows: the unsampled rest waits for the next pass
         return gone + [v for v in candidates if v not in sample]
 
     @staticmethod

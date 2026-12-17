@@ -324,6 +324,26 @@ def test_reconcile_reports_an_expiry_not_a_bare_delete(harness):
     assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 1
 
 
+def test_reconcile_leaves_a_date_only_expiry_undecided_until_it_surely_passed(harness):
+    """expiration_date = today: Mem0 may still serve it, so a row the listing missed is neither
+    absent nor proof of an incomplete listing. Two days later it is surely expired: absent."""
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    mid = harness.write("Ends today.", {"user_id": "u1"})
+    harness.fake.set_expiry(mid, today)
+    harness.fake.unlisted.add(mid)
+    known = {HASHER.native(mid): mid}
+    out = _reconcile(harness.connector(), known)
+    assert [o.kind for o in out if o.native_value == mid] == ["version.observed"]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 0
+    later = harness.connector()
+    later._now = lambda: datetime.now(timezone.utc) + timedelta(days=2)  # type: ignore[method-assign]
+    out = _reconcile(later, known)
+    assert [o.kind for o in out if o.native_value == mid] == ["version.observed", "record.absent"]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 1
+
+
 def test_get_version_reads_the_history_route(harness):
     mid = harness.write("First version.", {"user_id": "u1", "run_id": "r9"})
     harness.update(mid, "Second version.")
@@ -425,3 +445,38 @@ def test_observe_ids_failing_batch_raises_and_reports_no_absence():
         for item in c.observe_ids([gone], {HASHER.native(gone): gone}):
             sent.append(item)
     assert sent == []
+
+
+def test_observe_ids_rechecks_the_project_before_trusting_not_found(harness):
+    """A hint names known ids after the key was re-scoped to another project: every GET answers
+    "not found", the fresh project check raises, and no record.absent is sent."""
+    ids = [harness.write(f"Kept {i}.", {"user_id": "u1"}) for i in range(3)]
+    c = harness.connector()
+    c._api()  # confirmed once, at start
+    harness.fake.project_id, harness.fake.memories = "proj_other", {}
+    sent = []
+    with pytest.raises(ProjectMismatch):
+        for item in c.observe_ids(ids, {HASHER.native(i): i for i in ids}):
+            sent.append(item)
+    assert not [o for o in sent if o is not PAUSE and o.kind == "record.absent"]
+
+
+def test_observe_ids_makes_one_request_per_step():
+    """No multi_get: each next() reads one id (the host times every call), and the project check
+    before the first absence is a step of its own."""
+    fake = FakePlatform(realtime=False)
+    ids = [fake.add(f"Memory {i}.", user_id="u1") for i in range(30)]
+    h = PlatformHarness(fake)
+    try:
+        for mid in ids[:5]:
+            fake.delete(mid)
+        c = h.connector()
+        c._api()
+        counts, before = [], len(fake.requests)
+        for _ in c.observe_ids(ids, {HASHER.native(i): i for i in ids}):
+            counts.append(len(fake.requests) - before)
+            before = len(fake.requests)
+        assert counts and max(counts) <= 1
+        assert sum(counts) == 30 + 1  # every id, plus one fresh ping
+    finally:
+        h.close()

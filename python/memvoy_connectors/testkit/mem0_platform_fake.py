@@ -50,6 +50,7 @@ class FakePlatform:
         self.histories: dict[str, list[dict[str, Any]]] = {}
         self.requests: list[tuple[str, str]] = []
         self.now = datetime.now(timezone.utc) - timedelta(days=1)
+        self.unlisted: set[str] = set()  # ids the list leaves out though GET has them (a listing glitch)
         self._faults: list[tuple[int, Any, str | None]] = []
         self._rng = random.Random(seed)
         self._lock = threading.Lock()
@@ -218,7 +219,9 @@ class FakePlatform:
             rows = [
                 r
                 for r in self.memories.values()
-                if _match(filters, r) and not (r["expiration_date"] and r["expiration_date"] < today)
+                if _match(filters, r)
+                and not (r["expiration_date"] and r["expiration_date"] < today)
+                and r["id"] not in self.unlisted
             ]
         except (ValueError, TypeError, AttributeError):
             return 400, {"error": "invalid filters"}
