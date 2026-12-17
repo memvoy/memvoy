@@ -24,7 +24,9 @@ rows at or before the previous position are filtered out locally.
 The host times every call (and every next() of a generator), and requests run at `requests_per_s`, so
 no call makes an unbounded number of requests: reconcile yields PAUSE after every request, and
 `changes()` stops after CHANGES_BUDGET_S (more=True, so the host calls again; the narrowed width is
-kept). HTTP(S) proxies from the environment are not used: the key goes to `host` directly.
+kept), except inside the full read of one instant: that read cannot be resumed (the listing order is
+unstable), so it runs to its end, ceil(count / page size) requests. HTTP(S) proxies from the
+environment are not used: the key goes to `host` directly.
 - `changes()` reads (cursor, now - poll_lag_s]. The lag leaves time for Mem0's asynchronous adds and for
   clock skew. The cursor is `u:<updated_at>|<id>` like pgvector's. Versions between polls are missed,
   so precision is `coarse`.
@@ -49,6 +51,7 @@ import random
 import time
 import uuid
 from collections.abc import Generator, Iterator, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -79,7 +82,8 @@ SCOPE_FIELDS = (
 )
 ENTITY_KEYS = {"user": "user_id", "agent": "agent_id", "app": "app_id", "run": "run_id"}
 EVERYTHING: dict[str, Any] = {"OR": [{key: "*"} for key, _ in SCOPE_FIELDS]}
-CHANGES_BUDGET_S = 10.0  # one changes() call stops requesting after this (the host times calls at 30 s)
+CHANGES_BUDGET_S = 5.0  # one changes() call stops requesting after this (the host times calls at 30 s;
+# the last request may still take retry_budget_s + its timeout)
 OVERLAP_S = 1.0  # the API may compare stamps at a coarser precision
 MIN_SPAN = timedelta(seconds=OVERLAP_S)
 POLL_LAG_S = 30
@@ -92,7 +96,17 @@ CURSOR_PREFIX = "u:"
 
 Key = tuple[datetime, str]
 _monotonic = time.monotonic  # tests replace it with a slow clock
-Steps = Generator[None, None, Any]  # yields None after each request but the last: one request per step
+Steps = Generator[bool, None, Any]  # yields after each request but the last: one request per step.
+# The value is True inside the full read of one instant (FORCED), which a caller must not cut short.
+FORCED = True
+
+
+@dataclass(frozen=True)
+class _Over:
+    """A window holding more than one page: its count and the sorted stamps of the page read."""
+
+    count: int
+    stamps: list[datetime]
 
 
 class _Span:
@@ -274,19 +288,20 @@ class Mem0PlatformConnector(Connector):
     def _read(
         self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None, force: bool = False
     ) -> Steps:
-        """Steps returning every memory in the window after `lo`, or None when more than one page
-        matches (unless `force`: then all pages are read, which only an order-stable listing can do)."""
+        """Steps returning every memory in the window after `lo`, or the count when more than one page
+        matches as _Over (unless `force`: then all pages are read, which only an order-stable listing can do,
+        and every step yields FORCED)."""
         api = self._api()
         filters = self._filters(base, lo, hi)
         for attempt in range(2):
             if attempt:
-                yield
+                yield force
             first = api.list_memories(filters, 1, MAX_PAGE_SIZE)
             if first.count > MAX_PAGE_SIZE and not force:
-                return None
+                return _Over(first.count, sorted(k[0] for r in first.results if (k := _key(r)) is not None))
             rows = {r.get("id"): r for r in first.results}
             for number in range(2, -(-first.count // MAX_PAGE_SIZE) + 1):
-                yield
+                yield force
                 page = api.list_memories(filters, number, MAX_PAGE_SIZE)
                 if page.count != first.count:
                     break
@@ -306,15 +321,22 @@ class Mem0PlatformConnector(Connector):
             top = start + span.width  # else the whole rest, `hi` or open-ended
         while True:
             rows = yield from self._read(base, lo, top)
-            if rows is not None:
+            if not isinstance(rows, _Over):
                 if top is not None:
                     span.width = max(top - start, MIN_SPAN) * 2  # quiet stretches are crossed fast
                 return rows, top
-            yield
+            yield False
             end = top if top is not None else self._now()
             if end - start <= 2 * MIN_SPAN:  # one instant, over a page
                 return (yield from self._read(base, lo, top, force=True)) or [], top
             top = start + (end - start) / 2
+            if span.width is None:
+                # The first probe of a walk: its page is a sample of the window, so the stamp below
+                # which about half a page lies is a better first guess than halving (and still fits
+                # a page when the sample is off by a lot).
+                index = int(0.5 * MAX_PAGE_SIZE * len(rows.stamps) / rows.count)
+                if index < len(rows.stamps) and start < rows.stamps[index] < end:
+                    top = rows.stamps[index]
             span.width = top - start
 
     def _walk(self, base: Mapping[str, Any], until: datetime | None) -> Iterator[list[Any]]:
@@ -391,11 +413,11 @@ class Mem0PlatformConnector(Connector):
         deadline = _monotonic() + CHANGES_BUDGET_S
         while True:
             try:
-                next(steps)
+                forced = next(steps)
             except StopIteration as stop:
                 rows, top = stop.value
                 break
-            if _monotonic() >= deadline:  # narrowing a large backlog: call again at once
+            if not forced and _monotonic() >= deadline:  # narrowing a large backlog: call again at once
                 steps.close()
                 return ChangeBatch([], str(cursor) if cursor is not None else _cursor((FLOOR, "")), [], True)
         rows.sort(key=_sort_key)
