@@ -100,7 +100,8 @@ def store_ref(
     """The `store.ref` of a Mem0 vector store, exactly as the SDK and the connectors send it.
 
     `provider` and `config` are Mem0's `vector_store.provider` and `vector_store.config` (object or
-    dict). `hmac_key` and `override` default to MEMVOY_HMAC_KEY and MEMVOY_STORE_REF. Returns None
+    dict); for hosted Mem0, "mem0_platform" and the `MemoryClient` (or `{host, project_id}`).
+    `hmac_key` and `override` default to MEMVOY_HMAC_KEY and MEMVOY_STORE_REF. Returns None
     when no hash key is configured. Raises ValueError for a malformed explicit key or override.
     Set the override when the agent and a connector reach the same database under different
     hostnames (rules: testdata/vectors/README.md).

@@ -254,3 +254,40 @@ def test_public_store_ref_uses_configured_key_and_override(monkeypatch):
 
 def _case(name):
     return next(c for c in VECTORS["cases"] if c["name"] == name)
+
+
+def _mem0_platform_case(name):
+    return next(c for c in VECTORS["cases"] if c["name"] == name)
+
+
+def test_mem0_platform_ref_from_client_object():
+    """A later SDK wrapper passes the `MemoryClient` itself: its `host` and `project_id` attributes give
+    the connector's ref, and the org id is not part of it (the project id alone names the store)."""
+    case = _mem0_platform_case("mem0-platform-https")
+    client = types.SimpleNamespace(host="https://api.mem0.ai", org_id="org_CANARY", project_id="proj_A1")
+    assert _storeref.store_ref("mem0_platform", client, HASHER) == case["ref"]
+    assert _mem0_platform_case("mem0-platform-default-host")["ref"] == case["ref"]
+    assert _mem0_platform_case("mem0-platform-org-ignored")["ref"] == case["ref"]
+    assert _mem0_platform_case("mem0-platform-other-project")["ref"] != case["ref"]
+
+
+def test_mem0_platform_ref_never_echoes_userinfo(caplog):
+    caplog.set_level(logging.DEBUG)
+    cfg = {"host": "https://u:CANARY@api.mem0.ai", "project_id": "proj_A1"}
+    ref = _storeref.store_ref("mem0_platform", cfg, HASHER)
+    assert "CANARY" not in ref and "CANARY" not in caplog.text
+    assert _storeref.endpoint("mem0_platform", cfg) == "api.mem0.ai:443"
+
+
+def test_mem0_platform_without_project_fails_closed(caplog):
+    """A client built without a project id must not share one valid-looking ref with every other such
+    client (projects of different orgs on api.mem0.ai): the ref is visibly degraded, never the default."""
+    caplog.set_level(logging.WARNING)
+    _storeref._warned = False
+    client = types.SimpleNamespace(host="https://api.mem0.ai", org_id="org_CANARY", project_id=None)
+    ref = _storeref.store_ref("mem0_platform", client, HASHER)
+    assert ref == _mem0_platform_case("mem0-platform-no-project")["ref"]
+    assert ref != _mem0_platform_case("mem0-platform-https")["ref"]
+    assert _storeref.endpoint("mem0_platform", client) == "unparsed"
+    assert _storeref.collection_name(client, "mem0_platform") == "unparsed"
+    assert "reported once" in caplog.text and "CANARY" not in caplog.text
