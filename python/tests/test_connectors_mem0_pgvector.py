@@ -691,3 +691,78 @@ def test_no_entity_table_is_silent_until_entities_were_seen(harness):
     ent = "entity:" + str(uuid.uuid4())
     (done,) = reconciled(c, {HASHER.native(ent): ent}, store="mem0_entities")["reconcile.done"]
     assert done.event["error_class"] == "SideStoreMissing" and done.event["absent"] == 0
+
+
+# ---- erasing the entity table (Mem0 gaps G3, memvoy-executor only) ------------------------------------
+
+
+def entity_links(harness: PgHarness) -> dict[str, object]:
+    """Entity text -> linked_memory_ids of every entity row."""
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(f"SELECT payload FROM {harness.table}_entities").fetchall()
+    return {p["data"]: p.get("linked_memory_ids") for (p,) in rows}
+
+
+def side_writer(harness: PgHarness, conninfo: str = DSN) -> Any:
+    from memvoy_writers.mem0_side import Mem0SideWriter
+
+    return Mem0SideWriter(dict(harness.address), {"conninfo": conninfo})
+
+
+def test_side_writer_drops_links_as_mem0_does(harness):
+    m1, m2 = str(uuid.uuid4()), str(uuid.uuid4())  # linked ids only: the collection rows do not matter
+    entity_table(harness)
+    alpha = {"user_id": "alpha"}
+
+    def seed() -> None:
+        harness.admin("DELETE FROM {table}_entities")
+        for text, linked in (("Ada", [m1]), ("Bob", [m1, m2]), ("Cy", [m2]), ("Di", [])):
+            add_entity(harness, f"{text} {CANARY}", linked, alpha)
+
+    seed()
+    harness.memory._remove_memory_from_entity_store(m1, alpha)  # what Mem0 2.2.1 does on delete
+    expected = entity_links(harness)
+    assert sorted(expected) == [f"{t} {CANARY}" for t in ("Bob", "Cy", "Di")]
+    seed()
+    w = side_writer(harness)
+    got = w.erase([m1.upper()], [], purge_history=True)
+    assert got["entities"].status == "erased" and got["entities"].rows == 2  # Ada deleted, Bob updated
+    assert got["history"].status == "unconfigured" and CANARY not in repr(got)
+    assert entity_links(harness) == expected
+    assert w.probe([m1], [])["entities"].status == "clean"
+    assert w.erase([m1], [], purge_history=True)["entities"].rows == 0  # resumable
+    add_entity(harness, "Eve", [m2.upper(), m1], alpha)  # case does not hide a link
+    assert w.probe([m2], [])["entities"].rows == 3
+    w.erase([m2], [], purge_history=True)
+    assert entity_links(harness) == {f"Di {CANARY}": [], "Eve": [m1]}
+    w.close()
+
+
+ALPHA = [{"user_id": "alpha"}]
+
+
+def test_side_writer_erases_a_subjects_entities_and_refuses_the_read_only_role(harness):
+    entity_table(harness)
+    mine = add_entity(harness, "Mine", [], {"user_id": "alpha", "agent_id": "bot"})
+    add_entity(harness, "Theirs", [str(uuid.uuid4())], {"user_id": "beta"})
+    from memvoy_writers.mem0_side import ReadOnlyCredential
+
+    with pytest.raises(ReadOnlyCredential):
+        side_writer(harness, harness.ro_dsn).erase([], ALPHA, purge_history=True)
+    assert len(entity_links(harness)) == 2  # the read-only role wrote nothing
+    w = side_writer(harness)
+    assert w.probe([], [{"user_id": "alpha", "agent_id": "other"}])["entities"].status == "clean"
+    assert w.probe([], [{"user_id": "alpha", "agent_id": "bot"}])["entities"].rows == 1
+    assert w.probe([], ALPHA)["entities"].rows == 1
+    assert w.erase([], ALPHA, purge_history=True)["entities"].rows == 1
+    assert list(entity_links(harness)) == ["Theirs"] and mine
+    assert w.probe([], ALPHA)["entities"].status == "clean"
+    harness.admin("DROP TABLE {table}_entities")
+    assert w.probe([], ALPHA)["entities"].status == "absent"  # Mem0 makes it on first use
+    harness.admin("CREATE TABLE {table}_entities (id uuid PRIMARY KEY, body text)")
+    assert w.erase([], ALPHA, purge_history=True)["entities"].error_class == "SideSchemaUnknown"
+    wrong = side_writer(harness)
+    wrong.config["collection_name"] = "no_such_collection"
+    assert wrong.probe([], ALPHA)["entities"].error_class == "SideStoreMissing"  # never "absent"
+    w.close()
+    wrong.close()

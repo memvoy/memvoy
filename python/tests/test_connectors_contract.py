@@ -146,9 +146,10 @@ def test_other_builders_validate():
         b.gap("checkpoint_lost", time_from="last tuesday")
 
 
-def test_mem0_connectors_declare_side_copies_none_checked_yet(tmp_path):
-    """The deletion receipt's fallback: every Mem0 side copy is declared and none is checked yet, so a
-    receipt can name each one as not verified. No I/O: the manifest is built from config alone."""
+def test_mem0_connectors_declare_side_copies(tmp_path):
+    """The deletion receipt's fallback: every Mem0 side copy is declared and none is checked yet (pgvector's
+    flip when the executor erases and re-checks them, G3b; hosted Mem0 has no API for them), so a receipt
+    names each one as not verified. No I/O: the manifest is built from config alone."""
     pg_cls, hosted_cls = memvoy_connectors.load("mem0_pgvector"), memvoy_connectors.load("mem0_platform")
     pg = pg_cls({"host": "db.invalid"}, {}, HASHER)
     hosted = hosted_cls({"project_id": "proj-test-only"}, {}, HASHER)
