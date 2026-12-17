@@ -1,0 +1,21 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000007",
+  "finding_kind": "mixed_owner_read",
+  "status": "open",
+  "severity": "low",
+  "refs": [
+    {
+      "type": "seq",
+      "seq": 7731
+    },
+    {
+      "type": "agent",
+      "id": "01JF6A00000000000000000001"
+    },
+    {
+      "type": "store",
+      "id": "01JF8S00000000000000000001"
+    }
+  ]
+}

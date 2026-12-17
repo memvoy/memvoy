@@ -23,7 +23,8 @@
         "audit.config_change",
         "audit.access_mode",
         "audit.access_rule_create",
-        "audit.access_rule_delete"
+        "audit.access_rule_delete",
+        "audit.access_allowed_agents"
       ]
     },
     "actor": {
@@ -152,6 +153,14 @@
     {
       "if": {"properties": {"kind": {"const": "audit.token_revoke"}}, "required": ["kind"]},
       "then": {"required": ["target", "token_kind", "reason"], "properties": {"target": {"properties": {"type": {"const": "token"}}}}}
+    },
+    {
+      "$comment": "Setting a rule's allowed agents (F2; Maruf, ask 1a0cadb6 A): the rule and the full new list ([] = none). For now only the built-in owner rule: the agents allowed to read across users (an admin's one click on a mixed_owner_read finding). This only silences mixed_owner_read for those agents; it is not an exemption from the owner rule, and it is not sent to SDKs (the rules document leaves it out). A person's change: the actor is a user.",
+      "if": {"properties": {"kind": {"const": "audit.access_allowed_agents"}}, "required": ["kind"]},
+      "then": {
+        "required": ["actor", "access_rule", "allowed_agents", "request_id"],
+        "properties": {"access_rule": {"const": "owner"}, "actor": {"properties": {"type": {"const": "user"}}}}
+      }
     }
   ],
   "additionalProperties": false
