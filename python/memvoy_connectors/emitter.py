@@ -21,7 +21,10 @@ from memvoy._version import __version__
 from .contract import PAUSE, UNKNOWN, History, Observation, ObservationMode, Precision, Record, ScopeInfo
 
 CONNECTORS_SDK = f"memvoy-connectors/{__version__}"
-STORE_KINDS = frozenset({"mem0", "agentcore", "git", "langgraph", "graphiti"})  # defs.json store_kind
+STORE_KINDS = frozenset(
+    {"mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages"}
+)  # defs.json store_kind
+SIDE_STORE_KINDS = frozenset({"mem0_entities", "mem0_history", "mem0_messages"})  # need store.side_of
 PERSONAL_AUTHORS = frozenset({"git", "mem0"})  # store_author is a keyed hash only (version.observed.json)
 CONNECTOR_GAPS = frozenset({"stream_retention", "poll_window", "checkpoint_lost", "history_rewritten"})
 OBSERVATIONS = frozenset({"poll", "snapshot", "stream", "reconcile"})
@@ -96,14 +99,27 @@ class Builder:
     than 1,024 characters, an unknown enum value); the message never contains the value."""
 
     def __init__(
-        self, hasher: Hasher, store_kind: str, store_ref: str, *, clock: Callable[[], str] | None = None
+        self,
+        hasher: Hasher,
+        store_kind: str,
+        store_ref: str,
+        *,
+        side_of: str | None = None,
+        clock: Callable[[], str] | None = None,
     ):
         if store_kind not in STORE_KINDS:
             raise ValueError("unknown store kind")
         if not REF_TOKEN.fullmatch(store_ref):
             raise ValueError("store ref is not a ref token")
+        # A side copy (Mem0's entity index, history, messages) names its main store; no other store does.
+        if (store_kind in SIDE_STORE_KINDS) != (side_of is not None):
+            raise ValueError("side_of is required for a side copy store and only for one")
+        if side_of is not None and not REF_TOKEN.fullmatch(side_of):
+            raise ValueError("side_of is not a ref token")
         self.hasher = hasher
         self.store: dict[str, str] = {"kind": store_kind, "ref": store_ref}
+        if side_of is not None:
+            self.store["side_of"] = side_of
         self._clock = clock or _events.now_ts
 
     def native(self, value: str) -> dict[str, str]:

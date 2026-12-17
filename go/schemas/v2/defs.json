@@ -88,12 +88,16 @@
       "maxProperties": 16
     },
     "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]},
-    "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti"]},
+    "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages"]},
     "store": {
+      "description": "A memory store: its kind and natural key (ref). side_of: for a side copy of a store (mem0_entities, mem0_history, mem0_messages: Mem0's entity index, history and messages tables, which hold copies of a store's memories), the main store's ref. A side copy has its own ref, so it is its own store; side_of links it without parsing refs (they are opaque).",
       "type": "object",
-      "properties": {"kind": {"$ref": "#/$defs/store_kind"}, "ref": {"$ref": "#/$defs/ref_token"}},
+      "properties": {"kind": {"$ref": "#/$defs/store_kind"}, "ref": {"$ref": "#/$defs/ref_token"}, "side_of": {"$ref": "#/$defs/ref_token"}},
       "required": ["kind", "ref"],
-      "additionalProperties": false
+      "additionalProperties": false,
+      "if": {"properties": {"kind": {"enum": ["mem0_entities", "mem0_history", "mem0_messages"]}}, "required": ["kind"]},
+      "then": {"required": ["side_of"]},
+      "else": {"not": {"required": ["side_of"]}}
     },
     "run": {
       "type": "object",

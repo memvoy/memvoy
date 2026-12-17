@@ -27,12 +27,27 @@
       "description": "The native id this version replaces under a new id, e.g. a git section whose heading changed with an unchanged body (design 10.6): a supersedes edge from the old version",
       "$ref": "../defs.json#/$defs/native"
     },
+    "derived_from": {
+      "description": "For a side copy (store.side_of): the main store's memories this row was derived from, e.g. a Mem0 entity's linked_memory_ids, as native ids resolved in the side_of store. Gives exact derived_from edges. At most 1000; derived_from_truncated says the store listed more.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": {"$ref": "../defs.json#/$defs/native"}
+    },
+    "derived_from_truncated": {"const": true},
     "observation": {"enum": ["poll", "snapshot", "stream", "reconcile"]},
     "precision": {"enum": ["exact", "coarse"]},
     "history": {"enum": ["full", "partial", "none"]}
   },
   "required": ["kind", "store", "native_id", "content_hash", "observation", "precision", "history"],
   "unevaluatedProperties": false,
+  "dependentRequired": {"derived_from_truncated": ["derived_from"]},
+  "allOf": [
+    {
+      "$comment": "derived_from is for side copies only: their ids resolve in the side_of store",
+      "if": {"required": ["derived_from"]},
+      "then": {"properties": {"store": {"required": ["side_of"]}}}
+    }
+  ],
   "$comment": "git author emails and Mem0 attributed_to are personal: for these stores store_author is a keyed hash or null, never a {v,h} pair",
   "if": {"properties": {"store": {"properties": {"kind": {"enum": ["git", "mem0"]}}, "required": ["kind"]}}, "required": ["store"]},
   "then": {"properties": {"store_author": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]}}}
