@@ -50,6 +50,7 @@
   "events/run.start/invalid-run-ref-sentence.json": {"json_path": "$.run.ref", "validator": "pattern"},
   "events/tool.action/invalid-timestamp-month-13.json": {"json_path": "$.started_at", "validator": "pattern"},
   "events/tool.action/invalid-uppercase-span.json": {"json_path": "$.span_id", "validator": "pattern"},
+  "events/version.observed/invalid-expires-at-date-only.json": {"json_path": "$.expires_at", "validator": "oneOf"},
   "events/version.observed/invalid-author-plain-email.json": {"json_path": "$.store_author", "validator": "oneOf"},
   "events/version.observed/invalid-git-author-native-pair.json": {"json_path": "$.store_author", "validator": "oneOf"},
   "events/version.observed/invalid-supersedes-plain.json": {"json_path": "$.supersedes", "validator": "type"},
