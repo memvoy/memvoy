@@ -124,6 +124,21 @@
       "minItems": 2
     },
     "seq_ranges": {"type": "array", "items": {"$ref": "#/$defs/seq_range"}, "maxItems": 1000},
+    "content_labels": {
+      "description": "F2 zero-setup (specs/f2-minimal-setup-server.md 1): which sensitive categories this version's text contains, computed on the host on the stored text when the store returns it, else on the input. Only categories: no text, no offsets, no counts. high: a precise detector matched (a known key format, a checksum); low: a fuzzy one (topics, high-entropy strings); one entry per category, high when both matched. Absent: not scanned; []: scanned, nothing found.",
+      "type": "array",
+      "maxItems": 7,
+      "items": {
+        "type": "object",
+        "properties": {
+          "category": {"enum": ["credential", "payment_card", "gov_id", "email", "phone", "health", "finance"]},
+          "confidence": {"enum": ["high", "low"]}
+        },
+        "required": ["category", "confidence"],
+        "additionalProperties": false
+      },
+      "allOf": [{"contains": {"properties": {"category": {"const": "credential"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "payment_card"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "gov_id"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "email"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "phone"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "health"}}}, "minContains": 0, "maxContains": 1}, {"contains": {"properties": {"category": {"const": "finance"}}}, "minContains": 0, "maxContains": 1}]
+    },
     "common": {
       "description": "Fields every wire event may carry (design 5.2). The batch requires seq, kind and ts. Mixin: each event schema closes it with unevaluatedProperties: false.",
       "type": "object",
