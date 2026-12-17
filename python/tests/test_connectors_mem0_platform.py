@@ -161,6 +161,53 @@ def test_unstable_listing_raises_and_cursor_is_not_moved(harness):
     assert len(c.changes(cursor).observations) == 1
 
 
+def test_changes_reads_a_crowded_instant_to_its_end(monkeypatch):
+    """2,500 rows share one updated_at (a batch update), with a slow clock: the full read of that
+    instant is never cut by the budget (a later call could not resume it), so polling moves past it
+    instead of starting the read over on every call. (A full read needs a stable order within one
+    read, hence no shuffle.)"""
+    import memvoy_connectors.mem0_platform as mp
+
+    clock = iter(range(10**6))
+    monkeypatch.setattr(mp, "_monotonic", lambda: float(next(clock)))
+    fake = FakePlatform(realtime=False)
+    h = PlatformHarness(fake)
+    try:
+        c = h.connector()
+        c._api()
+        cursor: str | None = "u:" + fake.tick(0) + "|"
+        fake.tick(5)
+        crowded = {fake.add(f"Batch {i}.", step=0, agent_id="a1") for i in range(2500)}
+        after = fake.add("After the batch.", step=5, agent_id="a1")
+        seen: list[str] = []
+        for _ in range(50):
+            batch = c.changes(cursor)
+            seen += [o.native_value for o in batch.observations]
+            cursor = batch.next_cursor
+            if not batch.more:
+                break
+        assert set(seen) == crowded | {after} and len(seen) == 2501 and seen[-1] == after
+    finally:
+        h.close()
+
+
+def test_first_probe_guesses_the_width_from_its_count():
+    """A walk's first window over a page is narrowed from the sample its page gives, not by halving
+    15-20 times from 2023."""
+    fake = FakePlatform(shuffle=True, realtime=False)
+    for i in range(1000):
+        fake.add(f"Memory {i}.", step=10.0, user_id="u1")
+    h = PlatformHarness(fake)
+    try:
+        c = h.connector()
+        c._api()
+        before = len(fake.requests)
+        assert len(list(c.snapshot_all())) == 1000
+        assert len(fake.requests) - before <= 30  # 45 when halving from 2023
+    finally:
+        h.close()
+
+
 def _reconcile(
     c: Mem0PlatformConnector, known: Mapping[str, str], cursor: str | None = None
 ) -> list[Observation]:
