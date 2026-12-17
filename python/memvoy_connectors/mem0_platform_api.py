@@ -197,12 +197,16 @@ class PlatformClient:
             raise UnexpectedResponse
         return rows
 
-    def entities(self) -> list[dict[str, Any]]:
-        body = self._object(self._request("GET", "/v1/entities/"))
+    def entities(self, page: int = 1) -> Page:
+        """One page of users, agents, apps and runs (`type`, `name`)."""
+        query = urllib.parse.urlencode({"page": page})
+        body = self._object(self._request("GET", "/v1/entities/", query))
         results = body.get("results")
         if not isinstance(results, list) or not all(isinstance(r, dict) for r in results):
             raise UnexpectedResponse
-        return results
+        count = body.get("count")
+        count = count if isinstance(count, int) and not isinstance(count, bool) else len(results)
+        return Page(count, results, body.get("next") is not None)
 
     # --- transport -------------------------------------------------------------------------------
 
@@ -288,7 +292,8 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-_OPENER = urllib.request.build_opener(_NoRedirect)
+# No ProxyHandler from the environment (HTTPS_PROXY, ALL_PROXY): the key goes to the base URL directly.
+_OPENER = urllib.request.build_opener(_NoRedirect, urllib.request.ProxyHandler({}))
 
 
 def _path_id(memory_id: str) -> str:

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import urllib.request
+
 import pytest
 
 from memvoy_connectors import mem0_platform_api as api
@@ -77,7 +79,7 @@ def test_get_found_deleted_and_history(fake):
     fake.delete(mid)
     assert c.get_memory(mid) is None  # positive "Memory not found!"
     assert [h["event"] for h in c.history(mid)] == ["ADD", "UPDATE", "DELETE"]
-    assert {e["type"] for e in c.entities()} == set()  # nothing left in the project
+    assert {e["type"] for e in c.entities().results} == set()  # nothing left in the project
 
 
 def test_only_a_positive_not_found_reads_as_absent(fake):
@@ -160,3 +162,9 @@ def test_errors_and_repr_carry_no_text_or_key(fake):
     assert err.value.__cause__ is None and (err.value.__context__ is None or err.value.__suppress_context__)
     with pytest.raises(ValueError):
         c.get_memory("../v1/ping")
+
+
+def test_environment_proxy_is_not_used():
+    """HTTP(S)_PROXY / ALL_PROXY in memvoy-data's environment never receive the key: the opener has
+    no proxy handler (urllib's default one reads the environment when an opener is built)."""
+    assert not [h for h in api._OPENER.handlers if isinstance(h, urllib.request.ProxyHandler)]

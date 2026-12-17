@@ -54,9 +54,10 @@ def register(cls: type[Connector]) -> type[Connector]:
 
 
 def load(name: str) -> type[Connector]:
-    """The connector class registered as `name`, e.g. "mem0_pgvector" or "git"; KeyError if unknown."""
+    """The connector class registered as `name`, e.g. "mem0_pgvector", "mem0_platform" or "git"; KeyError
+    if unknown."""
     return _registry[name]
 
 
-# Registers "git" and "mem0_pgvector" (psycopg is imported lazily).
-from . import git, mem0_pgvector  # noqa: E402,F401
+# Registers "git", "mem0_pgvector" (psycopg is imported lazily) and "mem0_platform" (stdlib HTTP).
+from . import git, mem0_pgvector, mem0_platform  # noqa: E402,F401
