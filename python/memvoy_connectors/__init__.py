@@ -8,11 +8,13 @@ return.
 from __future__ import annotations
 
 from .contract import (
+    PAUSE,
     Capabilities,
     ChangeBatch,
     Connector,
     CursorInvalid,
     Observation,
+    Pause,
     Record,
     ScopeInfo,
     Throttle,
@@ -29,6 +31,8 @@ __all__ = [
     "CursorInvalid",
     "Emitter",
     "Observation",
+    "PAUSE",
+    "Pause",
     "Record",
     "ScopeInfo",
     "Throttle",

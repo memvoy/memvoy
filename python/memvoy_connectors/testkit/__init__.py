@@ -18,7 +18,7 @@ import orjson
 from memvoy._keys import Hasher
 
 from .. import register
-from ..contract import Capabilities, ChangeBatch, Connector, Observation, Record, ScopeInfo, Throttle
+from ..contract import PAUSE, Capabilities, ChangeBatch, Connector, Observation, Record, ScopeInfo, Throttle
 from ..emitter import Builder
 
 CANARY = "Memvoy canary 7f3a91: the heron counts every lantern on the pier."
@@ -66,11 +66,25 @@ class Harness(ABC):
     ) -> list[Observation]:
         """Delete detection: changes() where the store reports deletes, reconcile() where it does not."""
         if connector.capabilities().change_detection == "poll_updated_at":
-            return list(connector.reconcile(known))
+            return reconcile_observations(connector, known)
         return drain(connector, cursor)[0]
 
     def close(self) -> None:  # noqa: B027 - optional hook, empty by default
         """Release the store and anything the harness started."""
+
+
+def reconcile_observations(connector: Connector, known: Mapping[str, str]) -> list[Observation]:
+    """What reconcile() sends: its Observations, without the PAUSE points between pages. Anything
+    else it yields (None too) fails the contract."""
+    out: list[Observation] = []
+    for item in connector.reconcile(known):
+        if item is PAUSE:
+            continue
+        assert isinstance(item, Observation), (
+            f"reconcile yielded {type(item).__name__}, not an Observation or PAUSE"
+        )
+        out.append(item)
+    return out
 
 
 def drain(connector: Connector, cursor: str | None) -> tuple[list[Observation], str | None]:

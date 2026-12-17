@@ -20,7 +20,7 @@ from test_connectors_contract import check
 from test_sdk_mem0 import HASHER, producer  # noqa: F401 - `producer` is a fixture
 
 import memvoy_connectors
-from memvoy_connectors import Connector, Observation, Throttle
+from memvoy_connectors import PAUSE, Connector, Observation, Throttle
 from memvoy_connectors import mem0_pgvector as pgc
 from memvoy_connectors.testkit import CANARY, ConnectorContract, Harness, drain
 
@@ -421,6 +421,8 @@ def reconciled(
 ) -> dict[str, list[Observation]]:
     out: dict[str, list[Observation]] = {}
     for o in c.reconcile(known, cursor):
+        if o is PAUSE:  # a pause point between pages
+            continue
         check(o.event, o.kind)
         out.setdefault(o.kind, []).append(o)
     return out
@@ -505,6 +507,24 @@ def test_reconcile_with_the_cursor_counts_only_rows_the_poll_passed(harness):
         reconciled(c, {}, "git:abc")
 
 
+def test_reconcile_pauses_after_each_page_and_the_poll_can_run_between(harness, monkeypatch):
+    """None after every page, also a page with nothing to send, so no next() reads two pages (the host
+    times each call); changes() on the same instance between pages leaves the pass intact."""
+    monkeypatch.setattr(pgc, "PAGE", 2)
+    for i in range(5):
+        harness.write(f"Reconcile pause {i}.", {"user_id": "alpha"})
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    cursor = c.start_cursor()
+    it = c.reconcile(known, cursor)
+    kinds = []
+    for o in it:
+        kinds.append("PAUSE" if o is PAUSE else o.kind)
+        if o is PAUSE:
+            c.changes(cursor)  # a poll between pages
+    assert kinds == ["PAUSE", "PAUSE", "PAUSE", "reconcile.done"]  # pages of 2, 2, 1; all known
+
+
 def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
     monkeypatch.setattr(pgc, "PAGE", 2)
     ids = [harness.write(f"Reconcile page {i}.", {"user_id": "alpha"}) for i in range(5)]
@@ -527,7 +547,8 @@ def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
     done: list[Observation] = []
     with pytest.raises(RuntimeError):
         for o in c.reconcile(known):
-            done.append(o)
+            if o is not PAUSE:
+                done.append(o)
     (error,) = [o for o in done if o.kind == "reconcile.done"]
     check(error.event, "reconcile.done")
     assert error.event["status"] == "error" and error.event["error_class"] == "RuntimeError"

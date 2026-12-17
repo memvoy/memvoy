@@ -12,12 +12,13 @@ from __future__ import annotations
 import re
 from collections.abc import Callable, Mapping
 from datetime import datetime, timezone
+from typing import cast
 
 from memvoy import _config, _events, _keys, _producer
 from memvoy._keys import Hasher
 from memvoy._version import __version__
 
-from .contract import History, Observation, ObservationMode, Precision, Record, ScopeInfo
+from .contract import PAUSE, History, Observation, ObservationMode, Precision, Record, ScopeInfo
 
 CONNECTORS_SDK = f"memvoy-connectors/{__version__}"
 STORE_KINDS = frozenset({"mem0", "agentcore", "git", "langgraph", "graphiti"})  # defs.json store_kind
@@ -302,6 +303,8 @@ class Emitter:
     def capture(self, item: Observation | dict[str, object]) -> None:
         """Queue one built observation (it gets the next seq). Waits while the queue is full; after
         `capture_wait_s` the event is dropped and the next `flush` returns False."""
+        if cast(object, item) is PAUSE:  # a reconcile pause point: the host skips it
+            raise TypeError("PAUSE is a reconcile pause point, not an event")
         event = dict(item.event if isinstance(item, Observation) else item)
         if event.get("kind") == "gap":
             event["producer_ulid"] = self._producer.id

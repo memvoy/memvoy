@@ -12,7 +12,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import asdict, dataclass, field
-from typing import TYPE_CHECKING, ClassVar, Literal
+from typing import TYPE_CHECKING, ClassVar, Literal, final
 
 from memvoy._keys import Hasher
 
@@ -82,6 +82,29 @@ class CursorInvalid(Exception):
 
 
 Throttle = Callable[[int], None]
+
+
+@final
+class Pause:
+    """The type of PAUSE. There is only one instance; compare with `is`."""
+
+    __slots__ = ()
+    _instance: ClassVar[Pause | None] = None
+
+    def __new__(cls) -> Pause:
+        if cls._instance is None:
+            cls._instance = super().__new__(cls)
+        return cls._instance
+
+    def __repr__(self) -> str:
+        return "PAUSE"
+
+    def __reduce__(self) -> str:
+        return "PAUSE"  # a copy or a pickle is the same object
+
+
+PAUSE = Pause()
+"""What `reconcile` yields between pages: a pause point with nothing to send (see `reconcile`)."""
 
 
 def no_throttle(rows: int) -> None:
@@ -171,10 +194,27 @@ class Connector(ABC):
         """Native ids of `scope`, for reconcile."""
         raise NotImplementedError
 
-    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation]:
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | Pause]:
         """record.absent for known ids (id hash -> native value) missing from the store, missed
         version.observed, then reconcile.done (design 10.5). `cursor` is the committed poll cursor from
-        the same state as `known`, when the host has one: it tells missed rows from a backlog."""
+        the same state as `known`, when the host has one: it tells missed rows from a backlog.
+
+        Yield PAUSE after each page read, after that page's observations. It is a pause point with
+        nothing to send: no single next() then reads more than one page (the host times each call),
+        and the host can poll between pages. Optional: a connector that reads its store in one call
+        never needs it. Yield only Observation or PAUSE: anything else (None too) is a contract
+        error the host reports. Hosts skip PAUSE; an emitter refuses it.
+
+        The generator stays suspended across those polls, on the same instance and connection. So
+        across a yield hold no transaction, server-side or named cursor, or lock: make each page a
+        self-contained keyset query (WHERE id > last ORDER BY id LIMIT n) that commits or closes
+        before it yields. Otherwise the polls run inside the reconcile's transaction (a stale
+        snapshot, idle in transaction for minutes on the customer's database) or block on it.
+
+        `known` and `cursor` are taken when the pass starts, and it works from them to the end. An
+        id a poll adds during the pass may be sent again as version.observed, and a delete already
+        reported may be reported absent again. Both are expected and harmless (version ids
+        deduplicate; the control plane folds repeated absences): do not track the polls' changes."""
         raise NotImplementedError
 
     def observe_store(self) -> Iterator[Observation]:
