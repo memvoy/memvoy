@@ -1,0 +1,15 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000001",
+  "finding_kind": "unmanaged_writer",
+  "status": "provisional",
+  "severity": "medium",
+  "due_at": "2026-12-20T10:02:00Z",
+  "refs": [
+    {
+      "type": "memory",
+      "id": "01JF8M00000000000000000001",
+      "note": "CANARY text"
+    }
+  ]
+}
