@@ -66,7 +66,7 @@ class Harness(ABC):
     ) -> list[Observation]:
         """Delete detection: changes() where the store reports deletes, reconcile() where it does not."""
         if connector.capabilities().change_detection == "poll_updated_at":
-            return list(connector.reconcile(known))
+            return [o for o in connector.reconcile(known) if o is not None]
         return drain(connector, cursor)[0]
 
     def close(self) -> None:  # noqa: B027 - optional hook, empty by default

@@ -171,10 +171,15 @@ class Connector(ABC):
         """Native ids of `scope`, for reconcile."""
         raise NotImplementedError
 
-    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation]:
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | None]:
         """record.absent for known ids (id hash -> native value) missing from the store, missed
         version.observed, then reconcile.done (design 10.5). `cursor` is the committed poll cursor from
-        the same state as `known`, when the host has one: it tells missed rows from a backlog."""
+        the same state as `known`, when the host has one: it tells missed rows from a backlog.
+
+        None is a pause point with nothing to send: yield it after each page read, so no single
+        next() reads more than one page (the host times each call) and the host can poll between
+        pages. Hold no transaction or store cursor open across a yield: the host may call changes()
+        on the same instance before the next one. Hosts skip None; it never reaches an emitter."""
         raise NotImplementedError
 
     def observe_store(self) -> Iterator[Observation]:
