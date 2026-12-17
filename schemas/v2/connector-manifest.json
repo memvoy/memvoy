@@ -32,6 +32,21 @@
       ],
       "additionalProperties": false
     },
+    "side_copies": {
+      "description": "Other places the store keeps copies of memory content or ids (Mem0's entity index, history and message tables). Deletion (F16) lists every side copy it did not erase and re-check as not verified. Left out: the connector declares none (older connectors: unknown)",
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "properties": {
+          "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
+          "readable": {"description": "the connector reads this copy (ids and keyed hashes only)", "type": "boolean"},
+          "checked": {"description": "the connector's erase helpers erase this copy and re-check it; false: a deletion receipt names it as not verified", "type": "boolean"}
+        },
+        "required": ["name", "readable", "checked"],
+        "additionalProperties": false
+      }
+    },
     "credentials": {
       "description": "Human-readable description of the access each side needs; never credentials themselves",
       "type": "object",

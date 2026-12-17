@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, ValidationError
 from referencing import Registry, Resource
 from test_sdk_mem0 import HASHER, KEY
 from test_sdk_sender import Collector
@@ -143,6 +143,44 @@ def test_other_builders_validate():
     )
     with pytest.raises(ValueError):
         b.gap("checkpoint_lost", time_from="last tuesday")
+
+
+def test_mem0_connectors_declare_side_copies_none_checked_yet(tmp_path):
+    """The deletion receipt's fallback: every Mem0 side copy is declared and none is checked yet, so a
+    receipt can name each one as not verified. No I/O: the manifest is built from config alone."""
+    pg_cls, hosted_cls = memvoy_connectors.load("mem0_pgvector"), memvoy_connectors.load("mem0_platform")
+    pg = pg_cls({"host": "db.invalid"}, {}, HASHER)
+    hosted = hosted_cls({"project_id": "proj-test-only"}, {}, HASHER)
+    for c in (pg, hosted):
+        manifest = c.manifest()
+        check(manifest, "connector-manifest")
+        check(builder().store_observed(manifest=manifest).event, "store.observed")
+        copies = manifest["side_copies"]
+        assert [s["name"] for s in copies] == ["entities", "history", "messages"]  # type: ignore[union-attr]
+        assert not any(s["checked"] for s in copies)  # type: ignore[union-attr]
+
+    def readable(c: object) -> dict[str, bool]:
+        return {s.name: s.readable for s in c.side_copies()}  # type: ignore[attr-defined]
+
+    assert readable(hosted) == {"entities": False, "history": True, "messages": False}
+    assert readable(pg) == {"entities": False, "history": False, "messages": False}  # no history file
+    history = tmp_path / "history.db"
+    history.write_bytes(b"")
+    with_history = pg_cls({"host": "db.invalid", "history_db_path": str(history)}, {}, HASHER)
+    assert readable(with_history) == {"entities": False, "history": True, "messages": False}
+
+
+def test_manifest_leaves_side_copies_out_when_undeclared_and_rejects_bad_ones():
+    manifest = FakeHarness(HASHER).connector().manifest()
+    assert "side_copies" not in manifest
+    check(dict(manifest, side_copies=[]), "connector-manifest")  # declared: the store keeps none
+    for bad in (
+        [{"name": "Entity Table", "readable": False, "checked": False}],
+        [{"name": "history", "readable": True}],
+        [{"name": "history", "readable": True, "checked": False, "rows": 3}],
+    ):
+        with pytest.raises(ValidationError):
+            check(dict(manifest, side_copies=bad), "connector-manifest")
 
 
 @pytest.mark.parametrize(

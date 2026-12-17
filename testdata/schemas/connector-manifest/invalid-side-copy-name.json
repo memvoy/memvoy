@@ -1,0 +1,23 @@
+{
+  "kind": "mem0",
+  "connector_version": "0.1.0",
+  "store_lib": "mem0ai>=2,<3",
+  "backend": "pgvector",
+  "capabilities": {
+    "history": "full",
+    "change_detection": "poll_updated_at",
+    "read_events": false,
+    "history_purge": false,
+    "native_versions": false,
+    "restore": false,
+    "erase": false,
+    "multi_get": true
+  },
+  "side_copies": [
+    {
+      "name": "Entities Table",
+      "readable": false,
+      "checked": false
+    }
+  ]
+}

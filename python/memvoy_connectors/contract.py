@@ -10,7 +10,7 @@ erase) live in memvoy-executor and are not part of this package (Feature 2).
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import asdict, dataclass, field
 from enum import Enum
 from typing import TYPE_CHECKING, ClassVar, Literal, final
@@ -36,6 +36,17 @@ class Capabilities:
     restore: bool  # restore() supported (F5)
     erase: bool  # erase() supported (F16)
     multi_get: bool  # get_many() batching for the Content API
+
+
+@dataclass(frozen=True)
+class SideCopy:
+    """A place outside the main store where the store keeps a copy of memory content or ids (Mem0's
+    entity index, its history and message tables). Deletion (F16) lists every side copy it did not
+    erase and re-check as not verified, so a receipt never claims more than was checked."""
+
+    name: str  # short label, unique per connector: [a-z][a-z0-9_]{0,31}
+    readable: bool  # this connector reads it (ids and keyed hashes only)
+    checked: bool  # the connector's erase helpers erase it and re-check it
 
 
 @dataclass(frozen=True)
@@ -167,6 +178,11 @@ class Connector(ABC):
 
     @abstractmethod
     def capabilities(self) -> Capabilities: ...
+
+    def side_copies(self) -> Sequence[SideCopy] | None:
+        """The store's side copies (no I/O beyond what `capabilities` does). None: the connector does
+        not declare any (left out of the manifest); an empty sequence: the store keeps none."""
+        return None
 
     @abstractmethod
     def discover(self) -> Iterable[ScopeInfo]: ...
@@ -308,6 +324,9 @@ class Connector(ABC):
         if self.backend is not None:
             out["backend"] = self.backend
         out["capabilities"] = asdict(self.capabilities())
+        copies = self.side_copies()
+        if copies is not None:
+            out["side_copies"] = [asdict(c) for c in copies]
         if self.credentials_read is not None:
             creds = {"read": self.credentials_read}
             if self.credentials_write is not None:

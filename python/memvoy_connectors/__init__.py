@@ -19,6 +19,7 @@ from .contract import (
     Pause,
     Record,
     ScopeInfo,
+    SideCopy,
     Throttle,
 )
 from .emitter import Builder, Emitter, utc_ts
@@ -39,6 +40,7 @@ __all__ = [
     "Pause",
     "Record",
     "ScopeInfo",
+    "SideCopy",
     "Throttle",
     "load",
     "register",

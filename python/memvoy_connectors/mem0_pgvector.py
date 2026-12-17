@@ -64,6 +64,7 @@ from .contract import (
     Pause,
     Record,
     ScopeInfo,
+    SideCopy,
 )
 from .emitter import Builder
 
@@ -157,6 +158,18 @@ class Mem0PgvectorConnector(Connector):
             restore=False,
             erase=False,
             multi_get=True,
+        )
+
+    def side_copies(self) -> Sequence[SideCopy]:
+        """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`
+        (when its graph/entity feature is on), old and new text in the history file's `history` table,
+        and the conversation in its `messages` table. None is erased and re-checked yet, so a deletion
+        receipt names all three as not verified; history is readable when the history file is."""
+        history = self._history_mode() == "full"
+        return (
+            SideCopy("entities", readable=False, checked=False),
+            SideCopy("history", readable=history, checked=False),
+            SideCopy("messages", readable=False, checked=False),
         )
 
     # ---- database ------------------------------------------------------------------------------
