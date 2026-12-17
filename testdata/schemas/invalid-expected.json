@@ -70,6 +70,8 @@
   "ledger/finding.resolve/invalid-without-request-id.json": {"json_path": "$", "validator": "required"},
   "ledger/finding.resolve/invalid-system-actor.json": {"json_path": "$.actor.type", "validator": "const"},
   "ledger/finding.resolve/invalid-free-text-reason.json": {"json_path": "$.reason", "validator": "enum"},
+  "ledger/finding.raise/invalid-mixed-owner-read-agent-first.json": {"json_path": "$.refs[0].type", "validator": "const"},
+  "ledger/finding.raise/invalid-mixed-owner-read-high.json": {"json_path": "$.severity", "validator": "const"},
   "ledger/finding.raise/invalid-scope-changed-without-version.json": {"json_path": "$.refs", "validator": "minItems"},
   "ledger/finding.raise/invalid-placeholder-owner-store-only.json": {"json_path": "$.refs[0].type", "validator": "const"},
   "ledger/finding.raise/invalid-scope-changed-memory-first.json": {"json_path": "$.refs[0].type", "validator": "const"},
