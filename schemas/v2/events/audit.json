@@ -40,7 +40,7 @@
       "additionalProperties": false
     },
     "result": {"enum": ["ok", "denied", "error"]},
-    "match": {"enum": ["exact", "changed_since_read", "unavailable"]},
+    "match": {"enum": ["exact", "changed_since_read", "version_differs", "unavailable"]},
     "request_id": {"$ref": "../defs.json#/$defs/ulid"},
     "role": {"enum": ["viewer", "operator", "admin"]},
     "token_kind": {"enum": ["agent", "connector", "executor"]},
