@@ -18,7 +18,7 @@ from memvoy import _config, _events, _keys, _producer
 from memvoy._keys import Hasher
 from memvoy._version import __version__
 
-from .contract import PAUSE, History, Observation, ObservationMode, Precision, Record, ScopeInfo
+from .contract import PAUSE, UNKNOWN, History, Observation, ObservationMode, Precision, Record, ScopeInfo
 
 CONNECTORS_SDK = f"memvoy-connectors/{__version__}"
 STORE_KINDS = frozenset({"mem0", "agentcore", "git", "langgraph", "graphiti"})  # defs.json store_kind
@@ -167,6 +167,12 @@ class Builder:
         event["observation"] = _check(observation, OBSERVATIONS, "observation")
         event["precision"] = _check(precision, PRECISIONS, "precision")
         event["history"] = _check(history, HISTORIES, "history")
+        if record.expires_at is None:
+            event["expires_at"] = None
+        elif record.expires_at is not UNKNOWN:
+            expiry = utc_ts(record.expires_at)
+            if expiry is not None:  # an unreadable expiry is not "no expiry": left out (unknown)
+                event["expires_at"] = expiry
         return Observation("version.observed", event, native_id["h"], native_id["v"])
 
     def record_absent(

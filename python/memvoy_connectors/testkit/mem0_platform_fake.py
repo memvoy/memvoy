@@ -50,6 +50,7 @@ class FakePlatform:
         self.histories: dict[str, list[dict[str, Any]]] = {}
         self.requests: list[tuple[str, str]] = []
         self.now = datetime.now(timezone.utc) - timedelta(days=1)
+        self.unlisted: set[str] = set()  # ids the list leaves out though GET has them (a listing glitch)
         self._faults: list[tuple[int, Any, str | None]] = []
         self._rng = random.Random(seed)
         self._lock = threading.Lock()
@@ -102,6 +103,12 @@ class FakePlatform:
         with self._lock:
             rec = self.memories.pop(mid)
             self.histories[mid].append(self._history(rec, "DELETE", rec["memory"]))
+
+    def set_expiry(self, mid: str, date: str | None) -> None:
+        """Mem0 `expiration_date` (YYYY-MM-DD). An expired memory is left out of the list (Mem0's
+        `show_expired` defaults to false) but GET still returns it."""
+        with self._lock:
+            self.memories[mid]["expiration_date"] = date
 
     def fail_next(
         self, status: int, body: Any = None, *, retry_after: str | None = None, times: int = 1
@@ -208,7 +215,14 @@ class FakePlatform:
                 or not 1 <= size <= 200
             ):
                 raise ValueError
-            rows = [r for r in self.memories.values() if _match(filters, r)]
+            today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+            rows = [
+                r
+                for r in self.memories.values()
+                if _match(filters, r)
+                and not (r["expiration_date"] and r["expiration_date"] < today)
+                and r["id"] not in self.unlisted
+            ]
         except (ValueError, TypeError, AttributeError):
             return 400, {"error": "invalid filters"}
         if self.shuffle:

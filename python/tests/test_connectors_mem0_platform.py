@@ -4,6 +4,7 @@ the fake Mem0 Platform API."""
 from __future__ import annotations
 
 import time
+import uuid
 from collections.abc import Mapping
 from typing import Any
 
@@ -280,5 +281,202 @@ def test_changes_stops_within_its_budget(monkeypatch):
                 break
             assert calls < 200
         assert seen == ids and cut  # some calls stopped at the budget, and none started over
+    finally:
+        h.close()
+
+
+# ---- P4: expiry, history, observe_ids -----------------------------------------------------------
+
+
+def test_versions_carry_expires_at(harness):
+    dated = harness.write("Expires later.", {"user_id": "u1"})
+    plain = harness.write("Never expires.", {"user_id": "u1"})
+    harness.fake.set_expiry(dated, "2099-12-31")
+    seen = {o.native_value: o.event for o in harness.connector().snapshot_all()}
+    for event in seen.values():
+        check(event, "version.observed")
+    assert seen[dated]["expires_at"] == "2099-12-30T10:00:00.000000Z"  # 00:00 at UTC+14
+    assert seen[plain]["expires_at"] is None and seen[plain]["history"] == "full"
+
+
+def test_expires_at_left_out_when_the_store_does_not_say():
+    from memvoy_connectors.mem0_platform import _expiry
+
+    assert _expiry({}) is memvoy_connectors.UNKNOWN
+    assert _expiry({"expiration_date": "31/12/2099"}) is memvoy_connectors.UNKNOWN
+    assert _expiry({"expiration_date": "2099-12-31T08:00:00+02:00"}) == "2099-12-31T06:00:00.000000Z"
+    record = memvoy_connectors.Record("m1", CANARY, expires_at=memvoy_connectors.UNKNOWN)
+    event = (
+        memvoy_connectors.Builder(HASHER, "mem0", "x:k1:" + "A" * 43 + ":k1:" + "A" * 43)
+        .version_observed(record, observation="poll", precision="coarse", history="full")
+        .event
+    )
+    assert "expires_at" not in event
+
+
+def test_reconcile_reports_an_expiry_not_a_bare_delete(harness):
+    gone = harness.write("Expired.", {"user_id": "u1"})
+    kept = harness.write("Kept.", {"user_id": "u1"})
+    harness.fake.set_expiry(gone, "2020-01-01")
+    out = _reconcile(harness.connector(), {HASHER.native(gone): gone, HASHER.native(kept): kept})
+    mine = [(o.kind, o.event.get("expires_at")) for o in out if o.native_value == gone]
+    assert mine == [("version.observed", "2019-12-31T10:00:00.000000Z"), ("record.absent", None)]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 1
+
+
+def test_reconcile_leaves_a_date_only_expiry_undecided_until_it_surely_passed(harness):
+    """expiration_date = today: Mem0 may still serve it, so a row the listing missed is neither
+    absent nor proof of an incomplete listing. Two days later it is surely expired: absent."""
+    from datetime import datetime, timedelta, timezone
+
+    today = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+    mid = harness.write("Ends today.", {"user_id": "u1"})
+    harness.fake.set_expiry(mid, today)
+    harness.fake.unlisted.add(mid)
+    known = {HASHER.native(mid): mid}
+    out = _reconcile(harness.connector(), known)
+    assert [o.kind for o in out if o.native_value == mid] == ["version.observed"]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 0
+    later = harness.connector()
+    later._now = lambda: datetime.now(timezone.utc) + timedelta(days=2)  # type: ignore[method-assign]
+    out = _reconcile(later, known)
+    assert [o.kind for o in out if o.native_value == mid] == ["version.observed", "record.absent"]
+    assert out[-1].event["status"] == "ok" and out[-1].event["absent"] == 1
+
+
+def test_get_version_reads_the_history_route(harness):
+    mid = harness.write("First version.", {"user_id": "u1", "run_id": "r9"})
+    harness.update(mid, "Second version.")
+    harness.delete(mid)
+    rows = harness.fake.histories[mid]
+    c = harness.connector()
+    first = c.get_version(mid, rows[0]["id"])
+    assert first is not None and first.text == "First version." and first.native_version_ref == rows[0]["id"]
+    assert first.scope == {"user_id": "u1", "run_id": "r9"}
+    assert c.get_version(mid, rows[1]["id"]).text == "Second version."
+    assert c.get_version(mid, rows[2]["id"]) is None  # the DELETE row
+    assert c.get_version(mid, "no-such-row") is None
+
+
+def _ids(c, ids, known) -> list[Observation]:
+    out = []
+    items = list(c.observe_ids(ids, known))
+    assert items[-1] is PAUSE
+    for item in items:
+        if item is not PAUSE:
+            check(item.event, item.kind)
+            out.append(item)
+    return out
+
+
+def test_observe_ids_reads_hinted_ids_and_believes_only_the_store(harness):
+    live = harness.write("Live.", {"agent_id": "a1"})
+    gone = harness.write("Gone.", {"agent_id": "a1"})
+    stranger = harness.write("Never known.", {"agent_id": "a1"})
+    harness.delete(gone)
+    harness.delete(stranger)
+    forged = "00000000-0000-4000-8000-000000000000"
+    c = harness.connector()
+    known = {HASHER.native(live): live, HASHER.native(gone): gone}
+    out = _ids(c, [live, gone, stranger, forged, live], known)
+    assert [(o.kind, o.native_value, o.event["observation"]) for o in out] == [
+        ("version.observed", live, "stream"),
+        ("record.absent", gone, "stream"),
+    ]
+    assert set(out[0].event["scope"]) == {"agent_id"}
+    harness.fake.fail_next(503, times=50)
+    c2 = harness.connector()
+    c2._api = lambda: _fast_failing(harness)  # an outage: raises, never an absence
+    with pytest.raises(Exception) as err:
+        list(c2.observe_ids([gone], known))
+    assert type(err.value).__name__ == "Unavailable"
+
+
+def _fast_failing(harness):
+    from memvoy_connectors.mem0_platform_api import PlatformClient
+
+    return PlatformClient(harness.fake.api_key, harness.fake.url, requests_per_s=0, retry_budget_s=0)
+
+
+def test_observe_ids_default_works_for_any_connector():
+    from memvoy_connectors.testkit import FakeHarness
+
+    h = FakeHarness(HASHER)
+    live = h.write("Fake live.", {"user_id": "u1"})
+    gone = h.write("Fake gone.", {"user_id": "u1"})
+    h.delete(gone)
+    out = _ids(h.connector(), [live, gone], {HASHER.native(gone): gone})
+    assert [(o.kind, o.native_value) for o in out] == [("version.observed", live), ("record.absent", gone)]
+
+
+def test_observe_ids_drops_bad_ids_before_the_store_and_caps_each_call(harness):
+    """A forged hint: ids that are not valid native values never reach the store, a non-UUID id is not
+    sent to Mem0 and does not fail its batch, and one call reads at most OBSERVE_MAX ids."""
+    from memvoy_connectors.contract import OBSERVE_MAX
+
+    live = harness.write("Live.", {"agent_id": "a1"})
+    c = harness.connector()
+    c._api()
+    before = len(harness.fake.requests)
+    out = _ids(c, ["", "x" * 2000, "not-a-uuid/../ping", live], {})
+    assert [(o.kind, o.native_value) for o in out] == [("version.observed", live)]
+    assert [p for _, p in harness.fake.requests[before:]] == [f"/v1/memories/{live}/"]
+    forged = [str(uuid.UUID(int=i)) for i in range(OBSERVE_MAX + 50)]
+    before = len(harness.fake.requests)
+    assert _ids(c, forged, {}) == []
+    assert len(harness.fake.requests) - before == OBSERVE_MAX and c.ids_over_cap == 50
+
+
+def test_observe_ids_failing_batch_raises_and_reports_no_absence():
+    """get_many failing for a batch: the exception propagates and no known id of it is sent as absent."""
+    from memvoy_connectors.testkit import FakeHarness
+
+    h = FakeHarness(HASHER)
+    gone = h.write("Fake gone.", {"user_id": "u1"})
+    h.delete(gone)
+    c = h.connector()
+
+    def outage(native_ids):
+        raise ConnectionError
+
+    c.get_many = outage  # type: ignore[method-assign]
+    sent = []
+    with pytest.raises(ConnectionError):
+        for item in c.observe_ids([gone], {HASHER.native(gone): gone}):
+            sent.append(item)
+    assert sent == []
+
+
+def test_observe_ids_rechecks_the_project_before_trusting_not_found(harness):
+    """A hint names known ids after the key was re-scoped to another project: every GET answers
+    "not found", the fresh project check raises, and no record.absent is sent."""
+    ids = [harness.write(f"Kept {i}.", {"user_id": "u1"}) for i in range(3)]
+    c = harness.connector()
+    c._api()  # confirmed once, at start
+    harness.fake.project_id, harness.fake.memories = "proj_other", {}
+    sent = []
+    with pytest.raises(ProjectMismatch):
+        for item in c.observe_ids(ids, {HASHER.native(i): i for i in ids}):
+            sent.append(item)
+    assert not [o for o in sent if o is not PAUSE and o.kind == "record.absent"]
+
+
+def test_observe_ids_makes_one_request_per_step():
+    """No multi_get: each next() reads one id (the host times every call), and the project check
+    before the first absence is a step of its own."""
+    fake = FakePlatform(realtime=False)
+    ids = [fake.add(f"Memory {i}.", user_id="u1") for i in range(30)]
+    h = PlatformHarness(fake)
+    try:
+        for mid in ids[:5]:
+            fake.delete(mid)
+        c = h.connector()
+        c._api()
+        counts, before = [], len(fake.requests)
+        for _ in c.observe_ids(ids, {HASHER.native(i): i for i in ids}):
+            counts.append(len(fake.requests) - before)
+            before = len(fake.requests)
+        assert counts and max(counts) <= 1
+        assert sum(counts) == 30 + 1  # every id, plus one fresh ping
     finally:
         h.close()

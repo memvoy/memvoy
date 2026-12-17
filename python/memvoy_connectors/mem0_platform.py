@@ -35,7 +35,12 @@ kept). HTTP(S) proxies from the environment are not used: the key goes to `host`
   /v1/ping/ again (a key rotated or re-scoped to another project since the start would answer "not
   found" for every id: ProjectMismatch or AuthFailed ends the pass with an error and no absence), then
   a random sample of up to VERIFY_MAX candidates one by one, and the rest only if every sampled one
-  was gone. Then a `poll_window` gap for missed rows, and `reconcile.done`.
+  was gone. Then a `poll_window` gap for missed rows, and `reconcile.done`. A memory Mem0 expired
+  (hidden from the listing, still served by GET) is sent with its `expires_at`, then as absent: the
+  control plane reads that as an expiry, not an unmanaged delete.
+- Every version carries `expires_at` (Mem0 `expiration_date`). History is `full`: `get_version` reads
+  the history route (`ref` = history row id). `observe_ids` (webhook hints) is the contract default
+  over `get`, which returns None only for a positive "Memory not found!".
 """
 
 from __future__ import annotations
@@ -52,6 +57,7 @@ from memvoy import _storeref
 from . import register
 from .contract import (
     PAUSE,
+    UNKNOWN,
     Capabilities,
     ChangeBatch,
     Connector,
@@ -60,6 +66,7 @@ from .contract import (
     Pause,
     Record,
     ScopeInfo,
+    Unknown,
 )
 from .emitter import Builder, utc_ts
 from .mem0_platform_api import DEFAULT_BASE_URL, MAX_PAGE_SIZE, PlatformClient, PlatformError
@@ -135,6 +142,50 @@ def _sort_key(row: Mapping[str, Any]) -> Key:
     return key
 
 
+UTC_PLUS_14 = timezone(timedelta(hours=14))
+
+
+def _expiry(row: Mapping[str, Any]) -> str | None | Unknown:
+    """Mem0 `expiration_date` as the wire expires_at: None for no expiry, UNKNOWN when the field is
+    missing. A date alone is its earliest possible instant (00:00 at UTC+14, schemas version.observed);
+    an unreadable value is UNKNOWN, never "no expiry"."""
+    if "expiration_date" not in row:
+        return UNKNOWN
+    value = row["expiration_date"]
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) == 10:
+        try:
+            day = datetime.strptime(value, "%Y-%m-%d")
+        except ValueError:
+            return UNKNOWN
+        return _iso(day.replace(tzinfo=UTC_PLUS_14))
+    return utc_ts(value) or UNKNOWN
+
+
+UTC_MINUS_12 = timezone(timedelta(hours=-12))
+
+
+def _expired(row: Mapping[str, Any], now: datetime) -> bool | None:
+    """True when Mem0 has surely expired the row, False when it surely has not, None in between. The
+    wire expires_at of a date alone is its earliest instant, but whether Mem0 still serves it is
+    decided at the latest (the end of the date at UTC-12): until then the row is neither present
+    nor gone."""
+    expiry = _expiry(row)
+    if not isinstance(expiry, str):
+        return False
+    earliest = _stamp(expiry)
+    if earliest is None:
+        return False
+    value = row.get("expiration_date")
+    if isinstance(value, str) and len(value) == 10:
+        latest = datetime.strptime(value, "%Y-%m-%d").replace(tzinfo=UTC_MINUS_12) + timedelta(days=1)
+        if now >= latest:
+            return True
+        return None if now >= earliest else False
+    return earliest <= now
+
+
 def _key(row: Mapping[str, Any]) -> Key | None:
     stamp, native_id = _stamp(row.get("updated_at")), row.get("id")
     return (stamp, native_id) if stamp is not None and isinstance(native_id, str) and native_id else None
@@ -170,7 +221,7 @@ class Mem0PlatformConnector(Connector):
 
     def capabilities(self) -> Capabilities:
         return Capabilities(
-            history="partial",
+            history="full",
             change_detection="poll_updated_at",
             read_events=False,
             history_purge=False,
@@ -297,19 +348,10 @@ class Mem0PlatformConnector(Connector):
         if not isinstance(text, str) or not isinstance(native_id, str):
             return None
         scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
-        return Record(native_id, text, None, row.get("updated_at"), None, scope)
+        return Record(native_id, text, None, row.get("updated_at"), None, scope, _expiry(row))
 
     def _observe(self, rows: list[Any], observation: ObservationMode) -> list[Observation]:
-        out = []
-        for row in rows:
-            record = self._record(row)
-            if record is not None:
-                out.append(
-                    self.builder.version_observed(
-                        record, observation=observation, precision="coarse", history="partial"
-                    )
-                )
-        return out
+        return [self.observe_record(r, observation) for row in rows if (r := self._record(row)) is not None]
 
     def discover(self) -> list[ScopeInfo]:
         """One scope per entity (user, agent, app, run) of the project."""
@@ -367,8 +409,25 @@ class Mem0PlatformConnector(Connector):
         return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], top != bound)
 
     def get(self, native_id: str) -> Record | None:
+        """The memory, or None only when Mem0 answers "Memory not found!" or the id is not a Mem0 id
+        (a UUID; never sent). Any other failure raises."""
+        if not self._valid_id(native_id):
+            return None
         row = self._api().get_memory(native_id)
         return self._record(row) if row is not None else None
+
+    def get_version(self, native_id: str, ref: str) -> Record | None:
+        """The version a history row (`ref` = its id) wrote: its new text and scope. None for a DELETE
+        row or an unknown ref."""
+        for row in self._api().history(native_id):
+            if row.get("id") != ref or row.get("memory_id") not in (None, native_id):
+                continue
+            text = row.get("new_memory")
+            if row.get("event") == "DELETE" or not isinstance(text, str):
+                return None
+            scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
+            return Record(native_id, text, ref, row.get("updated_at") or row.get("created_at"), None, scope)
+        return None
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------
 
@@ -417,6 +476,10 @@ class Mem0PlatformConnector(Connector):
             started_at=started, ended_at=ended, seen=rows_seen, absent=len(confirmed)
         )
 
+    def _before_absence(self) -> None:
+        # Fresh, not the cached start-up check: ProjectMismatch / AuthFailed raise, so no absence.
+        self._api().confirm_project(str(self.config["project_id"]))
+
     def _confirm_absent(self, candidates: list[str]) -> Generator[Observation | Pause, None, list[str]]:
         """Generator returning the candidates that are really gone: each sampled one answered "not
         found"; the unsampled rest only if all sampled ones did. A sampled id that is still there is
@@ -426,22 +489,32 @@ class Mem0PlatformConnector(Connector):
         if not candidates:
             return []
         api = self._api()
-        # Fresh, not the cached start-up check: a key changed mid-run answers "not found" for every id.
-        api.confirm_project(str(self.config["project_id"]))  # ProjectMismatch / AuthFailed: no absence
+        self._before_absence()  # a key changed mid-run answers "not found" for every id
         yield PAUSE
         sample = set(random.sample(candidates, min(VERIFY_MAX, len(candidates))))
         gone: list[str] = []
-        present = 0
+        present = pending = 0
+        now = self._now()
         for value in sample:
             row = api.get_memory(value)
             if row is None:
                 gone.append(value)
+                yield PAUSE
+                continue
+            # Its expires_at goes first, so the control plane can read an absence as an expiry.
+            yield from self._observe([row], "reconcile")
+            expired = _expired(row, now)
+            if expired:
+                gone.append(value)  # hidden from the listing because Mem0 expired it
+            elif expired is None:
+                pending += 1  # a date-only expiry that may or may not have passed: next pass decides
             else:
                 present += 1
-                yield from self._observe([row], "reconcile")
             yield PAUSE
         if present:
             raise ListingIncomplete
+        if pending:
+            return gone  # the listing may be missing rows: the unsampled rest waits for the next pass
         return gone + [v for v in candidates if v not in sample]
 
     @staticmethod
