@@ -738,6 +738,9 @@ def test_side_writer_drops_links_as_mem0_does(harness):
     w.close()
 
 
+ALPHA = [{"user_id": "alpha"}]
+
+
 def test_side_writer_erases_a_subjects_entities_and_refuses_the_read_only_role(harness):
     entity_table(harness)
     mine = add_entity(harness, "Mine", [], {"user_id": "alpha", "agent_id": "bot"})
@@ -745,19 +748,21 @@ def test_side_writer_erases_a_subjects_entities_and_refuses_the_read_only_role(h
     from memvoy_writers.mem0_side import ReadOnlyCredential
 
     with pytest.raises(ReadOnlyCredential):
-        side_writer(harness, harness.ro_dsn).erase([], ["alpha"], purge_history=True)
+        side_writer(harness, harness.ro_dsn).erase([], ALPHA, purge_history=True)
     assert len(entity_links(harness)) == 2  # the read-only role wrote nothing
     w = side_writer(harness)
-    assert w.probe([], ["alpha"])["entities"].rows == 1
-    assert w.erase([], ["alpha"], purge_history=True)["entities"].rows == 1
+    assert w.probe([], [{"user_id": "alpha", "agent_id": "other"}])["entities"].status == "clean"
+    assert w.probe([], [{"user_id": "alpha", "agent_id": "bot"}])["entities"].rows == 1
+    assert w.probe([], ALPHA)["entities"].rows == 1
+    assert w.erase([], ALPHA, purge_history=True)["entities"].rows == 1
     assert list(entity_links(harness)) == ["Theirs"] and mine
-    assert w.probe([], ["alpha"])["entities"].status == "clean"
+    assert w.probe([], ALPHA)["entities"].status == "clean"
     harness.admin("DROP TABLE {table}_entities")
-    assert w.probe([], ["alpha"])["entities"].status == "absent"  # Mem0 makes it on first use
+    assert w.probe([], ALPHA)["entities"].status == "absent"  # Mem0 makes it on first use
     harness.admin("CREATE TABLE {table}_entities (id uuid PRIMARY KEY, body text)")
-    assert w.erase([], ["alpha"], purge_history=True)["entities"].error_class == "SideSchemaUnknown"
+    assert w.erase([], ALPHA, purge_history=True)["entities"].error_class == "SideSchemaUnknown"
     wrong = side_writer(harness)
     wrong.config["collection_name"] = "no_such_collection"
-    assert wrong.probe([], ["alpha"])["entities"].error_class == "SideStoreMissing"  # never "absent"
+    assert wrong.probe([], ALPHA)["entities"].error_class == "SideStoreMissing"  # never "absent"
     w.close()
     wrong.close()

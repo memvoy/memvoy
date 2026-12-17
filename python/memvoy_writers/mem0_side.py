@@ -2,19 +2,22 @@
 
 Mem0 2.2.1 keeps memory content outside the collection table (see `memvoy_connectors.mem0_side`). An
 erasure that deletes only the collection rows leaves it there, so memvoy-executor calls this writer for
-the side copies of a `mem0_pgvector` store, then re-checks them with `probe`:
+the side copies of a `mem0_pgvector` store, then re-checks them with `probe`. A row is in a subject
+scope (a dict over user_id/agent_id/run_id) when it carries all of the dict's keys with those values.
 - entities (`<collection>_entities`): Mem0's own rule for a deleted memory, drop its id from
   `linked_memory_ids` and delete the entity row when the list is empty; and delete every entity row
-  scoped to a subject `user_id` (entity names about the subject). One transaction, so a crash leaves
-  all or nothing, and running it again is harmless (resumable).
-- history (history file `history`): every row of an erased memory id, when `purge_history`. Mem0's own
-  delete keeps them (it even adds a DELETE row holding the last text).
-- messages (history file `messages`): every row whose session scope has a subject `user_id`. Messages
-  have no memory link, so the subject's scope is the only selection.
+  in a subject scope (entity names about the subject).
+- history (history file `history`), when `purge_history`: every row of an erased memory id (Mem0's own
+  delete keeps them, and even adds a DELETE row holding the last text), and every row whose `actor_id`
+  is a subject value. Without `purge_history` they are counted and kept.
+- messages (history file `messages`): every row whose session scope is in a subject scope. Messages have
+  no memory link, so with no subject scope nothing is selected and they are reported kept.
+Each side copy is one transaction, so a crash leaves all or nothing, and running it again is harmless
+(resumable).
 
 Inputs are plain values held by the executor: collection memory ids (UUIDs, without the side prefixes;
-`memvoy_connectors.mem0_side.strip` maps a side native id back) and the subject's `user_id` values.
-Results carry counts and an error class only, never ids or text.
+`memvoy_connectors.mem0_side.strip` maps a side native id back) and the subject scopes. Results carry
+counts and an error class only, never ids or text.
 
 `config` is the `mem0_pgvector` connector's config (collection address, `history_db_path`).
 `write_credentials["conninfo"]` is a libpq string for a role that may UPDATE and DELETE the entity table;
@@ -59,7 +62,7 @@ _REST = (
     f"(SELECT COALESCE(jsonb_agg(l), '[]'::jsonb) FROM jsonb_array_elements({_LINKED}) l "
     "WHERE NOT COALESCE(lower(l #>> '{{}}') = ANY(%(ids)s::text[]), false))"
 )
-_SUBJECT = "payload->>'user_id' = ANY(%(users)s::text[])"
+_SUBJECT = "payload @> ANY(%(scopes)s::jsonb[])"  # carries every key of one scope, with its value
 _ENTITY_DELETE = f"DELETE FROM {{table}} WHERE {_SUBJECT} OR ({_LINKS_ERASED} AND {_REST} = '[]'::jsonb)"
 _ENTITY_UPDATE = (
     f"UPDATE {{table}} SET payload = jsonb_set(payload, '{{{{linked_memory_ids}}}}', {_REST}) "
@@ -75,7 +78,8 @@ class ReadOnlyCredential(ValueError):
 @dataclass(frozen=True)
 class SideResult:
     """One side copy's outcome. erase: erased (rows = rows removed or changed), kept (history without
-    purge_history; rows = rows left), absent, unconfigured, error. probe: clean, remaining (rows = rows
+    purge_history, rows = rows left; messages without a subject scope, rows 0), absent, unconfigured,
+    error. probe: the same kept for messages, else clean, remaining (rows = rows
     left), absent, unconfigured, error. absent = the table is not there (Mem0 makes the entity table on
     first use); unconfigured = no history file configured. Only clean and absent are verified."""
 
@@ -95,23 +99,45 @@ def _memory_ids(values: Iterable[str]) -> list[str]:
     return sorted(out)
 
 
-def _user_ids(values: Iterable[str]) -> list[str]:
-    out = sorted(set(values))
-    if not all(isinstance(v, str) and v for v in out):
-        raise ValueError("user_ids must be non-empty strings")
+def _scopes(values: Iterable[Mapping[str, str]]) -> list[dict[str, str]]:
+    """Subject scopes: each a non-empty dict over user_id/agent_id/run_id with non-empty string values
+    (an empty dict would match every row)."""
+    out: list[dict[str, str]] = []
+    for value in values:
+        if not isinstance(value, Mapping) or not value:
+            raise ValueError("scopes must be non-empty dicts over user_id, agent_id, run_id")
+        scope = dict(value)
+        if not set(scope) <= set(side_mod.SCOPE_KEYS) or not all(
+            isinstance(v, str) and v for v in scope.values()
+        ):
+            raise ValueError("scopes must be non-empty dicts over user_id, agent_id, run_id")
+        if scope not in out:
+            out.append(scope)
     return out
 
 
-def _scope_match(users: Sequence[str]) -> tuple[str, list[object]]:
-    """Messages whose Mem0 session scope has one of `users` as user_id. Mem0 sorts the keys and user_id
-    is last, so the item is the whole scope or its tail after an `&` (values escape `&`, `=`, `%`)."""
+def _scope_match(scopes: Sequence[Mapping[str, str]]) -> tuple[str, list[object]]:
+    """Messages whose Mem0 session scope carries every key of one of `scopes` with its value. The scope
+    is "key=value" items joined by `&`, values escaping `%`, `&` and `=`, so "&item&" found inside
+    "&<scope>&" is exactly one whole item."""
     terms: list[str] = []
     params: list[object] = []
-    for user in users:
-        item = "user_id=" + user.replace("%", "%25").replace("&", "%26").replace("=", "%3D")
-        terms.append("(session_scope = ? OR substr(session_scope, ?) = ?)")
-        params += [item, -(len(item) + 1), "&" + item]
+    for scope in scopes:
+        items = []
+        for key, value in sorted(scope.items()):
+            items.append("instr('&' || session_scope || '&', ?) > 0")
+            params.append(
+                "&" + key + "=" + value.replace("%", "%25").replace("&", "%26").replace("=", "%3D") + "&"
+            )
+        terms.append("(" + " AND ".join(items) + ")")
     return " OR ".join(terms), params
+
+
+def _in(column: str, values: Sequence[str]) -> list[tuple[str, list[object]]]:
+    return [
+        (f"{column} IN ({', '.join('?' for _ in chunk)})", list[object](chunk))
+        for chunk in (values[i : i + CHUNK] for i in range(0, len(values), CHUNK))
+    ]
 
 
 class Mem0SideWriter:
@@ -125,32 +151,40 @@ class Mem0SideWriter:
     # ---- public --------------------------------------------------------------------------------
 
     def erase(
-        self, memory_ids: Iterable[str], user_ids: Iterable[str], purge_history: bool
+        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]], purge_history: bool
     ) -> dict[str, SideResult]:
-        ids, users = self._inputs(memory_ids, user_ids)
+        """Erase the side copies of `memory_ids` (collection UUIDs) and of the subject `scopes` (dicts over
+        user_id/agent_id/run_id; a row matches a dict when it carries all of its keys with those values;
+        empty = by memory ids only)."""
+        ids, subject = self._inputs(memory_ids, scopes)
         return {
-            ENTITIES: self._guard(ENTITIES, lambda: self._entities(ids, users, erase=True)),
-            HISTORY: self._guard(HISTORY, lambda: self._history(ids, purge_history)),
-            MESSAGES: self._guard(MESSAGES, lambda: self._file(MESSAGES, ids, users, erase=True)),
+            ENTITIES: self._guard(ENTITIES, lambda: self._entities(ids, subject, erase=True)),
+            HISTORY: self._guard(
+                HISTORY, lambda: self._file(HISTORY, ids, subject, erase=True, keep=not purge_history)
+            ),
+            MESSAGES: self._guard(MESSAGES, lambda: self._file(MESSAGES, ids, subject, erase=True)),
         }
 
-    def probe(self, memory_ids: Iterable[str], user_ids: Iterable[str]) -> dict[str, SideResult]:
-        ids, users = self._inputs(memory_ids, user_ids)
+    def probe(self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]]) -> dict[str, SideResult]:
+        """Count what `erase` with the same inputs would select (read-only)."""
+        ids, subject = self._inputs(memory_ids, scopes)
         return {
-            ENTITIES: self._guard(ENTITIES, lambda: self._entities(ids, users, erase=False)),
-            HISTORY: self._guard(HISTORY, lambda: self._file(HISTORY, ids, users, erase=False)),
-            MESSAGES: self._guard(MESSAGES, lambda: self._file(MESSAGES, ids, users, erase=False)),
+            ENTITIES: self._guard(ENTITIES, lambda: self._entities(ids, subject, erase=False)),
+            HISTORY: self._guard(HISTORY, lambda: self._file(HISTORY, ids, subject, erase=False)),
+            MESSAGES: self._guard(MESSAGES, lambda: self._file(MESSAGES, ids, subject, erase=False)),
         }
 
-    def _inputs(self, memory_ids: Iterable[str], user_ids: Iterable[str]) -> tuple[list[str], list[str]]:
+    def _inputs(
+        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]]
+    ) -> tuple[list[str], list[dict[str, str]]]:
         """Validated inputs; configuration errors raise here, before any side copy is touched (they are
         the executor's to fix, not a per-copy outcome)."""
-        ids, users = _memory_ids(memory_ids), _user_ids(user_ids)
+        ids, subject = _memory_ids(memory_ids), _scopes(scopes)
         conninfo = self._credentials.get("conninfo")
         if not isinstance(conninfo, str) or not conninfo:
             raise ValueError("write_credentials need a conninfo")
         self._history_path()
-        return ids, users
+        return ids, subject
 
     def close(self) -> None:
         conn, self._conn = self._conn, None
@@ -191,13 +225,14 @@ class Mem0SideWriter:
             self._conn = conn
         return self._conn
 
-    def _entities(self, ids: list[str], users: list[str], erase: bool) -> SideResult:
+    def _entities(self, ids: list[str], subject: list[dict[str, str]], erase: bool) -> SideResult:
         from psycopg import sql
+        from psycopg.types.json import Jsonb
 
-        if not ids and not users:
+        if not ids and not subject:
             return SideResult(ENTITIES, "erased" if erase else "clean")
         collection = _storeref.collection_name(self.config, "pgvector")
-        params = {"ids": ids, "users": users}
+        params = {"ids": ids, "scopes": [Jsonb(scope) for scope in subject]}
         conn = self._connection()
         try:
             with conn.transaction(), conn.cursor() as cur:
@@ -245,48 +280,52 @@ class Mem0SideWriter:
             raise ValueError("history_db_path must be an absolute path")
         return path
 
-    def _file(self, side: str, ids: list[str], users: list[str], erase: bool) -> SideResult:
+    def _file(
+        self, side: str, ids: list[str], subject: list[dict[str, str]], erase: bool, keep: bool = False
+    ) -> SideResult:
+        """history: rows of an erased memory, and rows whose actor_id (Mem0's attributed_to, a person) is
+        a subject value, so the subject's identifier does not survive in other memories' history; `keep`
+        (no purge_history) only counts them. messages: rows of a subject scope; with no subject scope
+        nothing can be selected, so they are reported kept, never clean."""
         path = self._history_path()
         if path is None:
             return SideResult(side, "unconfigured")
+        if side == MESSAGES and not subject:
+            return SideResult(side, "kept")
         if not Path(path).is_file():
             # Mem0 makes the file (and both tables) when it starts: a missing file is a missing mount,
             # not an empty store, so it is never reported as verified.
             raise side_mod.SideStoreMissing()
-        mode = "rw" if erase else "ro"
-        conn = sqlite3.connect(Path(path).as_uri() + f"?mode={mode}", uri=True, timeout=HISTORY_TIMEOUT_S)
+        erase = erase and not keep
+        conn = sqlite3.connect(
+            Path(path).as_uri() + ("?mode=rw" if erase else "?mode=ro"), uri=True, timeout=HISTORY_TIMEOUT_S
+        )
         try:
             if not side_mod.HistoryFile(path).has(side):
                 return SideResult(side, "absent")
             selections: list[tuple[str, list[object]]]
             if side == HISTORY:
-                selections = [
-                    (f"memory_id IN ({', '.join('?' for _ in chunk)})", list[object](chunk))
-                    for chunk in (ids[i : i + CHUNK] for i in range(0, len(ids), CHUNK))
-                ]
+                actors = sorted({v for scope in subject for v in scope.values()})
+                if actors and "actor_id" not in {r[1] for r in conn.execute("PRAGMA table_info(history)")}:
+                    raise side_mod.SideSchemaUnknown()
+                selections = _in("memory_id", ids) + _in("actor_id", actors)
             else:
-                selections = [
-                    _scope_match(users[i : i + CHUNK // 3]) for i in range(0, len(users), CHUNK // 3)
-                ]
+                step = CHUNK // 3
+                selections = [_scope_match(subject[i : i + step]) for i in range(0, len(subject), step)]
             if erase:
                 removed = 0
                 with conn:  # one transaction: all of this side copy's rows or none
                     for where, params in selections:
                         removed += conn.execute(f"DELETE FROM {side} WHERE {where}", params).rowcount
                 return SideResult(side, "erased", removed)
-            left = sum(
-                conn.execute(f"SELECT count(*) FROM {side} WHERE {where}", params).fetchone()[0]
-                for where, params in selections
-            )
-            return SideResult(side, "remaining" if left else "clean", left)
+            left: set[object] = set()  # row ids: a row selected twice (memory and actor) counts once
+            for where, params in selections:
+                left.update(r[0] for r in conn.execute(f"SELECT id FROM {side} WHERE {where}", params))
+            if keep:
+                return SideResult(side, "kept", len(left))
+            return SideResult(side, "remaining" if left else "clean", len(left))
         finally:
             conn.close()
-
-    def _history(self, ids: list[str], purge_history: bool) -> SideResult:
-        if purge_history:
-            return self._file(HISTORY, ids, [], erase=True)
-        left = self._file(HISTORY, ids, [], erase=False)
-        return SideResult(HISTORY, "kept", left.rows) if left.status in ("clean", "remaining") else left
 
 
 __all__ = ["SIDES", "Mem0SideWriter", "ReadOnlyCredential", "SideResult", "Status"]

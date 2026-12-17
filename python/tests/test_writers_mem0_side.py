@@ -22,7 +22,8 @@ from memvoy_writers import mem0_side as w
 mem0_main = pytest.importorskip("mem0.memory.main")
 from mem0.memory.storage import SQLiteManager  # type: ignore[import-untyped]  # noqa: E402
 
-MINE, OTHER, FOREIGN = (str(uuid.uuid4()) for _ in range(3))
+MINE, OTHER, ACTED, FOREIGN = (str(uuid.uuid4()) for _ in range(4))
+ALICE = [{"user_id": "alice"}]
 
 
 @pytest.fixture
@@ -40,7 +41,7 @@ def writer(path: str | None, monkeypatch: pytest.MonkeyPatch) -> w.Mem0SideWrite
         {"host": "db.invalid", "collection_name": "memories", "history_db_path": path}, {"conninfo": "x"}
     )
     entities = w.SideResult(w.ENTITIES, "clean")
-    monkeypatch.setattr(out, "_entities", lambda ids, users, erase: entities)  # Postgres: see module doc
+    monkeypatch.setattr(out, "_entities", lambda ids, subject, erase: entities)  # Postgres: see module doc
     return out
 
 
@@ -52,6 +53,7 @@ def fill(db: SQLiteManager) -> None:
     db.add_history(MINE, None, f"{CANARY} added", "ADD")
     db.add_history(MINE, f"{CANARY} added", None, "DELETE", is_deleted=1)  # Mem0's delete keeps the text
     db.add_history(OTHER, None, f"{CANARY} other", "ADD")
+    db.add_history(ACTED, None, f"{CANARY} said by alice", "ADD", actor_id="alice")  # attributed_to her
     db.add_history(FOREIGN, None, f"{CANARY} another collection", "ADD")  # a shared history file
     for filters in (
         {"user_id": "alice"},
@@ -77,14 +79,14 @@ def test_erase_then_probe_removes_only_the_subjects_rows(history, monkeypatch):
     path, db = history
     fill(db)
     c = writer(path, monkeypatch)
-    users = ["alice", "a&b=c%d"]
-    before = c.probe([MINE, OTHER.upper()], users)
-    assert before[w.HISTORY] == w.SideResult(w.HISTORY, "remaining", 3)
+    subject = [{"user_id": "alice"}, {"user_id": "a&b=c%d"}]
+    before = c.probe([MINE, OTHER.upper()], subject)
+    assert before[w.HISTORY] == w.SideResult(w.HISTORY, "remaining", 4)  # MINE x2, OTHER, ACTED
     assert before[w.MESSAGES] == w.SideResult(w.MESSAGES, "remaining", 3)
-    got = c.erase([MINE, OTHER.upper()], users, purge_history=True)
+    got = c.erase([MINE, OTHER.upper()], subject, purge_history=True)
     assert got == {
         w.ENTITIES: w.SideResult(w.ENTITIES, "clean"),
-        w.HISTORY: w.SideResult(w.HISTORY, "erased", 3),
+        w.HISTORY: w.SideResult(w.HISTORY, "erased", 4),
         w.MESSAGES: w.SideResult(w.MESSAGES, "erased", 3),
     }
     assert rows(path, "history") == [(FOREIGN,)]
@@ -96,11 +98,28 @@ def test_erase_then_probe_removes_only_the_subjects_rows(history, monkeypatch):
             scope(agent_id="bot"),
         ]
     )
-    after = c.probe([MINE, OTHER], users)
+    after = c.probe([MINE, OTHER], subject)
     assert {s: r.status for s, r in after.items()} == dict.fromkeys(w.SIDES, "clean")
-    again = c.erase([MINE, OTHER], users, purge_history=True)  # resumable: a second run is harmless
+    again = c.erase([MINE, OTHER], subject, purge_history=True)  # resumable: a second run is harmless
     assert again[w.HISTORY].rows == 0 and again[w.MESSAGES].rows == 0
     assert CANARY not in repr(got) + repr(after) and MINE not in repr(got)
+
+
+@pytest.mark.parametrize(
+    ("subject", "left"),
+    [
+        ([{"agent_id": "bot", "run_id": "r1"}], 6),  # every key must match: not the agent-only scope
+        ([{"agent_id": "bot"}], 5),  # both of the agent's sessions
+        ([{"run_id": "r1"}, {"user_id": "malice"}], 5),
+        ([{"agent_id": "user_id=alice"}], 6),  # an escaped look-alike value is still a whole item
+        ([{"user_id": "bot"}], 7),  # a value under another key
+    ],
+)
+def test_a_scope_matches_messages_carrying_all_its_keys(history, monkeypatch, subject, left):
+    path, db = history
+    fill(db)
+    writer(path, monkeypatch).erase([], subject, purge_history=False)
+    assert len(rows(path, "messages")) == left
 
 
 def test_history_is_kept_without_purge_history_and_probe_writes_nothing(history, monkeypatch):
@@ -108,42 +127,50 @@ def test_history_is_kept_without_purge_history_and_probe_writes_nothing(history,
     fill(db)
     c = writer(path, monkeypatch)
     mtime = os.stat(path).st_mtime_ns
-    assert c.probe([MINE], ["alice"])[w.HISTORY].rows == 2
+    assert c.probe([MINE], ALICE)[w.HISTORY].rows == 3  # MINE x2, ACTED
     assert os.stat(path).st_mtime_ns == mtime  # probe opens the file read-only
-    got = c.erase([MINE], ["alice"], purge_history=False)
-    assert got[w.HISTORY] == w.SideResult(w.HISTORY, "kept", 2)
+    got = c.erase([MINE], ALICE, purge_history=False)
+    assert got[w.HISTORY] == w.SideResult(w.HISTORY, "kept", 3)
     assert got[w.MESSAGES].status == "erased"
-    assert c.probe([MINE], [])[w.HISTORY].status == "remaining"
+    assert c.probe([MINE], [])[w.HISTORY] == w.SideResult(w.HISTORY, "remaining", 2)
+    assert os.stat(path).st_mtime_ns != mtime and len(rows(path, "history")) == 5
 
 
-def test_nothing_to_select_is_clean(history, monkeypatch):
+def test_without_a_subject_scope_messages_are_kept_not_clean(history, monkeypatch):
     path, db = history
     fill(db)
     c = writer(path, monkeypatch)
-    assert {s: r.status for s, r in c.erase([], [], purge_history=True).items()} == {
-        w.ENTITIES: "clean",
-        w.HISTORY: "erased",
-        w.MESSAGES: "erased",
+    assert c.erase([], [], purge_history=True) == {
+        w.ENTITIES: w.SideResult(w.ENTITIES, "clean"),
+        w.HISTORY: w.SideResult(w.HISTORY, "erased", 0),
+        w.MESSAGES: w.SideResult(w.MESSAGES, "kept"),
     }
-    assert len(rows(path, "history")) == 4 and len(rows(path, "messages")) == 7
+    assert c.probe([MINE], [])[w.MESSAGES].status == "kept"
+    assert len(rows(path, "history")) == 5 and len(rows(path, "messages")) == 7
 
 
 def test_unverifiable_history_files_are_never_clean(tmp_path, monkeypatch):
     assert {
-        r.status for s, r in writer(None, monkeypatch).probe([MINE], ["alice"]).items() if s != w.ENTITIES
+        r.status for s, r in writer(None, monkeypatch).probe([MINE], ALICE).items() if s != w.ENTITIES
     } == {"unconfigured"}
-    missing = writer(str(tmp_path / "gone.db"), monkeypatch).erase([MINE], ["alice"], purge_history=True)
+    missing = writer(str(tmp_path / "gone.db"), monkeypatch).erase([MINE], ALICE, purge_history=True)
     assert missing[w.HISTORY] == w.SideResult(w.HISTORY, "error", error_class="SideStoreMissing")
     empty = tmp_path / "empty.db"
     empty.write_bytes(b"")
-    assert writer(str(empty), monkeypatch).probe([MINE], ["alice"])[w.MESSAGES].status == "absent"
+    assert writer(str(empty), monkeypatch).probe([MINE], ALICE)[w.MESSAGES].status == "absent"
     import sqlite3
 
     odd = tmp_path / "odd.db"
     with sqlite3.connect(odd) as conn:
         conn.execute("CREATE TABLE history (id TEXT, body TEXT)")
-    got = writer(str(odd), monkeypatch).erase([MINE], ["alice"], purge_history=True)
+    got = writer(str(odd), monkeypatch).erase([MINE], ALICE, purge_history=True)
     assert got[w.HISTORY] == w.SideResult(w.HISTORY, "error", error_class="SideSchemaUnknown")
+    old = tmp_path / "old.db"  # the pinned columns but no actor_id: subject rows cannot be selected
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE history (id, memory_id, old_memory, new_memory, created_at, updated_at)")
+    no_actor = writer(str(old), monkeypatch)
+    assert no_actor.probe([MINE], ALICE)[w.HISTORY].error_class == "SideSchemaUnknown"
+    assert no_actor.probe([MINE], [])[w.HISTORY].status == "clean"
     with pytest.raises(ValueError, match="absolute"):
         writer("relative.db", monkeypatch).probe([MINE], [])
 
@@ -153,18 +180,22 @@ def test_a_read_only_history_file_fails_the_erase(history, monkeypatch):
     fill(db)
     db.close()
     os.chmod(path, 0o444)  # as on the data plane's read-only mount
-    got = writer(path, monkeypatch).erase([MINE], ["alice"], purge_history=True)
+    got = writer(path, monkeypatch).erase([MINE], ALICE, purge_history=True)
     assert {got[w.HISTORY].status, got[w.MESSAGES].status} == {"error"}
     assert got[w.HISTORY].error_class == "OperationalError"
-    assert len(rows(path, "history")) == 4
+    assert len(rows(path, "history")) == 5
 
 
 @pytest.mark.parametrize("bad", ["entity:" + MINE, "history:1", "not-a-uuid", "", 7])
 def test_memory_ids_must_be_plain_uuids(bad, monkeypatch):
     with pytest.raises(ValueError, match="UUIDs"):
         writer(None, monkeypatch).probe([bad], [])  # type: ignore[list-item]
-    with pytest.raises(ValueError, match="user_ids"):
-        writer(None, monkeypatch).probe([], [""])
+
+
+@pytest.mark.parametrize("bad", [{}, {"user_id": ""}, {"actor_id": "alice"}, {"user_id": 7}, "alice"])
+def test_scopes_must_be_non_empty_dicts_over_mem0_keys(bad, monkeypatch):
+    with pytest.raises(ValueError, match="scopes"):
+        writer(None, monkeypatch).probe([], [bad])  # type: ignore[list-item]
 
 
 class FakeConn:
@@ -199,9 +230,9 @@ def test_a_read_only_credential_is_refused_before_any_write(history, monkeypatch
         {"host": "db", "collection_name": "memories", "history_db_path": path}, {"conninfo": "x"}
     )
     with pytest.raises(w.ReadOnlyCredential):
-        c.erase([MINE], ["alice"], purge_history=True)
+        c.erase([MINE], ALICE, purge_history=True)
     assert conn.closed_by_writer
-    assert len(rows(path, "history")) == 4 and len(rows(path, "messages")) == 7  # nothing touched
+    assert len(rows(path, "history")) == 5 and len(rows(path, "messages")) == 7  # nothing touched
     with pytest.raises(ValueError, match="conninfo"):
         w.Mem0SideWriter({"host": "db", "collection_name": "m"}, {}).erase([MINE], [], purge_history=True)
 
