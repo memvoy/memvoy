@@ -1,0 +1,13 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000006",
+  "finding_kind": "placeholder_owner",
+  "status": "open",
+  "severity": "info",
+  "refs": [
+    {
+      "type": "seq",
+      "seq": 3
+    }
+  ]
+}
