@@ -27,6 +27,13 @@
       "description": "The native id this version replaces under a new id, e.g. a git section whose heading changed with an unchanged body (design 10.6): a supersedes edge from the old version",
       "$ref": "../defs.json#/$defs/native"
     },
+    "derived_from": {
+      "description": "For a side copy (store.side_of): the main store's memories this row was derived from, e.g. a Mem0 entity's linked_memory_ids, as native ids resolved in the side_of store. Gives exact derived_from edges. At most 1000; derived_from_truncated says the store listed more.",
+      "type": "array",
+      "maxItems": 1000,
+      "items": {"$ref": "../defs.json#/$defs/native"}
+    },
+    "derived_from_truncated": {"const": true},
     "observation": {"enum": ["poll", "snapshot", "stream", "reconcile"]},
     "precision": {"enum": ["exact", "coarse"]},
     "history": {"enum": ["full", "partial", "none"]}
