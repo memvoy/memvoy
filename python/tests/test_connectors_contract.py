@@ -164,11 +164,11 @@ def test_mem0_connectors_declare_side_copies_none_checked_yet(tmp_path):
         return {s.name: s.readable for s in c.side_copies()}  # type: ignore[attr-defined]
 
     assert readable(hosted) == {"entities": False, "history": True, "messages": False}
-    assert readable(pg) == {"entities": False, "history": False, "messages": False}  # no history file
+    assert readable(pg) == {"entities": True, "history": False, "messages": False}  # no history file
     history = tmp_path / "history.db"
     history.write_bytes(b"")
     with_history = pg_cls({"host": "db.invalid", "history_db_path": str(history)}, {}, HASHER)
-    assert readable(with_history) == {"entities": False, "history": True, "messages": False}
+    assert readable(with_history) == {"entities": True, "history": True, "messages": True}
 
 
 def test_manifest_leaves_side_copies_out_when_undeclared_and_rejects_bad_ones():

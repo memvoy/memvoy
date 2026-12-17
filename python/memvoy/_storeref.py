@@ -476,3 +476,15 @@ def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefO
         if forced is not None:
             return forced
     return f"{prov}:{hasher.host_exact(endpoint(prov, config))}:{collection_hash(hasher, name)}"
+
+
+SIDE_KINDS = frozenset({"mem0_entities", "mem0_history", "mem0_messages"})  # defs.json store_kind
+
+
+def side_ref(kind: str, main_ref: str) -> str:
+    """A side copy's ref (memvoy#108): the main store's ref with the side kind in place of the
+    provider, `<side kind>:<main host_hash>:<main collection_hash>`. Overrides have the computed
+    shape too, so every main ref has one. ValueError (fixed message) for anything else."""
+    if kind not in SIDE_KINDS or not isinstance(main_ref, str) or not REF_SHAPE.fullmatch(main_ref):
+        raise ValueError("not a side kind and a computed store ref")
+    return kind + main_ref[main_ref.index(":") :]

@@ -126,8 +126,11 @@ class PgHarness(Harness):
         for c in self._connectors:
             c.close()
         self.memory.vector_store.connection_pool.close()
+        if self.memory._entity_store is not None:  # made on first use (an update, or a G2 test)
+            self.memory._entity_store.connection_pool.close()
         with psycopg.connect(DSN, autocommit=True) as conn:
             conn.execute(f"DROP TABLE IF EXISTS {self.table}")
+            conn.execute(f"DROP TABLE IF EXISTS {self.table}_entities")
 
 
 @pytest.fixture
@@ -417,14 +420,17 @@ def known_of(observations: list[Observation]) -> dict[str, str]:
 
 
 def reconciled(
-    c: Connector, known: Mapping[str, str], cursor: str | None = None
+    c: Connector, known: Mapping[str, str], cursor: str | None = None, store: str = "mem0"
 ) -> dict[str, list[Observation]]:
+    """reconcile()'s events for one store (default the collection; gaps carry no store), by kind."""
     out: dict[str, list[Observation]] = {}
     for o in c.reconcile(known, cursor):
         if o is PAUSE:  # a pause point between pages
             continue
         check(o.event, o.kind)
-        out.setdefault(o.kind, []).append(o)
+        kind = o.event.get("store", {}).get("kind", "mem0")  # type: ignore[attr-defined]
+        if kind == store:
+            out.setdefault(o.kind, []).append(o)
     return out
 
 
@@ -593,3 +599,92 @@ def test_history_mode_follows_the_file(harness, tmp_path):
     assert {o.event["history"] for o in snapshot(missing)} == {"partial"}
     with pytest.raises(ValueError, match="absolute"):
         harness.connector(history_db_path="relative.db").capabilities()
+
+
+# ---- side copies: the entity table (Mem0 gaps G2, memvoy#108) ------------------------------------------
+
+
+def entity_table(harness: PgHarness, grant: bool = True) -> str:
+    """Mem0 2.2.1's entity table for the collection, made the way Mem0 makes it (its pgvector store
+    with the `_entities` collection name)."""
+    name = mem0.memory.main._entity_collection_name("pgvector", harness.table)
+    harness.memory.entity_store.create_col()
+    if grant:
+        harness.admin(f"GRANT SELECT ON {name} TO {RO_USER}")
+    return name
+
+
+def add_entity(harness: PgHarness, text: str, linked: list[str], scope: Mapping[str, str]) -> str:
+    entity_id = str(uuid.uuid4())
+    payload = {"data": text, "entity_type": "PERSON", "linked_memory_ids": linked, **scope}
+    harness.memory.entity_store.insert(
+        vectors=[FakeEmbedder().embed(text)], ids=[entity_id], payloads=[payload]
+    )
+    return entity_id
+
+
+def test_entities_are_side_store_versions_with_derived_from(harness):
+    first = harness.write(f"Entities: {CANARY}", {"user_id": "alpha"})
+    second = harness.write("Entities: another memory.", {"user_id": "alpha"})
+    entity_table(harness)
+    ent = add_entity(harness, f"Ada {CANARY}", [first, second.upper(), "not-a-uuid"], {"user_id": "alpha"})
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    got = reconciled(c, known, store="mem0_entities")
+    (obs,) = got["version.observed"]
+    main_ref = c.builder.store["ref"]
+    assert obs.event["store"] == {
+        "kind": "mem0_entities",
+        "ref": "mem0_entities" + main_ref[len("pgvector") :],
+        "side_of": main_ref,
+    }
+    assert obs.native_value == f"entity:{ent}" and obs.event["content_hash"] == HASHER.content(
+        f"Ada {CANARY}"
+    )
+    assert [d["v"] for d in obs.event["derived_from"]] == [first, second]  # type: ignore[index, union-attr]
+    assert obs.event["scope"] == {"user_id": {"v": "alpha", "h": HASHER.native("alpha")}}
+    assert CANARY not in orjson.dumps(obs.event).decode()
+    (done,) = got["reconcile.done"]
+    assert (done.event["seen"], done.event["absent"], done.event["status"]) == (1, 0, "ok")
+    assert "record.absent" not in reconciled(c, known)  # the collection's own pass is unchanged
+
+    known.update(known_of(got["version.observed"]))
+    assert "version.observed" not in reconciled(c, known, store="mem0_entities")  # unchanged: not resent
+    third = harness.write("Entities: a third memory.", {"user_id": "alpha"})
+    harness.admin(
+        "UPDATE {table}_entities SET payload = jsonb_set(payload, '{linked_memory_ids}', "
+        "payload->'linked_memory_ids' || to_jsonb(%s::text))",
+        [third],
+    )
+    (changed,) = reconciled(c, known, store="mem0_entities")["version.observed"]
+    assert [d["v"] for d in changed.event["derived_from"]] == [first, second, third]  # type: ignore[index, union-attr]
+
+    harness.admin("DELETE FROM {table}_entities")
+    gone = reconciled(c, known, store="mem0_entities")
+    assert [o.native_value for o in gone["record.absent"]] == [f"entity:{ent}"]
+    assert gone["record.absent"][0].event["store"]["kind"] == "mem0_entities"  # type: ignore[index]
+    assert "record.absent" not in reconciled(c, known)  # an entity id is never absent from the collection
+
+
+def test_an_entity_table_without_grant_or_pinned_columns_is_reported(harness):
+    entity_table(harness, grant=False)
+    c = harness.connector()
+    (done,) = reconciled(c, {}, store="mem0_entities")["reconcile.done"]
+    assert (done.event["status"], done.event["error_class"]) == ("error", "SideStoreMissing")
+
+    harness.admin("DROP TABLE {table}_entities")
+    harness.admin("CREATE TABLE {table}_entities (id uuid PRIMARY KEY, body text)")
+    harness.admin(f"GRANT SELECT ON {harness.table}_entities TO {RO_USER}")
+    got = reconciled(c, {}, store="mem0_entities")
+    assert got["reconcile.done"][0].event["error_class"] == "SideSchemaUnknown"
+    assert "version.observed" not in got
+    assert reconciled(c, {})["reconcile.done"][0].event["status"] == "ok"  # the collection's pass goes on
+
+
+def test_no_entity_table_is_silent_until_entities_were_seen(harness):
+    harness.write("No entities yet.", {"user_id": "alpha"})
+    c = harness.connector()
+    assert reconciled(c, {}, store="mem0_entities") == {}
+    ent = "entity:" + str(uuid.uuid4())
+    (done,) = reconciled(c, {HASHER.native(ent): ent}, store="mem0_entities")["reconcile.done"]
+    assert done.event["error_class"] == "SideStoreMissing" and done.event["absent"] == 0
