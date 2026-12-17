@@ -1,0 +1,8 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000003",
+  "finding_kind": "ledger_verify_failed",
+  "status": "open",
+  "severity": "high",
+  "refs": [{"type": "seq", "seq": 1187}]
+}
