@@ -46,7 +46,7 @@
     "token_kind": {"enum": ["agent", "connector", "executor"]},
     "allowed_agents": {"type": "array", "items": {"$ref": "../defs.json#/$defs/agent_name"}, "maxItems": 64, "uniqueItems": true},
     "reason": {"enum": ["manual", "re-enrol"]},
-    "access_rule": {"anyOf": [{"enum": ["all", "owner"]}, {"$ref": "../defs.json#/$defs/ulid"}]},
+    "access_rule": {"anyOf": [{"enum": ["all", "owner", "credential", "payment_card", "gov_id", "health", "finance"]}, {"$ref": "../defs.json#/$defs/ulid"}]},
     "access_mode": {"enum": ["detect", "enforce", "inherit"]},
     "access_rule_kind": {"enum": ["agent_private", "label"]},
     "access_agent": {"$ref": "../defs.json#/$defs/agent_name"},
@@ -86,12 +86,14 @@
       "then": {"required": ["target", "allowed_agents"], "properties": {"actor": {"properties": {"type": {"enum": ["user", "system"]}}}, "target": {"properties": {"type": {"const": "enrol_code"}}}, "allowed_agents": {"minItems": 1, "maxItems": 1}}}
     },
     {
-      "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule.",
+      "$comment": "An enforce-mode change (F2, DECISIONS 2026-12-16): the rule (all = install-wide, owner, a built-in category rule, or a rule ULID) and its new mode; inherit (back to the install mode) only for a rule; health and finance only ever detect (alert-only, specs/f2-minimal-setup-server.md).",
       "if": {"properties": {"kind": {"const": "audit.access_mode"}}, "required": ["kind"]},
       "then": {
         "required": ["access_rule", "access_mode"],
-        "if": {"properties": {"access_rule": {"const": "all"}}, "required": ["access_rule"]},
-        "then": {"properties": {"access_mode": {"enum": ["detect", "enforce"]}}}
+        "allOf": [
+          {"if": {"properties": {"access_rule": {"const": "all"}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"enum": ["detect", "enforce"]}}}},
+          {"if": {"properties": {"access_rule": {"enum": ["health", "finance"]}}, "required": ["access_rule"]}, "then": {"properties": {"access_mode": {"const": "detect"}}}}
+        ]
       }
     },
     {
