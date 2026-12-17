@@ -54,12 +54,14 @@ from memvoy import _storeref
 
 from . import register
 from .contract import (
+    PAUSE,
     Capabilities,
     ChangeBatch,
     Connector,
     History,
     Observation,
     ObservationMode,
+    Pause,
     Record,
     ScopeInfo,
 )
@@ -293,7 +295,7 @@ class Mem0PgvectorConnector(Connector):
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------
 
-    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | None]:
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | Pause]:
         started = datetime.now(timezone.utc)
         valid = {h: v for h, v in known.items() if isinstance(v, str) and self._native_hash(v) == h}
         observed = {v for v in known.values() if isinstance(v, str)}  # plain ids, under any key
@@ -329,7 +331,7 @@ class Mem0PgvectorConnector(Connector):
                 rows_seen += len(rows)
                 if send:
                     yield from self._observe(self._rows(send), "reconcile")
-                yield None  # a pause point after each page (each page is its own transaction)
+                yield PAUSE  # after the page's sends; each page is its own transaction
                 if len(rows) < PAGE:
                     break
                 last = str(rows[-1][0])

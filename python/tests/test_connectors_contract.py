@@ -379,3 +379,47 @@ def test_emitter_refuses_unusable_settings_without_echoing_them(tmp_path, caplog
     with pytest.raises(ValueError, match="malformed_hmac_key") as info:
         Emitter(endpoint="https://c.test", token="secret-tok", hmac_key="mvk1.nope", spill_dir=str(tmp_path))
     assert "secret-tok" not in str(info.value) + caplog.text and "mvk1.nope" not in caplog.text
+
+
+def test_pause_is_one_object():
+    """reconcile's pause point is compared with `is`: copies and pickles stay the same object."""
+    import copy
+    import pickle
+
+    from memvoy_connectors import PAUSE, Pause
+
+    assert Pause() is PAUSE and copy.copy(PAUSE) is PAUSE and copy.deepcopy(PAUSE) is PAUSE
+    assert pickle.loads(pickle.dumps(PAUSE)) is PAUSE and repr(PAUSE) == "PAUSE"
+
+
+def test_reconcile_yields_only_observations_or_pause():
+    """The testkit check: a None (a builder or helper that returned nothing) is a contract error,
+    never skipped as a pause."""
+    from memvoy_connectors import PAUSE
+    from memvoy_connectors.testkit import reconcile_observations
+
+    absent = builder().record_absent("7b1c", observation="reconcile")
+
+    class Yields:
+        def __init__(self, *items: object) -> None:
+            self.items = items
+
+        def reconcile(self, known: Mapping[str, str]) -> object:
+            return iter(self.items)
+
+    assert reconcile_observations(Yields(PAUSE, absent, PAUSE), {}) == [absent]  # type: ignore[arg-type]
+    with pytest.raises(AssertionError, match="NoneType"):
+        reconcile_observations(Yields(absent, None), {})  # type: ignore[arg-type]
+
+
+def test_the_emitter_refuses_pause(tmp_path):
+    from memvoy_connectors import PAUSE
+
+    collector = Collector()
+    try:
+        em = emitter(collector, tmp_path)
+        with pytest.raises(TypeError, match="pause point"):
+            em.capture(PAUSE)  # type: ignore[arg-type]
+        em.shutdown(1.0)
+    finally:
+        collector.server.shutdown()

@@ -20,7 +20,7 @@ from test_connectors_contract import check
 from test_sdk_mem0 import HASHER, producer  # noqa: F401 - `producer` is a fixture
 
 import memvoy_connectors
-from memvoy_connectors import Connector, Observation, Throttle
+from memvoy_connectors import PAUSE, Connector, Observation, Throttle
 from memvoy_connectors import mem0_pgvector as pgc
 from memvoy_connectors.testkit import CANARY, ConnectorContract, Harness, drain
 
@@ -421,7 +421,7 @@ def reconciled(
 ) -> dict[str, list[Observation]]:
     out: dict[str, list[Observation]] = {}
     for o in c.reconcile(known, cursor):
-        if o is None:  # a pause point between pages
+        if o is PAUSE:  # a pause point between pages
             continue
         check(o.event, o.kind)
         out.setdefault(o.kind, []).append(o)
@@ -519,10 +519,10 @@ def test_reconcile_pauses_after_each_page_and_the_poll_can_run_between(harness, 
     it = c.reconcile(known, cursor)
     kinds = []
     for o in it:
-        kinds.append(None if o is None else o.kind)
-        if o is None:
+        kinds.append("PAUSE" if o is PAUSE else o.kind)
+        if o is PAUSE:
             c.changes(cursor)  # a poll between pages
-    assert kinds == [None, None, None, "reconcile.done"]  # pages of 2, 2, 1; all known
+    assert kinds == ["PAUSE", "PAUSE", "PAUSE", "reconcile.done"]  # pages of 2, 2, 1; all known
 
 
 def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
@@ -547,7 +547,7 @@ def test_reconcile_pages_and_reports_an_error(harness, monkeypatch):
     done: list[Observation] = []
     with pytest.raises(RuntimeError):
         for o in c.reconcile(known):
-            if o is not None:
+            if o is not PAUSE:
                 done.append(o)
     (error,) = [o for o in done if o.kind == "reconcile.done"]
     check(error.event, "reconcile.done")
