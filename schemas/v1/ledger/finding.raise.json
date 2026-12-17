@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/finding.raise.json",
   "title": "finding.raise (design 5.3, 8.7): written only by the server producer; raises or updates a finding. Re-raising the same finding_id is idempotent; status only moves provisional to open",
-  "$comment": "finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
+  "$comment": "ledger_verify_failed: the nightly full verify found that the ledger does not check out (a broken chain, a checkpoint or anchor mismatch); refs[0] is the seq of the first entry that fails, or for a checkpoint or anchor mismatch the checkpoint's head seq (tree_size - 1, whose entry_hash is its head_hash), so it always names an entry; the stable code is in that run's audit.verify_run. finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
   "type": "object",
   "properties": {
     "kind": {
@@ -14,7 +14,8 @@
     "finding_kind": {
       "enum": [
         "unmanaged_writer",
-        "projection_error"
+        "projection_error",
+        "ledger_verify_failed"
       ]
     },
     "status": {
