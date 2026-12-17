@@ -77,7 +77,7 @@ def test_get_found_deleted_and_history(fake):
     fake.delete(mid)
     assert c.get_memory(mid) is None  # positive "Memory not found!"
     assert [h["event"] for h in c.history(mid)] == ["ADD", "UPDATE", "DELETE"]
-    assert {e["type"] for e in c.entities()} == set()  # nothing left in the project
+    assert {e["type"] for e in c.entities().results} == set()  # nothing left in the project
 
 
 def test_only_a_positive_not_found_reads_as_absent(fake):

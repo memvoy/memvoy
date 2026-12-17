@@ -1,0 +1,422 @@
+"""Hosted Mem0 (Mem0 Platform, api.mem0.ai): discover, snapshot, changes and reconcile (design 10.3-10.5;
+plan: memvoy-hub briefs/mem0-platform-connector-plan.md).
+
+Reads one Mem0 Platform project through `mem0_platform_api.PlatformClient`, which can call read routes
+only (Mem0 has no read-only keys). Memory text is hashed by the builder and dropped. Every app that
+writes to the project is followed, whatever its language (the OpenClaw TypeScript plugin included),
+because the connector reads the service, not the app.
+
+Config: `project_id` (required: it names the store, and the key's own project from /v1/ping/ must match
+it), optional `host` (the API base URL, default https://api.mem0.ai), `store_ref` (MEMVOY_STORE_REF
+syntax), `poll_lag_s` (default 30) and `requests_per_s` (default 1). `ro_credentials`: {"api_key"}.
+
+Scope keys are user_id, agent_id, app_id and run_id (Mem0 returns the run as `session_id`). A key the
+memory does not carry is left out, never sent empty, so a writer that drops a tag is visible.
+
+Mem0's list route has no documented sort order, so pages of one query cannot be trusted to add up.
+Every read is therefore a **window** on `updated_at` that fits in one page (200): one request, whose
+`count` must equal the rows returned (asked twice at most, then `UnstableListing`). When more match,
+the window's upper bound is halved (each probe costs one request) and the next window starts where it
+ended. The width of the last window that fit is kept and doubled, so quiet stretches are crossed in few
+requests. Windows overlap by OVERLAP_S, and rows at or before the previous position are filtered out
+locally.
+- `changes()` reads (cursor, now - poll_lag_s]. The lag leaves time for Mem0's asynchronous adds and for
+  clock skew. The cursor is `u:<updated_at>|<id>` like pgvector's. Versions between polls are missed,
+  so precision is `coarse`.
+- `snapshot_all()` and `reconcile()` walk the whole project window by window, oldest first. The last
+  window is open-ended, so a memory updated during the pass is still seen.
+- `reconcile()` sends `version.observed` for ids not in `known`, and `record.absent` for known ids the
+  walk did not see. An id is only reported absent after GET answers Mem0's "Memory not found": up to
+  VERIFY_MAX per pass are checked one by one, and the rest only if every checked one was gone. Then a
+  `poll_window` gap for missed rows, and `reconcile.done`. It yields PAUSE after each window.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import Generator, Iterator, Mapping
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from memvoy import _storeref
+
+from . import register
+from .contract import (
+    PAUSE,
+    Capabilities,
+    ChangeBatch,
+    Connector,
+    Observation,
+    ObservationMode,
+    Pause,
+    Record,
+    ScopeInfo,
+)
+from .emitter import Builder, utc_ts
+from .mem0_platform_api import DEFAULT_BASE_URL, MAX_PAGE_SIZE, PlatformClient, PlatformError
+
+SCOPE_FIELDS = (
+    ("user_id", "user_id"),
+    ("agent_id", "agent_id"),
+    ("app_id", "app_id"),
+    ("run_id", "session_id"),
+)
+ENTITY_KEYS = {"user": "user_id", "agent": "agent_id", "app": "app_id", "run": "run_id"}
+EVERYTHING: dict[str, Any] = {"OR": [{key: "*"} for key, _ in SCOPE_FIELDS]}
+MAX_PROBES = 8  # halvings of a window's upper bound in one call
+OVERLAP_S = 1.0  # the API may compare stamps at a coarser precision
+MIN_SPAN = timedelta(seconds=OVERLAP_S)
+POLL_LAG_S = 30
+MAX_POLL_LAG_S = 3600
+RECENT_S = 3600  # reconcile without a cursor: an unknown row this recent may just not be polled yet
+VERIFY_MAX = 50  # absences confirmed one by one per reconcile pass
+MAX_ENTITY_PAGES = 200
+FLOOR = datetime(2023, 1, 1, tzinfo=timezone.utc)  # before Mem0 Platform: the start of the first window
+CURSOR_PREFIX = "u:"
+
+Key = tuple[datetime, str]
+
+
+class UnstableListing(PlatformError):
+    """A window's pages did not add up to its count twice in a row (rows moving while read)."""
+
+
+class ListingIncomplete(PlatformError):
+    """Reconcile: an id missing from the listing was still there when fetched, so the listing cannot
+    be trusted for the unverified ids; they are left for the next pass."""
+
+
+def _stamp(value: object) -> datetime | None:
+    text = utc_ts(value)
+    return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) if text else None
+
+
+def _iso(t: datetime) -> str:
+    return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def _cursor(key: Key) -> str:
+    return f"{CURSOR_PREFIX}{_iso(key[0])}|{key[1]}"
+
+
+def _parse_cursor(cursor: str | None) -> Key | None:
+    if cursor is None:
+        return None
+    if not isinstance(cursor, str) or not cursor.startswith(CURSOR_PREFIX) or "|" not in cursor:
+        raise ValueError("not a mem0_platform cursor")
+    ts, _, native_id = cursor[len(CURSOR_PREFIX) :].rpartition("|")
+    stamp = _stamp(ts)
+    if stamp is None or len(native_id) > 128:
+        raise ValueError("not a mem0_platform cursor")
+    return stamp, native_id
+
+
+def _sort_key(row: Mapping[str, Any]) -> Key:
+    """The key of a row `_read` returned (every such row has one)."""
+    key = _key(row)
+    assert key is not None
+    return key
+
+
+def _key(row: Mapping[str, Any]) -> Key | None:
+    stamp, native_id = _stamp(row.get("updated_at")), row.get("id")
+    return (stamp, native_id) if stamp is not None and isinstance(native_id, str) and native_id else None
+
+
+@register
+class Mem0PlatformConnector(Connector):
+    name = "mem0_platform"
+    kind = "mem0"
+    backend = "platform"
+    store_lib = "Mem0 Platform API v3"
+    credentials_read = "Mem0 project API key (Mem0 has no read-only keys; only read routes are called)"
+    limits = {"poll_interval_s": 60, "reconcile_interval_s": 300}
+
+    _client: PlatformClient | None = None
+    _confirmed = False
+    _span: timedelta | None = None  # width of the last window that fit in one page
+
+    def make_builder(self) -> Builder:
+        project = self.config.get("project_id")
+        if not isinstance(project, str) or not project:
+            raise ValueError("config needs project_id")
+        raw = self.config.get("store_ref")
+        override = None
+        if raw is not None:
+            override = _storeref.parse_override(raw) if isinstance(raw, str) else None
+            if override is None:
+                raise ValueError("store_ref is not a valid store ref override")
+        cfg = {"host": self.config.get("host") or DEFAULT_BASE_URL, "project_id": project}
+        return Builder(
+            self.hasher, "mem0", _storeref.store_ref(_storeref.MEM0_PLATFORM, cfg, self.hasher, override)
+        )
+
+    def capabilities(self) -> Capabilities:
+        return Capabilities(
+            history="partial",
+            change_detection="poll_updated_at",
+            read_events=False,
+            history_purge=False,
+            native_versions=False,
+            restore=False,
+            erase=False,
+            multi_get=False,
+        )
+
+    # ---- API -----------------------------------------------------------------------------------
+
+    def _api(self) -> PlatformClient:
+        """The client, after /v1/ping/ confirmed the key belongs to the configured project."""
+        if self._client is None:
+            key = self._credentials.get("api_key")
+            if not isinstance(key, str) or not key:
+                raise ValueError("ro_credentials need an api_key")
+            rate = self.config.get("requests_per_s", 1.0)
+            if isinstance(rate, bool) or not isinstance(rate, (int, float)) or not 0 < rate <= 100:
+                raise ValueError("requests_per_s must be a number in (0, 100]")
+            host = self.config.get("host") or DEFAULT_BASE_URL
+            self._client = PlatformClient(key, str(host), requests_per_s=float(rate))
+        if not self._confirmed:
+            self._client.confirm_project(str(self.config["project_id"]))
+            self._confirmed = True
+        return self._client
+
+    def _lag(self) -> int:
+        lag = self.config.get("poll_lag_s", POLL_LAG_S)
+        if isinstance(lag, bool) or not isinstance(lag, int) or not 0 <= lag <= MAX_POLL_LAG_S:
+            raise ValueError("poll_lag_s must be an integer from 0 to 3600")
+        return lag
+
+    def _now(self) -> datetime:
+        return datetime.now(timezone.utc)
+
+    def _bound(self) -> datetime:
+        return self._now() - timedelta(seconds=self._lag())
+
+    # ---- windows -------------------------------------------------------------------------------
+
+    def _filters(self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None) -> dict[str, Any]:
+        parts: list[Mapping[str, Any]] = [base]
+        if lo is not None:
+            parts.append({"updated_at": {"gte": _iso(lo[0] - timedelta(seconds=OVERLAP_S))}})
+        if hi is not None:
+            parts.append({"updated_at": {"lte": _iso(hi)}})
+        return dict(parts[0]) if len(parts) == 1 else {"AND": parts}
+
+    def _read(
+        self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None, force: bool = False
+    ) -> list[Any] | None:
+        """Every memory in the window after `lo`, or None when more than one page matches (unless
+        `force`: then all pages are read, which only an order-stable listing can do)."""
+        api = self._api()
+        filters = self._filters(base, lo, hi)
+        for _ in range(2):
+            first = api.list_memories(filters, 1, MAX_PAGE_SIZE)
+            if first.count > MAX_PAGE_SIZE and not force:
+                return None
+            rows = {r.get("id"): r for r in first.results}
+            for number in range(2, -(-first.count // MAX_PAGE_SIZE) + 1):
+                page = api.list_memories(filters, number, MAX_PAGE_SIZE)
+                if page.count != first.count:
+                    break
+                rows.update((r.get("id"), r) for r in page.results)
+            if len(rows) == first.count:
+                self.throttle(len(rows))
+                return [r for r in rows.values() if (k := _key(r)) is not None and (lo is None or k > lo)]
+        raise UnstableListing
+
+    def _window(
+        self, base: Mapping[str, Any], lo: Key | None, hi: datetime | None
+    ) -> tuple[list[Any] | None, datetime | None]:
+        """(rows after `lo` up to the bound actually read, that bound). The bound is `hi` (None:
+        open-ended) unless the window held more than one page and was cut short. Rows are None when
+        no short enough window was found in this call: call again, it continues from the last span."""
+        start = lo[0] if lo is not None else FLOOR
+        top = hi
+        if self._span is not None and start + self._span < (hi if hi is not None else self._now()):
+            top = start + self._span  # else the whole rest, `hi` or open-ended
+        for _ in range(MAX_PROBES):
+            rows = self._read(base, lo, top)
+            if rows is not None:
+                if top is not None:
+                    self._span = max(top - start, MIN_SPAN) * 2  # quiet stretches are crossed fast
+                return rows, top
+            end = top if top is not None else self._now()
+            if end - start <= 2 * MIN_SPAN:
+                return self._read(base, lo, top, force=True) or [], top  # one instant, over a page
+            top = start + (end - start) / 2
+            self._span = top - start
+        return None, top
+
+    def _walk(self, base: Mapping[str, Any], until: datetime | None) -> Iterator[list[Any]]:
+        """Windows from the oldest memory up to `until` (None: open-ended), sorted, one list per call
+        (empty while a large window is being narrowed)."""
+        lo: Key | None = None
+        while True:
+            rows, top = self._window(base, lo, until)
+            if rows is None:
+                yield []
+                continue
+            rows.sort(key=_sort_key)
+            yield rows
+            if top == until:
+                return
+            if rows:
+                lo = _sort_key(rows[-1])
+            elif top is not None:
+                lo = (top, "")
+
+    # ---- reads ---------------------------------------------------------------------------------
+
+    @staticmethod
+    def _record(row: Mapping[str, Any]) -> Record | None:
+        text, native_id = row.get("memory"), row.get("id")
+        if not isinstance(text, str) or not isinstance(native_id, str):
+            return None
+        scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
+        return Record(native_id, text, None, row.get("updated_at"), None, scope)
+
+    def _observe(self, rows: list[Any], observation: ObservationMode) -> list[Observation]:
+        out = []
+        for row in rows:
+            record = self._record(row)
+            if record is not None:
+                out.append(
+                    self.builder.version_observed(
+                        record, observation=observation, precision="coarse", history="partial"
+                    )
+                )
+        return out
+
+    def discover(self) -> list[ScopeInfo]:
+        """One scope per entity (user, agent, app, run) of the project."""
+        seen: dict[tuple[str, str], None] = {}
+        for number in range(1, MAX_ENTITY_PAGES + 1):
+            page = self._api().entities(number)
+            before = len(seen)
+            for entity in page.results:
+                key, name = ENTITY_KEYS.get(entity.get("type")), entity.get("name")  # type: ignore[arg-type]
+                if key is not None and isinstance(name, str) and name:
+                    seen[(key, name)] = None
+            if not page.has_next or len(seen) == before:
+                break
+        return [ScopeInfo({key: name}) for key, name in seen]
+
+    def snapshot(self, scope: ScopeInfo) -> Iterator[Observation]:
+        base = {"AND": [EVERYTHING, *({k: v} for k, v in scope.native.items())]}
+        for rows in self._walk(base, None):
+            yield from self._observe(rows, "snapshot")
+
+    def snapshot_all(self) -> Iterator[Observation]:
+        for rows in self._walk(EVERYTHING, None):
+            yield from self._observe(rows, "snapshot")
+
+    def start_cursor(self) -> str:
+        self._api()  # fail here, not after the snapshot, when the key or project is wrong
+        return _cursor((self._bound(), ""))
+
+    def changes(self, cursor: str | None) -> ChangeBatch:
+        last = _parse_cursor(cursor)
+        bound = self._bound()
+        if last is not None and last[0] >= bound:
+            return ChangeBatch([], str(cursor), [], False)
+        rows, top = self._window(EVERYTHING, last, bound)
+        if rows is None:  # narrowing a large backlog: call again at once
+            return ChangeBatch([], str(cursor) if cursor is not None else _cursor((FLOOR, "")), [], True)
+        rows.sort(key=_sort_key)
+        if rows:
+            nxt: Key | None = _sort_key(rows[-1])
+        elif top is not None and top != bound:
+            nxt = (top, "")
+        else:
+            nxt = last
+        next_cursor = _cursor(nxt) if nxt is not None else _cursor((FLOOR, ""))
+        return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], top != bound)
+
+    def get(self, native_id: str) -> Record | None:
+        row = self._api().get_memory(native_id)
+        return self._record(row) if row is not None else None
+
+    # ---- reconcile (design 10.5) ----------------------------------------------------------------
+
+    def reconcile(self, known: Mapping[str, str], cursor: str | None = None) -> Iterator[Observation | Pause]:
+        started = datetime.now(timezone.utc)
+        valid = {h: v for h, v in known.items() if isinstance(v, str) and self._native_hash(v) == h}
+        observed = {v for v in known.values() if isinstance(v, str)}
+        position = _parse_cursor(cursor)
+        recent = self._bound() - timedelta(seconds=RECENT_S)
+        seen: set[str] = set()
+        rows_seen = missed = 0
+        absent: list[str] = []
+        try:
+            for rows in self._walk(EVERYTHING, None):
+                send = []
+                for row in rows:
+                    nid = row["id"]
+                    if nid in seen:
+                        continue  # updated during the pass and read again in a later window
+                    h = self._native_hash(nid)
+                    if h is not None:
+                        seen.add(h)
+                    seen.add(nid)
+                    rows_seen += 1
+                    if h is None or h not in valid:
+                        send.append(row)
+                        key = _key(row)
+                        passed = key is not None and (key <= position if position else key[0] <= recent)
+                        if nid not in observed and passed:
+                            missed += 1
+                yield from self._observe(send, "reconcile")
+                yield PAUSE
+            absent = [v for h, v in valid.items() if h not in seen]
+            confirmed = yield from self._confirm_absent(absent)
+        except Exception as exc:
+            yield self.builder.reconcile_done(
+                started_at=started, ended_at=datetime.now(timezone.utc), seen=rows_seen, absent=0, error=exc
+            )
+            raise
+        for value in confirmed:
+            yield self.builder.record_absent(value, observation="reconcile")
+        ended = datetime.now(timezone.utc)
+        if missed:
+            yield self.builder.gap("poll_window", count_exact=missed, time_to=ended)
+        yield self.builder.reconcile_done(
+            started_at=started, ended_at=ended, seen=rows_seen, absent=len(confirmed)
+        )
+
+    def _confirm_absent(self, candidates: list[str]) -> Generator[Observation, None, list[str]]:
+        """Generator returning the candidates that are really gone: each checked one answered "not
+        found"; the unchecked rest only if all checked ones did. A checked id that is still there is
+        sent as version.observed, and ListingIncomplete is raised after the checks."""
+        api = self._api()
+        gone: list[str] = []
+        present = 0
+        candidates = [v for v in candidates if self._valid_id(v)]  # anything else cannot be checked: kept
+        for value in candidates[:VERIFY_MAX]:
+            row = api.get_memory(value)
+            if row is None:
+                gone.append(value)
+            else:
+                present += 1
+                yield from self._observe([row], "reconcile")
+        if present:
+            raise ListingIncomplete
+        return gone + candidates[VERIFY_MAX:]
+
+    @staticmethod
+    def _valid_id(value: str) -> bool:
+        try:
+            uuid.UUID(value)
+            return True
+        except ValueError:
+            return False
+
+    def _native_hash(self, value: str) -> str | None:
+        try:
+            return self.builder.native(value)["h"]
+        except ValueError:
+            return None
+
+    def close(self) -> None:
+        self._client = None
+        self._confirmed = False

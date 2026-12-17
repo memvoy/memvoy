@@ -41,14 +41,15 @@ class FakePlatform:
         project_id: str = "proj_fake1",
         *,
         shuffle: bool = False,
+        realtime: bool = True,
         seed: int = 7,
     ) -> None:
         self.api_key, self.org_id, self.project_id = api_key, org_id, project_id
-        self.shuffle = shuffle
+        self.shuffle, self.realtime = shuffle, realtime
         self.memories: dict[str, dict[str, Any]] = {}
         self.histories: dict[str, list[dict[str, Any]]] = {}
         self.requests: list[tuple[str, str]] = []
-        self.now = datetime(2026, 12, 1, 12, 0, tzinfo=timezone.utc)
+        self.now = datetime.now(timezone.utc) - timedelta(days=1)
         self._faults: list[tuple[int, Any, str | None]] = []
         self._rng = random.Random(seed)
         self._lock = threading.Lock()
@@ -57,13 +58,17 @@ class FakePlatform:
     # --- project mutations (an app writing to Mem0) ----------------------------------------------
 
     def tick(self, seconds: float = 1.0) -> str:
+        """The next stamp: `seconds` after the last one; with `realtime`, the real time if that is later
+        (so a connector polling up to its own clock sees the write)."""
         self.now += timedelta(seconds=seconds)
+        if self.realtime:
+            self.now = max(self.now, datetime.now(timezone.utc))
         return _iso(self.now)
 
-    def add(self, text: str, **scope: str) -> str:
+    def add(self, text: str, *, step: float = 1e-3, **scope: str) -> str:
         """Add a memory with scope keys user_id, agent_id, app_id, run_id (stored as session_id)."""
         mid = str(uuid.UUID(int=self._rng.getrandbits(128), version=4))
-        ts = self.tick()
+        ts = self.tick(step)
         rec: dict[str, Any] = {
             "id": mid,
             "memory": text,
@@ -90,7 +95,7 @@ class FakePlatform:
         with self._lock:
             rec = self.memories[mid]
             old = rec["memory"]
-            rec["memory"], rec["updated_at"] = text, self.tick()
+            rec["memory"], rec["updated_at"] = text, self.tick(1e-3)
             self.histories[mid].append(self._history(rec, "UPDATE", old))
 
     def delete(self, mid: str) -> None:
@@ -188,7 +193,7 @@ class FakePlatform:
             rec = self.memories.get(m.group(1))
             return (200, dict(rec)) if rec else (404, NOT_FOUND)
         if method == "GET" and path == "/v1/entities/":
-            return 200, self._entities()
+            return 200, self._entities(int(query.get("page", ["1"])[0]))
         return 405, {"error": "write route called on the fake"}
 
     def _list(self, query: dict[str, list[str]], raw: bytes) -> tuple[int, Any]:
@@ -217,13 +222,13 @@ class FakePlatform:
             "results": [dict(r) for r in chunk],
         }
 
-    def _entities(self) -> dict[str, Any]:
+    def _entities(self, page: int, size: int = 50) -> dict[str, Any]:
         seen: dict[tuple[str, str], None] = {}
         for rec in self.memories.values():
             for key, wire in SCOPE_FIELDS.items():
                 if rec.get(wire):
                     seen[(key[:-3], rec[wire])] = None
-        results = [
+        everything = [
             {
                 "id": f"e{i}",
                 "name": name,
@@ -235,7 +240,13 @@ class FakePlatform:
             }
             for i, (kind, name) in enumerate(seen)
         ]
-        return {"count": len(results), "next": None, "previous": None, "results": results}
+        more = page * size < len(everything)
+        return {
+            "count": len(everything),
+            "next": f"?page={page + 1}" if more else None,
+            "previous": None,
+            "results": everything[(page - 1) * size : page * size],
+        }
 
 
 def _positive_entity(f: dict[str, Any]) -> bool:
