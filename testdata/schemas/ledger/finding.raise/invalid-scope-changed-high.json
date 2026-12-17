@@ -6,12 +6,16 @@
   "severity": "high",
   "refs": [
     {
-      "type": "version",
-      "id": "01JF8V00000000000000000002"
+      "type": "seq",
+      "seq": 4410
     },
     {
       "type": "memory",
       "id": "01JF8M00000000000000000002"
+    },
+    {
+      "type": "version",
+      "id": "01JF8V00000000000000000002"
     }
   ]
 }
