@@ -6,8 +6,8 @@
   "severity": "info",
   "refs": [
     {
-      "type": "seq",
-      "seq": 3
+      "type": "store",
+      "id": "01JF8S00000000000000000001"
     }
   ]
 }
