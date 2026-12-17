@@ -17,6 +17,7 @@ from test_sdk_sender import Collector
 import memvoy_connectors
 from memvoy import _events
 from memvoy_connectors import Builder, Emitter, Record, ScopeInfo, utc_ts
+from memvoy_connectors.emitter import STORE_KINDS
 from memvoy_connectors.testkit import CANARY, ConnectorContract, FakeConnector, FakeHarness, Harness
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -227,6 +228,19 @@ def test_builder_rejects_unknown_store_kind_and_bad_ref():
         Builder(HASHER, "redis", "x:y:z")
     with pytest.raises(ValueError):
         Builder(HASHER, "mem0", "has space")
+
+
+def test_store_kinds_match_the_schema_and_side_copies_name_their_main_store():
+    for v in ("v1", "v2"):
+        defs = json.loads((ROOT / "schemas" / v / "defs.json").read_text("utf-8"))
+        assert STORE_KINDS == frozenset(defs["$defs"]["store_kind"]["enum"])
+    main = f"pgvector:{HASHER.host_exact('db:5432/app')}:{HASHER.native('memories')}"
+    side = "mem0_entities:" + main.split(":", 1)[1]
+    b = Builder(HASHER, "mem0_entities", side, side_of=main)
+    assert b.store == {"kind": "mem0_entities", "ref": side, "side_of": main}
+    for kind, side_of in (("mem0_entities", None), ("mem0", main), ("mem0_history", "has space")):
+        with pytest.raises(ValueError):
+            Builder(HASHER, kind, side, side_of=side_of)
 
 
 def test_registry_loads_by_name_and_refuses_a_second_class_under_one_name():

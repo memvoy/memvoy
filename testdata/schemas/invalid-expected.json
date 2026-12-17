@@ -50,6 +50,8 @@
   "events/run.start/invalid-run-ref-sentence.json": {"json_path": "$.run.ref", "validator": "pattern"},
   "events/tool.action/invalid-timestamp-month-13.json": {"json_path": "$.started_at", "validator": "pattern"},
   "events/tool.action/invalid-uppercase-span.json": {"json_path": "$.span_id", "validator": "pattern"},
+  "events/version.observed/invalid-truncated-without-derived-from.json": {"json_path": "$", "validator": "dependentRequired"},
+  "events/version.observed/invalid-derived-from-main-store.json": {"json_path": "$.store", "validator": "required"},
   "events/version.observed/invalid-derived-from-truncated-false.json": {"json_path": "$.derived_from_truncated", "validator": "const"},
   "events/version.observed/invalid-derived-from-plain.json": {"json_path": "$.derived_from[0]", "validator": "type"},
   "events/version.observed/invalid-side-copy-without-side-of.json": {"json_path": "$.store", "validator": "required"},
