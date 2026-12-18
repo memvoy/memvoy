@@ -218,5 +218,9 @@
   "ledger/plan.create/invalid-derived-with-text.json": {"json_path": "$.derived[0]", "validator": "additionalProperties"},
   "ledger/plan.create/invalid-counts-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"},
   "connector-manifest/invalid-credential-can-write-string.json": {"json_path": "$.capabilities.credential_can_write", "validator": "type"},
-  "ledger/plan.create/invalid-empty-first-chunk.json": {"json_path": "$.items", "validator": "minItems"}
+  "ledger/plan.create/invalid-empty-first-chunk.json": {"json_path": "$.items", "validator": "minItems"},
+  "view-grant/invalid-plan-verify-memory-target.json": {"json_path": "$.target", "validator": "required"},
+  "view-grant/invalid-plan-verify-uppercase-hash.json": {"json_path": "$.target", "validator": "oneOf"},
+  "view-grant/invalid-plan-verify-without-run.json": {"json_path": "$.target", "validator": "oneOf"},
+  "view-grant/invalid-plan-target-for-memory-content.json": {"json_path": "$.target", "validator": "not"}
 }

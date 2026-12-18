@@ -1,0 +1,22 @@
+{
+  "v": 1,
+  "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+  "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+  "sub": "01JF2Y7A1B2C3D4E5F6G7H8J9K",
+  "role": "admin",
+  "purpose": "memory_content",
+  "target": {
+    "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+    "run": "01JF6R0A1B2C3D4E5F6G7H8J9K",
+    "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+    "items_sha256": "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525"
+  },
+  "expect": {
+    "version_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+    "read_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"
+  },
+  "iat": "2026-12-15T10:02:00Z",
+  "exp": "2026-12-15T10:03:00Z",
+  "nonce": "AgICAgICAgICAgICAgICAg",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}
