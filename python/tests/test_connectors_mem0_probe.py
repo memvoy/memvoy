@@ -198,3 +198,48 @@ def test_the_connectors_probe_without_writing(tmp_path, history):
     hosted = memvoy_connectors.load("mem0_platform")({"project_id": "p"}, {"api_key": "x"}, HASHER)
     assert {r.status for r in hosted.probe([MINE], ALICE).values()} == {"not_checkable"}
     assert not any(c.checked for c in hosted.side_copies())
+
+
+# ---- the customer's erasure script on a real history file (plan and prove S3) --------------------------
+
+
+class HistoryOnly:
+    """The customer's `Memory` as the script's purges see it: its history file (a real Mem0 2.2.1
+    SQLiteManager); every memory already deleted from the collection."""
+
+    def __init__(self, db: SQLiteManager) -> None:
+        self.db = db
+
+    def get(self, memory_id: str) -> None:
+        return None
+
+
+def test_the_erasure_script_removes_what_the_probe_counts(history, capsys):
+    path, db = history
+    fill(db)
+    subject = [{"user_id": "alice", "agent_id": "bot"}, {"user_id": "a&b=c%d"}]
+    items = [
+        {"n": 1, "op": "purge_side", "native_id": MINE.upper(), "side": "history"},
+        {"n": 2, "op": "purge_side", "native_id": OTHER, "side": "history"},
+        {"n": 3, "op": "purge_side", "side": "messages"},
+    ]
+    namespace: dict[str, Any] = {"__name__": "memvoy_plan"}
+    source = export.script("python", "01JF3Q8M2N4P6R8T0V2X4Z6B8F", items, subjects=subject)
+    exec(compile(source, "plan.py", "exec"), namespace)  # noqa: S102 - the generated script
+    store = namespace["OssStore"](HistoryOnly(db))
+
+    assert namespace["main"]([], store=store) == 0  # a dry run counts what probe counts
+    out = capsys.readouterr().out
+    assert "item 1 purge_side history: would purge 4 history row(s), one transaction for 2 item(s)" in out
+    assert "item 3 purge_side messages: would purge 2 messages row(s)" in out
+    assert len(rows(path, "history")) == 6
+
+    assert namespace["main"](["--apply"], store=store) == 0
+    out = capsys.readouterr().out
+    assert "item 2 purge_side history: purged 4 history row(s)" in out and CANARY not in out
+    after = probe(path, [MINE, OTHER], subject)
+    assert {s: r.status for s, r in after.items()} == {"history": "clean", "messages": "clean"}
+    assert sorted(rows(path, "history")) == sorted([(FOREIGN,), (BOTS,)])  # nobody else's rows
+    assert len(rows(path, "messages")) == 5
+    assert namespace["main"](["--apply"], store=store) == 0  # a re-run is harmless
+    assert capsys.readouterr().out.count("already applied (nothing left)") == 3

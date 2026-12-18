@@ -286,3 +286,122 @@ def test_formats_plan_ids_and_numbering():
         "scope": {"user_id": "u"},
     }
     assert load(mem0_pgvector.script("python", PLAN, [tricky]))["ITEMS"][0]["text"] == tricky["text"]
+
+
+class PurgingMemory(FakeMemory):
+    """FakeMemory with side copies: `purge` stands in for the script's own Postgres and SQLite purges
+    (run for real in test_connectors_mem0_probe.py and test_connectors_mem0_pgvector.py)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.side_rows = {"entities": 3, "history": 5, "messages": 2}
+        self.purged: list[tuple[str, list[str], bool]] = []
+
+
+def erasure(fake: PurgingMemory) -> tuple[list[dict[str, object]], dict[str, str]]:
+    ids = {"delete": fake.put("about alice", user_id="alice"), "kept": fake.put("changed", user_id="alice")}
+    gone = str(uuid.uuid4())
+    items: list[dict[str, object]] = [
+        {"n": 1, "op": "delete", "native_id": ids["delete"], "md5": md5("about alice")},
+        {"n": 2, "op": "purge_side", "native_id": ids["delete"].upper(), "side": "entities"},
+        {"n": 3, "op": "purge_side", "native_id": ids["delete"], "side": "history"},
+        {"n": 4, "op": "purge_side", "native_id": gone, "side": "history"},
+        {"n": 5, "op": "purge_side", "native_id": ids["kept"], "side": "history"},
+        {"n": 6, "op": "purge_side", "side": "messages"},
+    ]
+    return items, {**ids, "gone": gone}
+
+
+def purging_store(script: dict[str, Any], fake: PurgingMemory) -> Any:
+    store = script["OssStore"](fake)
+
+    def purge(side: str, ids: list[str], apply: bool) -> int:
+        assert not (apply and [i for i in ids if i in fake.rows]), "a live memory's side copies were purged"
+        fake.purged.append((side, ids, apply))
+        rows = fake.side_rows[side]
+        if apply:
+            fake.side_rows[side] = 0
+        return rows
+
+    store.purge = purge
+    return store
+
+
+def test_side_copies_are_purged_after_the_deletes_one_transaction_per_side(capsys):
+    fake = PurgingMemory()
+    items, ids = erasure(fake)
+    source = mem0_pgvector.script("python", PLAN, items, subjects=[{"user_id": "alice"}])
+    script = load(source)
+    assert script["SUBJECTS"] == [{"user_id": "alice"}]
+    assert list(script["SIDE_SQL"]["history"]["memory"]) == sorted([ids["delete"], ids["gone"], ids["kept"]])
+    store = purging_store(script, fake)
+
+    assert script["main"]([], store=store) == 1  # item 5's memory is still there
+    out = capsys.readouterr().out.splitlines()
+    assert out[1:7] == [
+        "item 1 delete: would delete",
+        # a dry run counts the memory the script would delete as gone
+        "item 2 purge_side entities: would purge 3 entities row(s), one transaction for 1 item(s)",
+        "item 3 purge_side history: would purge 5 history row(s), one transaction for 2 item(s)",
+        "item 4 purge_side history: would purge 5 history row(s), one transaction for 2 item(s)",
+        "item 5 purge_side history: skipped: the memory is still there (its side copies go with it)",
+        "item 6 purge_side messages: would purge 2 messages row(s), one transaction for 1 item(s)",
+    ]
+    assert fake.calls == [] and all(not apply for *_, apply in fake.purged)
+
+    fake.purged.clear()
+    assert script["main"](["--apply"], store=store) == 1
+    out = "\n".join(capsys.readouterr().out.splitlines()[1:])
+    assert out.index("item 1 delete: deleted") < out.index(
+        "item 2 purge_side"
+    )  # Mem0's delete writes history
+    assert fake.purged == [
+        ("entities", [ids["delete"]], True),
+        ("history", [ids["delete"], ids["gone"]], True),
+        ("messages", [], True),
+    ]
+    assert script["main"](["--apply"], store=store) == 1  # a re-run: nothing left, item 5 still skipped
+    assert capsys.readouterr().out.count("already applied (nothing left)") == 4
+
+
+def test_a_failing_purge_fails_its_side_copy_only(capsys):
+    fake = PurgingMemory()
+    items, _ = erasure(fake)
+    script = load(mem0_pgvector.script("python", PLAN, items, subjects=[{"user_id": "alice"}]))
+    store = purging_store(script, fake)
+    real = store.purge
+    store.purge = lambda side, ids, apply: (
+        (_ for _ in ()).throw(RuntimeError(f"{CANARY} in the error"))
+        if side == "history"
+        else real(side, ids, apply)
+    )
+    assert script["main"](["--apply"], store=store) == 1
+    out = capsys.readouterr().out
+    assert "item 3 purge_side history: failed: RuntimeError (run with --debug for the message)" in out
+    assert "item 6 purge_side messages: purged 2 messages row(s)" in out and CANARY not in out
+
+
+@pytest.mark.parametrize(
+    ("item", "subjects", "match"),
+    [
+        ({"side": "vectors", "native_id": str(uuid.uuid4())}, None, "needs a side"),
+        ({"side": "history"}, None, "needs native_id"),
+        ({"side": "entities", "native_id": "entity:" + str(uuid.uuid4())}, None, "needs native_id"),
+        ({"side": "messages"}, None, "needs subjects"),
+        ({"side": "messages"}, [{"actor_id": "alice"}], "scopes"),
+        ({"side": "history", "native_id": str(uuid.uuid4()), "state": "done"}, None, "state"),
+    ],
+)
+def test_malformed_purges_raise(item, subjects, match):
+    with pytest.raises(ValueError, match=match):
+        mem0_pgvector.script("python", PLAN, [{"n": 1, "op": "purge_side", **item}], subjects=subjects)
+
+
+def test_purges_are_for_self_hosted_mem0_and_subjects_only_go_with_them():
+    purge = {"n": 1, "op": "purge_side", "native_id": str(uuid.uuid4()), "side": "history"}
+    with pytest.raises(ValueError, match="self-hosted Mem0 only"):
+        mem0_platform.script("python", PLAN, [purge])
+    delete = {"n": 1, "op": "delete", "native_id": str(uuid.uuid4()), "md5": "0" * 32}
+    script = load(mem0_pgvector.script("python", PLAN, [delete], subjects=[{"user_id": "alice"}]))
+    assert script["SUBJECTS"] == [] and script["SIDE_SQL"] == {}  # never written without a purge
+    assert "alice" not in mem0_pgvector.script("python", PLAN, [delete], subjects=[{"user_id": "alice"}])
