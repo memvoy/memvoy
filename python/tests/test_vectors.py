@@ -8,16 +8,20 @@ go/internal/vectorcheck and reads the same files.
 from __future__ import annotations
 
 import base64
+import hashlib
 import json
 import sys
 import unicodedata
 
+import jsonschema
 import pytest
+import rfc8785
 import vectorref as ref
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+from referencing import Registry, Resource
 
 
 def load(group: str) -> dict:
@@ -141,3 +145,30 @@ def test_signatures_and_negatives():
         assert not ref.verify_command(cpub, bad["command"], bad["signature"]), bad["why"]
     for bad in v["invalid_grant_tokens"]:
         assert ref.open_grant(gpub, bad["token"]) is None, bad["why"]
+
+
+def test_plan_hash_vectors():
+    """Each case's entries are valid plan.create payloads, and P rebuilt from them by the rule hashes to
+    the plan_hash every entry carries (plan.create $comment)."""
+    root = ref.ROOT / "schemas" / "v2"
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in root.rglob("*.json")]
+    registry = Registry().with_resources((d["$id"], Resource.from_contents(d)) for d in docs)
+    schema = json.loads((root / "ledger" / "plan.create.json").read_text(encoding="utf-8"))
+    validator = jsonschema.Draft202012Validator(schema, registry=registry)
+    for case in load("plan_hash")["cases"]:
+        entries = case["entries"]
+        for e in entries:
+            assert not list(validator.iter_errors(e)), case["name"]
+        chunks = sorted(entries, key=lambda e: e["chunk"]["i"])
+        p = {
+            "plan_kind": chunks[0]["plan_kind"],
+            "expires_at": chunks[0]["expires_at"],
+            "items": sorted((it for e in chunks for it in e["items"]), key=lambda it: it["n"]),
+            "counts": chunks[0].get("counts", {}),
+            "refused": [r for e in chunks for r in e.get("refused", [])],
+            "derived": [d for e in chunks for d in e.get("derived", [])],
+        }
+        body = rfc8785.dumps(p)
+        assert body.decode() == case["jcs"], case["name"]
+        digest = hashlib.sha256(b"memvoy-plan-v1\n" + body).hexdigest()
+        assert digest == case["plan_hash"] and {e["plan_hash"] for e in entries} == {digest}, case["name"]

@@ -16,6 +16,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -564,6 +565,81 @@ func TestCommandAndGrantSignatures(t *testing.T) {
 	for _, bad := range v.InvalidGrantTokens {
 		if _, ok := openGrant(gpub, bad.Token); ok {
 			t.Errorf("accepted invalid grant token: %s", bad.Why)
+		}
+	}
+}
+
+// TestPlanHash rebuilds P from the plan.create chunks by the rule in the
+// schema's $comment and checks the plan_hash each chunk carries.
+func TestPlanHash(t *testing.T) {
+	type chunk struct {
+		PlanKind  string              `json:"plan_kind"`
+		PlanHash  string              `json:"plan_hash"`
+		ExpiresAt string              `json:"expires_at"`
+		Chunk     struct{ I, Of int } `json:"chunk"`
+		Items     []json.RawMessage   `json:"items"`
+		Counts    json.RawMessage     `json:"counts"`
+		Refused   []json.RawMessage   `json:"refused"`
+		Derived   []json.RawMessage   `json:"derived"`
+	}
+	var v struct {
+		Cases []struct {
+			Name     string
+			Entries  []chunk
+			JCS      string
+			PlanHash string `json:"plan_hash"`
+		}
+	}
+	load(t, "plan_hash", &v)
+	if len(v.Cases) < 2 {
+		t.Fatal("no plan_hash cases")
+	}
+	for _, c := range v.Cases {
+		chunks := slices.Clone(c.Entries)
+		slices.SortFunc(chunks, func(a, b chunk) int { return a.Chunk.I - b.Chunk.I })
+		type numbered struct {
+			n   int
+			raw json.RawMessage
+		}
+		var items []numbered
+		refused, derived := []json.RawMessage{}, []json.RawMessage{}
+		for _, ch := range chunks {
+			for _, it := range ch.Items {
+				var n struct{ N int }
+				if err := json.Unmarshal(it, &n); err != nil {
+					t.Fatal(err)
+				}
+				items = append(items, numbered{n.N, it})
+			}
+			refused = append(refused, ch.Refused...)
+			derived = append(derived, ch.Derived...)
+		}
+		slices.SortFunc(items, func(a, b numbered) int { return a.n - b.n })
+		raw := make([]json.RawMessage, len(items))
+		for i, it := range items {
+			raw[i] = it.raw
+		}
+		counts := chunks[0].Counts
+		if len(counts) == 0 {
+			counts = json.RawMessage("{}")
+		}
+		p, err := json.Marshal(map[string]any{"plan_kind": chunks[0].PlanKind, "expires_at": chunks[0].ExpiresAt,
+			"items": raw, "counts": counts, "refused": refused, "derived": derived})
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := mustCanon(t, p)
+		if string(body) != c.JCS {
+			t.Errorf("%s: JCS\n got %s\nwant %s", c.Name, body, c.JCS)
+		}
+		got := hex.EncodeToString(sum([]byte("memvoy-plan-v1\n"), body))
+		if got != c.PlanHash {
+			t.Errorf("%s: plan_hash %s, want %s", c.Name, got, c.PlanHash)
+		}
+		for _, ch := range c.Entries {
+			if ch.PlanHash != got {
+				t.Errorf("%s: chunk %d carries plan_hash %s, want %s", c.Name, ch.Chunk.I, ch.PlanHash, got)
+			}
 		}
 	}
 }

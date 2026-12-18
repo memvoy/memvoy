@@ -17,6 +17,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
 | `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
+| `plan_hash/` | A plan's `plan_hash` from its `plan.create` chunks (one chunk; two chunks ledgered out of order) | Go, Python |
 
 ## Rules
 
@@ -194,3 +195,11 @@ python -I python/tests/vectorref.py --write
 ```
 
 Checks: `python/tests/test_vectors.py` and `go/internal/vectorcheck`.
+
+**Plan hash (plan and prove).** `plan_hash` = lowercase hex of SHA-256(`"memvoy-plan-v1\n"` || JCS(P)). P is an
+object with exactly six keys, built from a plan's `plan.create` entries as ledgered:
+- `plan_kind`, `expires_at`: as on the entries (all chunks carry the same; `expires_at` is the ledgered string, byte for byte);
+- `items`: every chunk's items, each exactly as ledgered, sorted by `n` (1..N);
+- `counts`: chunk 1's `counts`, or `{}` when it has none;
+- `refused`, `derived`: every chunk's list concatenated in chunk order (`chunk.i`), or `[]` when none has one.
+Absent and empty lists hash alike. Every chunk carries the resulting `plan_hash`.

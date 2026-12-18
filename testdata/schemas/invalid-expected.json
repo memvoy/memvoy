@@ -193,7 +193,6 @@
   "ledger/plan.create/invalid-purge-side-unnamed.json": {"json_path": "$.items[0]", "validator": "required"},
   "ledger/plan.create/invalid-native-id.json": {"json_path": "$.items[0]", "validator": "additionalProperties"},
   "ledger/plan.create/invalid-write-op.json": {"json_path": "$.items[0].op", "validator": "enum"},
-  "ledger/plan.create/invalid-delete-in-rollback.json": {"json_path": "$.items[0].op", "validator": "enum"},
   "ledger/plan.create/invalid-without-chunk.json": {"json_path": "$", "validator": "required"},
   "ledger/plan.approve/invalid-system-actor.json": {"json_path": "$.actor.type", "validator": "const"},
   "ledger/plan.verify/invalid-side-copy-without-verified.json": {"json_path": "$.items[0].side_copies[0]", "validator": "required"},
@@ -213,5 +212,9 @@
   "ledger/plan.verify/invalid-deleted-with-error.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "not"},
   "ledger/plan.verify/invalid-clean-with-rows.json": {"json_path": "$.items[0].side_copies[0].rows", "validator": "const"},
   "ledger/plan.verify/invalid-restored-as-on-pending.json": {"json_path": "$.items[0]", "validator": "not"},
-  "ledger/plan.verify/invalid-remaining-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"}
+  "ledger/plan.verify/invalid-remaining-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"},
+  "ledger/plan.create/invalid-delete-with-from-version.json": {"json_path": "$.items[0]", "validator": "not"},
+  "ledger/plan.create/invalid-refused-free-reason.json": {"json_path": "$.refused[0].reason", "validator": "enum"},
+  "ledger/plan.create/invalid-derived-with-text.json": {"json_path": "$.derived[0]", "validator": "additionalProperties"},
+  "ledger/plan.create/invalid-counts-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"}
 }

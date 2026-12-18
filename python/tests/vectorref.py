@@ -1496,6 +1496,61 @@ def gen_sections() -> dict:
     }
 
 
+def plan_hash(entries: list[dict]) -> tuple[bytes, str]:
+    """plan.create chunks -> (JCS of P, plan_hash): the rule in the plan.create schema's $comment."""
+    chunks = sorted(entries, key=lambda e: e["chunk"]["i"])
+    first = chunks[0]
+    items = sorted((it for e in chunks for it in e["items"]), key=lambda it: it["n"])
+    p = {
+        "plan_kind": first["plan_kind"],
+        "expires_at": first["expires_at"],
+        "items": items,
+        "counts": first.get("counts", {}),
+        "refused": [r for e in chunks for r in e.get("refused", [])],
+        "derived": [d for e in chunks for d in e.get("derived", [])],
+    }
+    body = jcs(p)
+    return body, sha256(b"memvoy-plan-v1\n" + body).hex()
+
+
+def gen_plan_hash() -> dict:
+    fixtures = ROOT / "testdata/schemas/ledger/plan.create"
+    one = json.loads((fixtures / "valid-rollback-to-time.json").read_text())
+    first = json.loads((fixtures / "valid-erasure.json").read_text())
+    first.update(
+        chunk={"i": 1, "of": 2}, refused=[{"memory": "01JF5M4A1B2C3D4E5F6G7H8J9K", "reason": "erased"}]
+    )
+    second = dict(
+        first,
+        chunk={"i": 2, "of": 2},
+        items=[dict(first["items"][0], n=4, memory="01JF5M7A1B2C3D4E5F6G7H8J9K")],
+    )
+    second.pop("counts")
+    second.update(
+        refused=[{"memory": "01JF5M8A1B2C3D4E5F6G7H8J9K", "reason": "stub"}],
+        derived=[{"memory": "01JF5M7A1B2C3D4E5F6G7H8J9K", "confidence": "exact"}],
+    )
+    cases = []
+    for name, entries in (
+        ("one chunk, rollback to a time", [one]),
+        ("two chunks, erasure, ledgered out of order", [second, first]),
+    ):
+        body, h = plan_hash(entries)
+        for e in entries:
+            e["plan_hash"] = h
+        cases.append({"name": name, "entries": entries, "jcs": body.decode(), "plan_hash": h})
+    bare = dict(one)
+    for k in ("refused", "derived"):
+        bare.pop(k)
+    _, h_bare = plan_hash([bare])
+    _, h_empty = plan_hash([dict(bare, refused=[], derived=[])])
+    assert h_bare == h_empty  # absent lists hash as [], whichever way the entry spells them
+    return {
+        "description": "plan_hash (plan.create $comment): lowercase hex SHA-256 of 'memvoy-plan-v1\\n' || JCS(P), P = {plan_kind, expires_at, items of every chunk in n order, counts of chunk 1 or {}, refused and derived of every chunk in chunk order or []}. Entries are plan.create payloads as ledgered, possibly out of chunk order; each carries the plan_hash.",
+        "cases": cases,
+    }
+
+
 GROUPS = {
     "jcs": gen_jcs,
     "keys": gen_keys,
@@ -1506,6 +1561,7 @@ GROUPS = {
     "signatures": gen_signatures,
     "store_ref": gen_store_ref,
     "sections": gen_sections,
+    "plan_hash": gen_plan_hash,
 }
 
 

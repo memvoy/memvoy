@@ -1,7 +1,7 @@
 {
   "kind": "plan.create",
   "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
-  "plan_kind": "rollback",
+  "plan_kind": "erasure",
   "plan_hash": "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
   "actor": {
     "type": "user",
@@ -10,8 +10,8 @@
   "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
   "expires_at": "2026-12-25T10:00:00Z",
   "chunk": {
-    "i": 1,
-    "of": 1
+    "i": 2,
+    "of": 2
   },
   "items": [
     {
@@ -21,6 +21,28 @@
       "op": "delete",
       "expect_content_hash": "absent",
       "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+    },
+    {
+      "n": 2,
+      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+      "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+      "op": "purge_side",
+      "side": "history",
+      "expect_content_hash": "absent"
+    },
+    {
+      "n": 3,
+      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+      "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+      "op": "purge_side",
+      "side": "entities",
+      "expect_content_hash": "absent"
     }
-  ]
+  ],
+  "counts": {
+    "mem0": 1,
+    "mem0_entities": 2,
+    "mem0_history": 7,
+    "mem0_messages": 0
+  }
 }
