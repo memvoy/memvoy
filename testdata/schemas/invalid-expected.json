@@ -259,5 +259,8 @@
   "events/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"},
   "ledger/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
-  "ledger/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"}
+  "ledger/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"},
+  "view-grant/invalid-plan-verify-flat-subject.json": {"json_path": "$.target", "validator": "oneOf"},
+  "view-grant/invalid-plan-verify-empty-scope.json": {"json_path": "$.target", "validator": "oneOf"},
+  "view-grant/invalid-plan-verify-subject-value.json": {"json_path": "$.target", "validator": "oneOf"}
 }

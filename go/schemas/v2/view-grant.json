@@ -41,7 +41,25 @@
             "plan_id": {"$ref": "defs.json#/$defs/ulid"},
             "run": {"$ref": "defs.json#/$defs/ulid"},
             "store_id": {"$ref": "defs.json#/$defs/ulid"},
-            "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"}
+            "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"},
+            "subject_hashes": {
+              "description": "Present if and only if the plan is an erasure with any purge_side item: plan.create's subject_hashes exactly. memvoy-data probes the side copies by hashed scope: it hashes each row's scope values (messages: session scope; entities: the payload's user_id, agent_id, run_id; history: actor_id as user_id) with Hasher.native under the kid each grant hash names, and counts the rows matching a scope (every key equal). No plaintext; the jobs role may hold it.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "user_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "agent_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "run_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "app_id": {"$ref": "defs.json#/$defs/keyed_hash"}
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+              }
+            }
           },
           "required": ["plan_id", "run", "store_id", "items_sha256"],
           "additionalProperties": false
