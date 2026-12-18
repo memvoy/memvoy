@@ -269,10 +269,20 @@ def _langgraph_ref() -> str | None:
     return str(thread_id) if thread_id is not None else None
 
 
-def resolve_agent(call_agent: str | None, default: str | None) -> tuple[str, str]:
+def resolve_agent(call_agent: str | None, default: str | None, pinned: bool = False) -> tuple[str, str]:
     """(agent name, agent_source), first match wins (design 9.2): memvoy.agent() ("context") > the store
     call's agent argument ("store_arg") > OTel service.name ("otel") > MEMVOY_AGENT ("env") > "unknown".
-    The source is the wire enum of `agent_source` (design 5.1, 5.2)."""
+    The source is the wire enum of `agent_source` (design 5.1, 5.2).
+
+    `pinned` (an agent file, identity step 1): always the file's name, with source "env" like the
+    producer's, so events carry no agent_source of their own. A source that names another agent is
+    ignored and logged once, by the source only: the other name can be a user id or an email. Mem0's
+    agent_id still travels as scope.agent_id, so nothing is lost."""
+    if pinned and default is not None:
+        other = _agent_source_naming(call_agent)
+        if other is not None and other[0] != default:
+            _note_ignored(other[1])
+        return default, "env"
     explicit = _agent.get()
     if explicit is not None:
         return explicit, "context"
@@ -284,6 +294,31 @@ def resolve_agent(call_agent: str | None, default: str | None) -> tuple[str, str
     if default is not None:
         return default, "env"
     return "unknown", "unknown"
+
+
+def _agent_source_naming(call_agent: str | None) -> tuple[str, str] | None:
+    explicit = _agent.get()
+    if explicit is not None:
+        return explicit, "context"
+    if isinstance(call_agent, str) and AGENT_NAME.fullmatch(call_agent):
+        return call_agent, "store_arg"
+    service = _otel_service_name()
+    if service is not None and AGENT_NAME.fullmatch(service):
+        return service, "otel"
+    return None
+
+
+_ignored_sources: set[str] = set()
+
+
+def _note_ignored(source: str) -> None:
+    if source not in _ignored_sources:
+        _ignored_sources.add(source)
+        logger.warning(
+            "memvoy: agent name from %s differs from the agent file's; the agent file's name is used "
+            "(reported once)",
+            source,
+        )
 
 
 def producer_agent(default: str | None) -> tuple[str, str]:

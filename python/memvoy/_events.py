@@ -177,7 +177,7 @@ def start_run(
     hasher = settings.hasher
     if producer is None or hasher is None:
         return None
-    agent, found = _context.resolve_agent(call_agent, settings.agent)
+    agent, found = _context.resolve_agent(call_agent, settings.agent, settings.agent_pinned)
     source = found if found != _context.producer_agent(settings.agent)[1] else None
     run = _context.resolve_run(
         producer_id=producer.id, agent_name=agent, hasher=hasher, framework_ref=framework_ref
