@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.cancel.json",
+  "title": "plan.cancel (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; a person cancelled a plan; terminal",
+  "$comment": "Its expectations end with it.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "plan.cancel"
+    },
+    "plan_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    }
+  },
+  "required": [
+    "kind",
+    "plan_id",
+    "actor",
+    "request_id"
+  ],
+  "additionalProperties": false
+}

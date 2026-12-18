@@ -35,7 +35,6 @@ WIRE_KINDS = [
     "version.observed",
     "record.absent",
     "reconcile.done",
-    "write.expect",
     "gap",
 ]
 ASSIGNED_IDS = {"memory.read": "read_id", "tool.action": "action_id"}

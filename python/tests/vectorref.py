@@ -748,7 +748,7 @@ def open_grant(pub: bytes, token: str):
 def gen_signatures() -> dict:
     ck, cpub = ed25519(COMMAND_SEED)
     gk, gpub = ed25519(GRANT_SEED)
-    command = json.loads((ROOT / "testdata/schemas/command/valid-14.2-example.json").read_text())
+    command = json.loads((ROOT / "testdata/schemas/command/valid-redact.json").read_text())
     grant = json.loads((ROOT / "testdata/schemas/view-grant/valid-memory.json").read_text())
     sig = sign_command(COMMAND_SEED, command)
     token = grant_token(GRANT_SEED, grant)

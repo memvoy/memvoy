@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.cancel.json",
-  "title": "command.cancel (design 14.4): written only by the server producer; a person cancelled a command before it ran",
+  "title": "command.cancel (design 14.4, PC-08): written only by the server producer; a person cancelled a command before it ran",
   "type": "object",
   "properties": {
     "kind": {

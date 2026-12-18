@@ -119,8 +119,8 @@ func TestMixinRules(t *testing.T) {
 			refs[m]++
 		}
 	})
-	// 11 wire event kinds and their 11 ledgered forms, in every version.
-	if n := 11 * len(Versions); refs["common"] != n || refs["ledger_common"] != n {
+	// 10 wire event kinds and their 10 ledgered forms, in every version.
+	if n := 10 * len(Versions); refs["common"] != n || refs["ledger_common"] != n {
 		t.Fatalf("mixin refs %v, want %d each", refs, n)
 	}
 }

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.approve.json",
-  "title": "command.approve (design 14.4): written only by the server producer; an Admin approved a command",
+  "title": "command.approve (design 14.4, PC-08): written only by the server producer; an Admin approved a command",
   "$comment": "Self-approval is a setting (commands.admin_self_approve, design 14.3); the entry is the same either way.",
   "type": "object",
   "properties": {

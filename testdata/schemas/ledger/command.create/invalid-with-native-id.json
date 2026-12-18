@@ -1,7 +1,7 @@
 {
   "kind": "command.create",
   "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
-  "command_kind": "restore",
+  "command_kind": "redact",
   "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
   "plan_hash": "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
   "steps": 1,
