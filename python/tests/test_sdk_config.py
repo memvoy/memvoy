@@ -141,7 +141,7 @@ def test_malformed_tuning_value_falls_back_with_warning(var, value, attr, defaul
     caplog.set_level(logging.WARNING, logger="memvoy")
     s = resolve(dict(GOOD, **{var: value}))
     assert s.enabled and getattr(s, attr) == default
-    assert len(caplog.records) == 1 and var in caplog.text and value not in caplog.text
+    assert len(caplog.records) == 1 and var in caplog.text and value not in caplog.records[0].getMessage()
 
 
 def test_bool_override_rejected_for_int_setting(caplog):

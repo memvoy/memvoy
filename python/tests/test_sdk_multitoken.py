@@ -25,7 +25,7 @@ KEY2 = (
     "mvk1.7a2b3c4d-1e2f-4a5b-8c6d-7e8f9a0b1c2d.1." + base64.b64encode(bytes(range(32))).decode()
 )  # test-only
 TOKEN2 = "CANARY-multitoken-triage-5d1e"
-NOBODY = "CANARY-nobody@example.com"  # a name that may be a user id: never logged
+NOBODY = "CANARY-nobody.example.com"  # a valid name with no file, maybe a user id: never logged
 
 
 @pytest.fixture
@@ -125,7 +125,8 @@ def test_each_file_is_its_own_unit(env):
     assert s.routing is not None and s.routing.name == "support-bot" and s.routing.default is not None
     triage = s.routing.agents["triage"]
     assert triage.enabled and triage.agent_pinned and triage.token == TOKEN2 and triage.access_enforce
-    assert triage.hash_key == parse_hash_key(KEY2) and s.hash_key == parse_hash_key(KEY)
+    assert triage.hasher is not None and s.hasher is not None  # each file hashes with its own key
+    assert triage.hasher.native("x") == Hasher(parse_hash_key(KEY2)).native("x") != s.hasher.native("x")
     assert s.routing.default.token == TOKEN and s.routing.default.routing is None
     assert TOKEN not in repr(s) and TOKEN2 not in repr(s)
 
