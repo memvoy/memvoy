@@ -312,26 +312,41 @@ def test_init_does_no_io_and_session_is_read_only(harness):
 
 
 def test_the_manifest_says_whether_the_credential_could_write(harness):
-    c = harness.connector()
-    assert "credential_can_write" not in c.manifest()["capabilities"]  # type: ignore[operator]  # no I/O yet
-    c._query("SELECT 1")
-    assert c.capabilities().credential_can_write is False  # the SELECT-only role
-    check(c.manifest(), "connector-manifest")
+    import os
+
+    def first_manifest(c: pgc.Mem0PgvectorConnector) -> dict[str, Any]:
+        manifest = next(iter(c.observe_store())).event["manifest"]  # what the host sends at startup
+        check(manifest, "connector-manifest")
+        return manifest["capabilities"]  # type: ignore[no-any-return]
+
+    c = harness.connector(history_db_path=None)
+    assert "credential_can_write" not in c.manifest()["capabilities"]  # type: ignore[operator]  # no I/O
+    assert first_manifest(c)["credential_can_write"] is False  # the SELECT-only role
+    assert not [o for o in c.changes(None).observations if "manifest" in o.event]  # unchanged: not re-sent
     entity_table(harness)
-    harness.admin(f"GRANT DELETE ON {harness.table}_entities TO {RO_USER}")  # the entity table counts too
-    again = harness.connector()
-    again._query("SELECT 1")
-    assert again.capabilities().credential_can_write is True
+    harness.admin(f"GRANT UPDATE (payload) ON {harness.table}_entities TO {RO_USER}")  # one column counts
+    c.close()  # a reconnect sees the new grant, and the next poll re-sends the manifest
+    (sent,) = [o for o in c.changes(None).observations if "manifest" in o.event]
+    assert sent.event["manifest"]["capabilities"]["credential_can_write"] is True  # type: ignore[index]
+    assert not [o for o in c.changes(None).observations if "manifest" in o.event]  # only once
+    harness.admin(f"REVOKE UPDATE (payload) ON {harness.table}_entities FROM {RO_USER}")
     superuser = memvoy_connectors.load("mem0_pgvector")(harness.address, {"conninfo": DSN}, HASHER)
     try:
-        superuser._query("SELECT 1")
-        assert superuser.manifest()["capabilities"]["credential_can_write"] is True  # type: ignore[index]
-        check(superuser.manifest(), "connector-manifest")
+        assert first_manifest(superuser)["credential_can_write"] is True
     finally:
         superuser.close()
-    missing = harness.connector(collection_name="no_such_collection")
-    missing._query("SELECT 1")
-    assert missing.capabilities().credential_can_write is None  # unknown, never "cannot write"
+    missing = harness.connector(collection_name="no_such_collection", history_db_path=None)
+    assert "credential_can_write" not in first_manifest(missing)  # unknown, never "cannot write"
+    unreachable = memvoy_connectors.load("mem0_pgvector")(
+        {"host": "db.invalid"}, {"conninfo": "host=db.invalid connect_timeout=1"}, HASHER
+    )
+    with pytest.raises(psycopg.OperationalError):
+        list(unreachable.observe_store())  # discover() reports the failed connect, as before
+    assert "credential_can_write" not in unreachable.manifest()["capabilities"]  # type: ignore[operator]
+    os.chmod(harness.history, 0o444)  # the data plane's read-only mount
+    assert first_manifest(harness.connector())["credential_can_write"] is False
+    os.chmod(harness.history, 0o644)  # a writable history file could be written too
+    assert first_manifest(harness.connector())["credential_can_write"] is True
 
 
 def stamp(harness: PgHarness, native_id: str, ts: str) -> None:
