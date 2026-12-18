@@ -20,7 +20,8 @@
       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "op": "update",
       "expect_content_hash": "absent",
-      "from_version": "01JF5V0A1B2C3D4E5F6G7H8J9K"
+      "from_version": "01JF5V0A1B2C3D4E5F6G7H8J9K",
+      "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
     }
   ]
 }

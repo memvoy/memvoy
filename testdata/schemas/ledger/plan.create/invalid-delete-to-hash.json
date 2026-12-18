@@ -19,7 +19,8 @@
       "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "op": "delete",
-      "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q"
+      "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q",
+      "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
     }
   ]
 }

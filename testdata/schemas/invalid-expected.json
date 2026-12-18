@@ -201,5 +201,16 @@
   "ledger/plan.verify/invalid-memory-id.json": {"json_path": "$.items[0]", "validator": "additionalProperties"},
   "ledger/plan.receipt/invalid-free-residual.json": {"json_path": "$.residuals[0]", "validator": "enum"},
   "ledger/plan.receipt/invalid-unknown-count.json": {"json_path": "$.counts", "validator": "additionalProperties"},
-  "ledger/plan.expire/invalid-from-receipt.json": {"json_path": "$.state", "validator": "enum"}
+  "ledger/plan.expire/invalid-from-receipt.json": {"json_path": "$.state", "validator": "enum"},
+  "ledger/plan.create/invalid-recreate-from-hash.json": {"json_path": "$.items[0].from_content_hash", "validator": "const"},
+  "ledger/plan.create/invalid-update-without-baseline.json": {"json_path": "$.items[0]", "validator": "required"},
+  "ledger/plan.approve/invalid-without-window.json": {"json_path": "$", "validator": "required"},
+  "ledger/plan.receipt/invalid-without-runs.json": {"json_path": "$", "validator": "required"},
+  "ledger/plan.verify/invalid-not-checkable-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"},
+  "ledger/plan.verify/invalid-error-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"},
+  "ledger/plan.verify/invalid-unconfigured-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"},
+  "ledger/plan.verify/invalid-deleted-with-remaining.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "not"},
+  "ledger/plan.verify/invalid-deleted-with-error.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "not"},
+  "ledger/plan.verify/invalid-clean-with-rows.json": {"json_path": "$.items[0].side_copies[0].rows", "validator": "const"},
+  "ledger/plan.verify/invalid-restored-as-on-pending.json": {"json_path": "$.items[0]", "validator": "not"}
 }

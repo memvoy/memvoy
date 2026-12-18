@@ -20,7 +20,8 @@
       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "op": "update",
       "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q",
-      "from_version": "01JF5V0A1B2C3D4E5F6G7H8J9K"
+      "from_version": "01JF5V0A1B2C3D4E5F6G7H8J9K",
+      "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
     },
     {
       "n": 2,
@@ -28,7 +29,8 @@
       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "op": "recreate",
       "expect_content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
-      "from_version": "01JF5V1A1B2C3D4E5F6G7H8J9K"
+      "from_version": "01JF5V1A1B2C3D4E5F6G7H8J9K",
+      "from_content_hash": "absent"
     }
   ]
 }
