@@ -217,5 +217,6 @@
   "ledger/plan.create/invalid-refused-free-reason.json": {"json_path": "$.refused[0].reason", "validator": "enum"},
   "ledger/plan.create/invalid-derived-with-text.json": {"json_path": "$.derived[0]", "validator": "additionalProperties"},
   "ledger/plan.create/invalid-counts-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"},
-  "connector-manifest/invalid-credential-can-write-string.json": {"json_path": "$.capabilities.credential_can_write", "validator": "type"}
+  "connector-manifest/invalid-credential-can-write-string.json": {"json_path": "$.capabilities.credential_can_write", "validator": "type"},
+  "ledger/plan.create/invalid-empty-first-chunk.json": {"json_path": "$.items", "validator": "minItems"}
 }

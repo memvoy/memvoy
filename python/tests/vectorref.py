@@ -1530,10 +1530,15 @@ def gen_plan_hash() -> dict:
         refused=[{"memory": "01JF5M8A1B2C3D4E5F6G7H8J9K", "reason": "stub"}],
         derived=[{"memory": "01JF5M7A1B2C3D4E5F6G7H8J9K", "confidence": "exact"}],
     )
+    head = dict(one, chunk={"i": 1, "of": 2})
+    head.pop("refused")
+    tail = dict(one, chunk={"i": 2, "of": 2}, items=[])
+    tail.pop("derived")
     cases = []
     for name, entries in (
         ("one chunk, rollback to a time", [one]),
         ("two chunks, erasure, ledgered out of order", [second, first]),
+        ("two chunks, the second only refused (items [])", [head, tail]),
     ):
         body, h = plan_hash(entries)
         for e in entries:
