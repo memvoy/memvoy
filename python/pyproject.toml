@@ -15,6 +15,7 @@ dependencies = [
 ]
 
 [project.scripts]
+memvoy = "memvoy._cli:main"  # memvoy agent enroll (agent identity step 1)
 memvoy-hook = "memvoy.git._hook:main"  # design 9.3 file/git memory (Claude Code hooks)
 
 [project.optional-dependencies]

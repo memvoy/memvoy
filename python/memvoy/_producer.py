@@ -214,6 +214,7 @@ class HttpTransport:
         self._get_headers = {"Authorization": "Bearer " + settings.token, "User-Agent": user_agent}
         self._headers = {**self._get_headers, "Content-Type": CONTENT_TYPE, "Content-Encoding": "zstd"}
         self._tls_ca = settings.tls_ca
+        self._tls_ca_pem = settings.tls_ca_pem
         self._ssl: ssl.SSLContext | None = None
         self._deadline_s = deadline_s
         self._conn: http.client.HTTPConnection | None = None
@@ -223,7 +224,7 @@ class HttpTransport:
         conn: http.client.HTTPConnection
         if self._https:
             if self._ssl is None:
-                self._ssl = ssl.create_default_context(cafile=self._tls_ca)
+                self._ssl = ssl.create_default_context(cafile=self._tls_ca, cadata=self._tls_ca_pem)
             conn = http.client.HTTPSConnection(self._host, self._port, timeout=timeout, context=self._ssl)
         else:
             conn = http.client.HTTPConnection(self._host, self._port, timeout=timeout)
@@ -637,6 +638,9 @@ class Producer:
         # open until the child exits. Holding a lock across connect would stall fork() up to 2 s.
 
     def status(self) -> dict[str, object]:
+        """Counters for operators. `held` counts this process's held events plus those of held files
+        adopted from dead processes; an adopted file over ADOPT_COUNT_BYTES counts as 0 until its first
+        retry round ends (it is counted while it is read, not at adoption)."""
         with self._lock:
             queued, in_flight = len(self._queue), self._in_flight
         return {

@@ -1,7 +1,16 @@
 """SDK settings from MEMVOY_* environment variables, overridden by `memvoy.configure()` (design 9.1).
 
 If the endpoint, token or hash key is missing or malformed, the SDK logs one warning and becomes a
-pass-through; nothing here raises into the caller. A malformed tuning value (sizes, timeouts) falls back
+pass-through; nothing here raises into the caller.
+
+Agent file (`_agentfile`, identity step 1): when neither MEMVOY_TOKEN nor configure(token=) is set and
+an agent file is found, the file is one unit: endpoint, token, hash key, TLS CA and agent name all come
+from it, and env or configure() values for those are ignored (one warning naming the settings), so a
+token and a hash key from different places are never mixed. The agent name is pinned: every event
+carries it, whatever memvoy.agent(), a store call or OTel say. A file that exists but is refused
+(permissions, owner, format) disables the SDK; it never falls back to the environment. Tuning settings
+still come from env/configure(). The file is read when the settings are loaded: a new token needs a
+restart. A malformed tuning value (sizes, timeouts) falls back
 to its default with a warning. Log lines name settings and reason codes only, never values (design 9.7).
 """
 
@@ -16,7 +25,7 @@ from dataclasses import dataclass, field
 from typing import NoReturn
 from urllib.parse import urlsplit
 
-from . import _text
+from . import _agentfile, _text
 from ._errors import InvalidHashKeyError
 from ._keys import Hasher, HashKey, parse_hash_key
 from ._storeref import StoreRefOverride, parse_override
@@ -79,6 +88,9 @@ class Settings:
     shutdown_ms: int
     handle_sigterm: bool
     tls_ca: str | None
+    tls_ca_pem: str | None = field(repr=False)  # the agent file's CA (PEM text), else None
+    agent_pinned: bool  # the agent name comes from an agent file: every event carries it
+    access_enforce: bool  # blocking required (agent file "access_enforce" or MEMVOY_ACCESS_ENFORCE)
     store_ref: StoreRefOverride | None  # MEMVOY_STORE_REF, set when agent and connector hosts differ
     _guard: _NoSerialize = field(default_factory=_NoSerialize, init=False, repr=False, compare=False)
 
@@ -188,13 +200,38 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
     key_raw = str_or_none("hmac_key", "MEMVOY_HMAC_KEY")
     old_raw = get("hmac_keys_old", "MEMVOY_HMAC_KEYS_OLD")
     agent = str_or_none("agent", "MEMVOY_AGENT")
+    tls_ca = str_or_none("tls_ca", "MEMVOY_TLS_CA")
     disabled = flag("disabled", "MEMVOY_DISABLED")
 
+    access_raw = str_or_none("access_enforce", "MEMVOY_ACCESS_ENFORCE")
+    access_enforce = access_raw == "required"
+    if access_raw is not None and not access_enforce:
+        logger.warning("memvoy: ignoring malformed setting %s", "MEMVOY_ACCESS_ENFORCE")
+
     reason: str | None = None
+    tls_ca_pem: str | None = None
+    pinned = False
+    if token is None and not disabled:
+        agent_file, file_reason = _agent_file(env)
+        if file_reason is not None:
+            reason = file_reason
+        elif agent_file is not None:
+            ignored = [v for n, v in _FILE_SETTINGS if get(n, v) not in (None, "")]
+            if agent is not None and agent != agent_file.agent:
+                ignored.append("MEMVOY_AGENT")
+            if ignored:
+                logger.warning("memvoy: agent file in use; ignoring %s", ", ".join(sorted(set(ignored))))
+            endpoint, token, key_raw = agent_file.endpoint, agent_file.token, agent_file.hmac_key
+            old_raw, tls_ca, tls_ca_pem = None, None, agent_file.tls_ca
+            agent, pinned = agent_file.agent, True
+            access_enforce = access_enforce or agent_file.access_enforce
+            logger.info("memvoy: using the agent file of agent %s", agent)
     hash_key: HashKey | None = None
     old_keys: tuple[HashKey, ...] = ()
     if disabled:
         reason = "disabled"
+    elif reason is not None:
+        pass  # an agent file that exists but is refused
     elif endpoint is None:
         reason = "missing_endpoint"
     elif not _valid_endpoint(endpoint):
@@ -239,10 +276,34 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
         source_metadata_key=str_or_none("source_metadata_key", "MEMVOY_SOURCE_METADATA_KEY"),
         spill_dir=str_or_none("spill_dir", "MEMVOY_SPILL_DIR") or _default_spill_dir(env),
         handle_sigterm=flag("handle_sigterm", "MEMVOY_HANDLE_SIGTERM"),
-        tls_ca=str_or_none("tls_ca", "MEMVOY_TLS_CA"),
+        tls_ca=tls_ca,
+        tls_ca_pem=tls_ca_pem if enabled else None,
+        agent_pinned=pinned and enabled,
+        access_enforce=access_enforce,
         store_ref=store_ref,
         **ints,
     )
+
+
+# Settings an agent file supplies: (configure() name, env var). Set anyway, they are ignored.
+_FILE_SETTINGS = (
+    ("endpoint", "MEMVOY_ENDPOINT"),
+    ("hmac_key", "MEMVOY_HMAC_KEY"),
+    ("hmac_keys_old", "MEMVOY_HMAC_KEYS_OLD"),
+    ("tls_ca", "MEMVOY_TLS_CA"),
+)
+
+
+def _agent_file(env: Mapping[str, str]) -> tuple[_agentfile.AgentFile | None, str | None]:
+    """(agent file, None), (None, None) when there is none, or (None, reason code) when one is refused."""
+    try:
+        found = _agentfile.find(env)
+        if found is None:
+            return None, None
+        path, in_dir = found
+        return _agentfile.load(path, pinned_name=in_dir), None
+    except _agentfile.AgentFileError as exc:
+        return None, str(exc)
 
 
 _lock = threading.Lock()
