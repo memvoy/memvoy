@@ -21,13 +21,10 @@
       "read_events": false,
       "history_purge": true,
       "native_versions": false,
-      "restore": true,
-      "erase": true,
       "multi_get": true
     },
     "credentials": {
-      "read": "postgres SELECT-only role",
-      "write": "postgres role with UPDATE/DELETE + history file rw + embedding API key"
+      "read": "postgres role with SELECT only, default_transaction_read_only on"
     },
     "limits": {
       "poll_interval_s": 60,

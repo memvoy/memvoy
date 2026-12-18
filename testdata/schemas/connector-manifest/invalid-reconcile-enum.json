@@ -3,7 +3,18 @@
   "connector_version": "1.0.0",
   "store_lib": "mem0ai>=2,<3",
   "backend": "pgvector",
-  "capabilities": {"history": "partial", "change_detection": "poll_updated_at", "read_events": false, "history_purge": true, "native_versions": false, "restore": true, "erase": true, "multi_get": true},
-  "credentials": {"read": "postgres SELECT-only role", "write": "postgres role with UPDATE/DELETE + history file rw + embedding API key"},
-  "limits": {"reconcile": "daily"}
+  "capabilities": {
+    "history": "partial",
+    "change_detection": "poll_updated_at",
+    "read_events": false,
+    "history_purge": true,
+    "native_versions": false,
+    "multi_get": true
+  },
+  "credentials": {
+    "read": "postgres role with SELECT only, default_transaction_read_only on"
+  },
+  "limits": {
+    "reconcile": "daily"
+  }
 }

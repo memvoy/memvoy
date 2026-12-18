@@ -16,8 +16,8 @@
         "read_events": {"type": "boolean"},
         "history_purge": {"type": "boolean"},
         "native_versions": {"type": "boolean"},
-        "restore": {"type": "boolean"},
-        "erase": {"type": "boolean"},
+        "restore": {"description": "Deprecated: Memvoy never writes to a store (DECISIONS 2026-12-18, ask 5dde7e4f A). Omit it, or false; kept only so older manifests still validate.", "type": "boolean"},
+        "erase": {"description": "Deprecated: Memvoy never writes to a store (DECISIONS 2026-12-18, ask 5dde7e4f A). Omit it, or false; kept only so older manifests still validate.", "type": "boolean"},
         "multi_get": {"type": "boolean"},
         "credential_can_write": {
           "description": "Whether the connector's own login could write to the store: true (pgvector: has_table_privilege INSERT, UPDATE or DELETE at connect; hosted Mem0: always), false (checked, read-only), absent (unknown: not checked, or an older connector). Memvoy never writes either way (DECISIONS 2026-12-18, ask 5dde7e4f A); true raises a standing notice (ask 5c940230 B).",
@@ -30,8 +30,6 @@
         "read_events",
         "history_purge",
         "native_versions",
-        "restore",
-        "erase",
         "multi_get"
       ],
       "additionalProperties": false
@@ -45,14 +43,14 @@
         "properties": {
           "name": {"type": "string", "pattern": "^[a-z][a-z0-9_]{0,31}$"},
           "readable": {"description": "the connector reads this copy (ids and keyed hashes only)", "type": "boolean"},
-          "checked": {"description": "the connector's erase helpers erase this copy and re-check it; false: a deletion receipt names it as not verified", "type": "boolean"}
+          "checked": {"description": "the connector's read-only probe re-checks this copy after the customer applies a deletion plan; false: a deletion receipt names it as not verified", "type": "boolean"}
         },
         "required": ["name", "readable", "checked"],
         "additionalProperties": false
       }
     },
     "credentials": {
-      "description": "Human-readable description of the access each side needs; never credentials themselves",
+      "description": "Human-readable description of the access the connector needs (read only); never credentials themselves. write is deprecated: Memvoy never writes to a store (DECISIONS 2026-12-18, ask 5dde7e4f A), and a connector asks for no write access; kept only so older manifests still validate.",
       "type": "object",
       "properties": {"read": {"$ref": "defs.json#/$defs/label"}, "write": {"$ref": "defs.json#/$defs/label"}},
       "required": ["read"],
