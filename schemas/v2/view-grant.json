@@ -9,7 +9,7 @@
     "aud": {"type": "string", "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"},
     "sub": {"$ref": "defs.json#/$defs/ulid"},
     "role": {"$ref": "defs.json#/$defs/key_name"},
-    "purpose": {"enum": ["memory_content", "source_content", "hash_check", "plan_verify"]},
+    "purpose": {"enum": ["memory_content", "source_content", "hash_check", "plan_verify", "plan_export"]},
     "target": {
       "oneOf": [
         {
@@ -45,6 +45,18 @@
           },
           "required": ["plan_id", "run", "store_id", "items_sha256"],
           "additionalProperties": false
+        },
+        {
+          "description": "plan_export (plan and prove): one script for an approved plan's items in one store, which the customer runs",
+          "type": "object",
+          "properties": {
+            "plan_id": {"$ref": "defs.json#/$defs/ulid"},
+            "store_id": {"$ref": "defs.json#/$defs/ulid"},
+            "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"},
+            "format": {"enum": ["python", "curl"]}
+          },
+          "required": ["plan_id", "store_id", "items_sha256", "format"],
+          "additionalProperties": false
         }
       ]
     },
@@ -63,16 +75,23 @@
   },
   "required": ["v", "tenant", "aud", "sub", "role", "purpose", "target", "iat", "exp", "nonce", "request_id"],
   "additionalProperties": false,
-  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused.",
+  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused. plan_export (plan-export contract) takes the export target, and only it: items_sha256 as for plan_verify; format python or curl. Its roles are operator and admin only. Its answer is a script carrying memory text, streamed to the person through the control plane and stored nowhere, like Show text; the control plane ledgers audit.export. expect is refused.",
   "allOf": [
     {
       "if": {"properties": {"purpose": {"const": "plan_verify"}}, "required": ["purpose"]},
-      "then": {"properties": {"target": {"required": ["plan_id"]}}, "not": {"required": ["expect"]}},
-      "else": {"properties": {"target": {"not": {"required": ["plan_id"]}}}}
+      "then": {"properties": {"target": {"required": ["run"]}}, "not": {"required": ["expect"]}}
     },
     {
       "if": {"properties": {"role": {"const": "jobs"}}, "required": ["role"]},
       "then": {"properties": {"purpose": {"const": "plan_verify"}}}
+    },
+    {
+      "if": {"properties": {"purpose": {"const": "plan_export"}}, "required": ["purpose"]},
+      "then": {"properties": {"target": {"required": ["format"]}, "role": {"enum": ["operator", "admin"]}}, "not": {"required": ["expect"]}}
+    },
+    {
+      "if": {"properties": {"purpose": {"enum": ["plan_verify", "plan_export"]}}, "required": ["purpose"]},
+      "else": {"properties": {"target": {"not": {"required": ["plan_id"]}}}}
     }
   ]
 }
