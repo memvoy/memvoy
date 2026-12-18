@@ -77,6 +77,25 @@ class ReadOnlyCredential(ValueError):
     """The write credential opens a read-only session: a configuration error, raised before any write."""
 
 
+def connect_writable(conninfo: str) -> psycopg.Connection[Any]:
+    """A connection for the executor's write role. A role whose sessions are read-only (the connector's
+    role is set up so) raises ReadOnlyCredential here, before any write."""
+    import psycopg
+
+    conn = psycopg.connect(conninfo, connect_timeout=CONNECT_TIMEOUT_S, application_name="memvoy-executor")
+    try:
+        row = conn.execute("SELECT current_setting('default_transaction_read_only')").fetchone()
+        conn.rollback()
+    except Exception:
+        conn.close()
+        raise
+    if row is None or row[0] != "off":
+        conn.close()
+        raise ReadOnlyCredential("write_credentials open a read-only session")
+    conn.read_only = False
+    return conn
+
+
 @dataclass(frozen=True)
 class SideResult:
     """One side copy's outcome. erase: erased (rows = rows removed or changed), kept (history without
@@ -206,25 +225,8 @@ class Mem0SideWriter:
     # ---- entity table (Postgres) ---------------------------------------------------------------
 
     def _connection(self) -> psycopg.Connection[Any]:
-        import psycopg
-
         if self._conn is None or self._conn.closed:
-            conn = psycopg.connect(
-                str(self._credentials["conninfo"]),
-                connect_timeout=CONNECT_TIMEOUT_S,
-                application_name="memvoy-executor",
-            )
-            try:
-                row = conn.execute("SELECT current_setting('default_transaction_read_only')").fetchone()
-                conn.rollback()
-            except Exception:
-                conn.close()
-                raise
-            if row is None or row[0] != "off":
-                conn.close()
-                raise ReadOnlyCredential("write_credentials open a read-only session")
-            conn.read_only = False
-            self._conn = conn
+            self._conn = connect_writable(str(self._credentials["conninfo"]))
         return self._conn
 
     def _entities(self, ids: list[str], subject: list[dict[str, str]], erase: bool) -> SideResult:
@@ -330,4 +332,4 @@ class Mem0SideWriter:
             conn.close()
 
 
-__all__ = ["SIDES", "Mem0SideWriter", "ReadOnlyCredential", "SideResult", "Status"]
+__all__ = ["SIDES", "Mem0SideWriter", "ReadOnlyCredential", "SideResult", "Status", "connect_writable"]
