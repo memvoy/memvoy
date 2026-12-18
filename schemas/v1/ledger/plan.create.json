@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/plan.create.json",
   "title": "plan.create (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; an Admin's plan (dry run) for a rollback or an erasure",
-  "$comment": "No text and no native ids: memories, stores and versions are Memvoy ULIDs, contents keyed hashes. Item n (1..) is what the customer is to apply and what Memvoy then expects to observe: update or recreate (a rollback from from_version; recreate for a deleted memory, which comes back under a new id) to expect_content_hash; delete (an erasure, or a rollback removing a memory created after the target time), or purge_side (an erasure's Mem0 side copy, side), to absent. refused: memories the plan could not include, and why. derived: memories found through lineage; an exact one is also an item (added automatically), an inferred one is listed for the approver's review and is an item only if added. Both may be on any chunk (up to 1000 each per entry); counts only on chunk 1. Chunk 1 holds at least one item; a later chunk may hold none (items []), to carry more refused or derived. plan_hash, recomputable from the ledger alone (golden vectors in testdata/vectors/plan_hash): lowercase hex of SHA-256('memvoy-plan-v1\\n' || JCS(P)), where P = {'plan_kind', 'expires_at' (the ledgered string, byte for byte), 'items': every chunk's items, each exactly as ledgered, in n order 1..N, 'counts': chunk 1's counts or {}, 'refused': every chunk's refused concatenated in chunk order, or [], 'derived': likewise, or []}. Every chunk carries the same plan_kind, plan_hash and expires_at. counts: erasure dry-run probe totals per store kind. A long plan is several entries sharing plan_id and plan_hash, chunk i of of. expires_at: the end of the approval window. from_content_hash: the item's state when planned (what the store held: a keyed hash, or absent for a recreate), so a later changed_since_plan has its baseline on the ledger; not for purge_side. The server (PP1) keeps items unique per (memory, op, side) and numbers them 1..N across the chunks without gaps; the schema cannot.",
+  "$comment": "No text and no native ids: memories, stores and versions are Memvoy ULIDs, contents keyed hashes. Item n (1..) is what the customer is to apply and what Memvoy then expects to observe: update or recreate (a rollback from from_version; recreate for a deleted memory, which comes back under a new id) to expect_content_hash; delete (an erasure, or a rollback removing a memory created after the target time), or purge_side (an erasure's Mem0 side copy, side), to absent. refused: memories the plan could not include, and why. derived: memories found through lineage; an exact one is also an item (added automatically), an inferred one is listed for the approver's review and is an item only if added. Both may be on any chunk (up to 1000 each per entry); counts only on chunk 1. Chunk 1 holds at least one item; a later chunk may hold none (items []), to carry more refused or derived. plan_hash, recomputable from the ledger alone (golden vectors in testdata/vectors/plan_hash): lowercase hex of SHA-256('memvoy-plan-v1\\n' || JCS(P)), where P = {'plan_kind', 'expires_at' (the ledgered string, byte for byte), 'items': every chunk's items, each exactly as ledgered, in n order 1..N, 'counts': chunk 1's counts or {}, 'refused': every chunk's refused concatenated in chunk order, or [], 'derived': likewise, or []}. When chunk 1 has subject_hashes, P also has 'subject_hashes' (chunk 1's, exactly as ledgered), and only then, so a rollback's P keeps six keys and its hash is unchanged. Every chunk carries the same plan_kind, plan_hash and expires_at. subject_hashes: an erasure's subjects (the person), as scopes. A scope is one object {key: hash, ...} whose keys (user_id, agent_id, run_id, app_id) must all match (AND); the plan covers any scope (OR). So {user_id, agent_id} in one scope is that user's rows with that agent, never all of either. Each hash is the keyed hash of the value in the native_id.value_hash domain (Hasher.native), never the value itself. Unique scopes, required on an erasure's chunk 1 and nowhere else; the server (PP1) sorts the scopes by their JCS bytes (each scope's keys sorted, as JCS gives). The plan_export grant carries the same list, and the data plane rebuilds it from the scopes typed again at export, under each hash's own kid (plan-erasure contract). counts: erasure dry-run probe totals per store kind. A long plan is several entries sharing plan_id and plan_hash, chunk i of of. expires_at: the end of the approval window. from_content_hash: the item's state when planned (what the store held: a keyed hash, or absent for a recreate), so a later changed_since_plan has its baseline on the ledger; not for purge_side. The server (PP1) keeps items unique per (memory, op, side) and numbers them 1..N across the chunks without gaps; the schema cannot.",
   "type": "object",
   "properties": {
     "kind": {
@@ -267,6 +267,31 @@
       },
       "additionalProperties": false
     },
+    "subject_hashes": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 20,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "user_id": {
+            "$ref": "../defs.json#/$defs/keyed_hash"
+          },
+          "agent_id": {
+            "$ref": "../defs.json#/$defs/keyed_hash"
+          },
+          "run_id": {
+            "$ref": "../defs.json#/$defs/keyed_hash"
+          },
+          "app_id": {
+            "$ref": "../defs.json#/$defs/keyed_hash"
+          }
+        },
+        "minProperties": 1,
+        "additionalProperties": false
+      }
+    },
     "refused": {
       "type": "array",
       "maxItems": 1000,
@@ -369,6 +394,52 @@
             "minItems": 1
           }
         }
+      }
+    },
+    {
+      "if": {
+        "required": [
+          "subject_hashes"
+        ]
+      },
+      "then": {
+        "properties": {
+          "chunk": {
+            "properties": {
+              "i": {
+                "const": 1
+              }
+            }
+          },
+          "plan_kind": {
+            "const": "erasure"
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "plan_kind": {
+            "const": "erasure"
+          },
+          "chunk": {
+            "properties": {
+              "i": {
+                "const": 1
+              }
+            }
+          }
+        },
+        "required": [
+          "plan_kind",
+          "chunk"
+        ]
+      },
+      "then": {
+        "required": [
+          "subject_hashes"
+        ]
       }
     }
   ],

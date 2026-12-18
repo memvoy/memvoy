@@ -44,5 +44,14 @@
     "mem0_entities": 2,
     "mem0_history": 7,
     "mem0_messages": 0
-  }
+  },
+  "subject_hashes": [
+    {
+      "agent_id": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+      "user_id": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
+    },
+    {
+      "user_id": "k1:TCbZB0wn2J7eWScMCsFLceBxsVI5UZ91R0svO6Y0gfU"
+    }
+  ]
 }
