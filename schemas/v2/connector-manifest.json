@@ -18,7 +18,11 @@
         "native_versions": {"type": "boolean"},
         "restore": {"type": "boolean"},
         "erase": {"type": "boolean"},
-        "multi_get": {"type": "boolean"}
+        "multi_get": {"type": "boolean"},
+        "credential_can_write": {
+          "description": "Whether the connector's own login could write to the store: true (pgvector: has_table_privilege INSERT, UPDATE or DELETE at connect; hosted Mem0: always), false (checked, read-only), absent (unknown: not checked, or an older connector). Memvoy never writes either way (DECISIONS 2026-12-18, ask 5dde7e4f A); true raises a standing notice (ask 5c940230 B).",
+          "type": "boolean"
+        }
       },
       "required": [
         "history",
