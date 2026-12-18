@@ -43,7 +43,7 @@ priority `spill`, then orphan spill files of dead processes are uploaded under t
 
 Several agent files (DECISIONS 2026-12-16 Identity Q3): one producer per file in use, each with its own
 token, hash key, sender thread and spill files, made on the first event of its agent (`get`). Exit,
-SIGTERM and `memvoy.flush()` cover all of them within one budget; status by agent: `statuses()`.
+SIGTERM and `memvoy.flush()` cover all of them within one budget; status by agent: `status()`.
 
 Fork, exit and serverless (design 9.8): a forked child drops every inherited producer and makes its own
 on its first event (new producer id, empty queue, new sender thread); the parent keeps its events. At exit
@@ -506,6 +506,21 @@ class Producer:
             full = len(self._queue) >= self._batch_events
         if full:
             self._wake.set()
+
+    def drop_one(self) -> None:
+        """Count an event that was never queued here: it takes a seq and is reported in
+        `batch.dropped` like one that found the queue full (an exact gap)."""
+        with self._lock:
+            if self._closing:
+                return
+            seq = self._next_seq
+            self._next_seq = seq + 1
+            dropped = self._caller_dropped
+            if dropped and dropped[-1][1] == seq - 1:
+                dropped[-1][1] = seq
+            else:
+                dropped.append([seq, seq])
+            self.dropped_total += 1
 
     # ---- lifecycle -------------------------------------------------------------------------------
 
@@ -1533,9 +1548,27 @@ def shutdown_all(timeout: float | None = None) -> None:
     _shutdown(producers(), timeout)
 
 
-def statuses() -> dict[str, dict[str, object]]:
-    """status() of every producer by agent: the agent file's name, or "" for the environment's."""
-    return {key or "": p.status() for key, p in _producers.items()}
+def status() -> dict[str, object]:
+    """For operators: `agents` maps each producer's agent (the agent file's name, or "" for the
+    environment's) to its status(); `unrouted` counts events of agents with no agent file when there
+    is no default file (several files, no MEMVOY_AGENT), each reported as a dropped seq (`drop_one`)."""
+    return {"agents": {key or "": p.status() for key, p in _producers.items()}, "unrouted": unrouted_total}
+
+
+unrouted_total = 0  # events not captured: no agent file for their agent and no default file
+
+
+def drop_unrouted(target: Settings) -> None:
+    """An event that has no producer of its own (several agent files, no default, its agent has none):
+    it is charged as a dropped seq to `target`'s producer (the first agent file by name), so the
+    platform records a gap instead of losing it silently. No name, content or hash is sent.
+    TODO(memvoy#135): report it as a ledgered per-process counter instead of a gap on another agent."""
+    global unrouted_total
+    with _create_lock:
+        unrouted_total += 1
+    p = get(target)
+    if p is not None:
+        p.drop_one()
 
 
 def _at_exit() -> None:

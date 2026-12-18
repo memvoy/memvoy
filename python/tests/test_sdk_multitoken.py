@@ -46,7 +46,7 @@ def env(tmp_path, monkeypatch):
     for k, v in e.items():
         monkeypatch.setenv(k, v)
     monkeypatch.setattr(_producer, "_producers", {})
-    monkeypatch.setattr(_events, "unrouted", 0)
+    monkeypatch.setattr(_producer, "unrouted_total", 0)
     _events._unrouted_logged.clear()
     _events._seen_runs.clear()
     _context._ignored_sources.clear()
@@ -180,7 +180,7 @@ def test_routing_picks_the_file_of_the_resolved_name(env, monkeypatch):
     with memvoy.agent(NOBODY):
         assert routed() == "support-bot"  # no file: the default, under its name
     assert _events.active("triage")[1] is not _events.active()[1]  # type: ignore[index]
-    assert _events.unrouted == 0
+    assert _producer.unrouted_total == 0
 
 
 def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
@@ -191,7 +191,8 @@ def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
         assert _events.active() is None and _events.active() is None
     assert _events.active(NOBODY) is None
     assert _events.active("triage") is not None
-    assert _events.unrouted == 4 and _events.capturing()
+    assert _producer.unrouted_total == 4 and _events.capturing()
+    assert _producer.status()["unrouted"] == 4
     warnings = [
         r.getMessage()
         for r in caplog.records
@@ -199,6 +200,29 @@ def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
     ]
     assert len(warnings) == 3  # once per source: unknown, context, store_arg
     assert NOBODY not in caplog.text
+
+
+def test_an_event_that_is_not_captured_reaches_the_platform_as_a_gap(env, collector, caplog):
+    """Review #134: with no default, an event whose agent has no file takes a dropped seq of the first
+    agent file's producer, so the collector records a gap; nothing of the event is sent."""
+    two_files(env, collector.url)
+    _config.load()
+    assert "set MEMVOY_AGENT to one of: support-bot, triage" in caplog.text
+    send("triage")
+    send()  # "unknown": no file
+    with memvoy.agent(NOBODY):
+        send(ref=NOBODY)
+    assert memvoy.flush(5.0)
+    by_token: dict[str, list[dict]] = {}
+    for b, h in zip(collector.batches, collector.headers, strict=True):
+        by_token.setdefault(h["Authorization"].removeprefix("Bearer "), []).append(b)
+    support = by_token[TOKEN]
+    assert [r for b in support for r in b["batch"].get("dropped", [])] == [[0, 1]]
+    assert all(not b["events"] for b in support)  # only the gap: no event, no name, no hash
+    assert [e["kind"] for b in by_token[TOKEN2] for e in b["events"]] == ["run.start", "memory.read"]
+    status = _producer.status()
+    assert status["unrouted"] == 2 and status["agents"]["support-bot"]["dropped"] == 2
+    assert NOBODY not in caplog.text and NOBODY not in str(collector.batches)
 
 
 def test_configure_agent_routes_events_with_no_other_name(env):
@@ -233,8 +257,9 @@ def test_each_agent_sends_with_its_own_token_name_and_hash_key(env, monkeypatch,
             assert e["ref"]["h"] == Hasher(parse_hash_key(key)).native("mem-1")
     ids = {b["producer"]["id"] for b in collector.batches}
     assert len(ids) == 2 and len(_producer.producers()) == 2
-    status = _producer.statuses()
-    assert set(status) == {"support-bot", "triage"} and status["triage"]["queued"] == 0
+    status = _producer.status()
+    assert set(status["agents"]) == {"support-bot", "triage"} and status["agents"]["triage"]["queued"] == 0
+    assert status["unrouted"] == 0
     assert "differs from the agent file" in caplog.text and NOBODY not in caplog.text
     assert TOKEN not in caplog.text and TOKEN2 not in caplog.text
 

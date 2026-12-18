@@ -137,14 +137,15 @@ def active(call_agent: str | None = None) -> tuple[Settings, Hasher] | None:
 
     With several agent files (`_config.Routing`) the agent is resolved first, since every file has its
     own hash key: its file's settings, else the default file's; with no default the event is not
-    captured (counted in `unrouted`, logged once by source), never sent under another agent's token."""
+    captured but reported as a dropped seq of the first agent file's producer (`_producer.drop_unrouted`,
+    logged once by source), never sent under another agent's token."""
     settings = _config.current()
     routing = settings.routing
     if routing is not None:
         name, source = _context.resolve_agent(call_agent, routing.name)
         routed = routing.agents.get(name) or routing.default
         if routed is None:
-            _unrouted(source)
+            _unrouted(source, routing)
             return None
         settings = routed
     if not settings.enabled or settings.hasher is None:
@@ -158,22 +159,21 @@ def capturing() -> bool:
     return settings.enabled or settings.routing is not None
 
 
-unrouted = 0  # events not captured: their agent has no agent file and there is no default file
 _unrouted_logged: set[str] = set()
 
 
-def _unrouted(source: str) -> None:
-    global unrouted
+def _unrouted(source: str, routing: _config.Routing) -> None:
     with _failures_lock:
-        unrouted += 1
         first = source not in _unrouted_logged
         _unrouted_logged.add(source)
-    if first:  # the source only: the name can be a user id or an email
+    if first:  # the source only: the name can be a user id or an email; file names are safe
         logger.warning(
-            "memvoy: agent name from %s has no agent file and there is no default (MEMVOY_AGENT); "
-            "its events are not captured (reported once)",
+            "memvoy: agent name from %s has no agent file and there is no default; its events are "
+            "reported as dropped, not captured; set MEMVOY_AGENT to one of: %s (reported once)",
             source,
+            ", ".join(routing.agents),
         )
+    _producer.drop_unrouted(next(iter(routing.agents.values())))
 
 
 def emit(
