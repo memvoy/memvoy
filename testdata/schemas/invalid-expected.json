@@ -214,7 +214,7 @@
   "ledger/plan.verify/invalid-restored-as-on-pending.json": {"json_path": "$.items[0]", "validator": "not"},
   "ledger/plan.verify/invalid-remaining-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"},
   "ledger/plan.create/invalid-delete-with-from-version.json": {"json_path": "$.items[0]", "validator": "not"},
-  "ledger/plan.create/invalid-refused-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"},
   "ledger/plan.create/invalid-refused-free-reason.json": {"json_path": "$.refused[0].reason", "validator": "enum"},
-  "ledger/plan.create/invalid-derived-with-text.json": {"json_path": "$.derived[0]", "validator": "additionalProperties"}
+  "ledger/plan.create/invalid-derived-with-text.json": {"json_path": "$.derived[0]", "validator": "additionalProperties"},
+  "ledger/plan.create/invalid-counts-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"}
 }
