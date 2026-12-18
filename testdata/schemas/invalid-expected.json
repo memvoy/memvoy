@@ -195,5 +195,6 @@
   "events/write.expect/invalid-supersedes-on-erase.json": {"json_path": "$.op", "validator": "const"},
   "command/invalid-restore-as-over-live.json": {"json_path": "$.steps[0].expect.current_content_hash", "validator": "const"},
   "command/invalid-restore-as-without-scope.json": {"json_path": "$.steps[0]", "validator": "required"},
-  "command/invalid-restore-as-on-erase.json": {"json_path": "$.steps[0]", "validator": "not"}
+  "command/invalid-restore-as-on-erase.json": {"json_path": "$.steps[0]", "validator": "not"},
+  "command/invalid-scope-without-restore-as.json": {"json_path": "$.steps[0]", "validator": "required"}
 }
