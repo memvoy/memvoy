@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.reject.json",
+  "title": "command.reject (design 14.4): written only by the server producer; an executor refused a command before running it",
+  "$comment": "Criterion 14: every rejection is ledgered, not only logged (design 14.7). reason: the executor loop's checks (design 14.6); unknown_key: key_name not pinned; malformed: the command does not match command.json.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.reject"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "executor": {
+      "type": "string",
+      "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "reason": {
+      "enum": [
+        "bad_signature",
+        "unknown_key",
+        "wrong_audience",
+        "expired",
+        "replayed",
+        "nonce_reuse",
+        "policy",
+        "malformed"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "executor",
+    "reason"
+  ],
+  "additionalProperties": false
+}

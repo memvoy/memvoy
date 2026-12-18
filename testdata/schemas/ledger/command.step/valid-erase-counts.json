@@ -1,0 +1,13 @@
+{
+  "kind": "command.step",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "step": 2,
+  "op": "erase",
+  "state": "done",
+  "counts": {
+    "memories": 3,
+    "mem0_entities": 2,
+    "mem0_history": 7,
+    "mem0_messages": 0
+  }
+}

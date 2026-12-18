@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.approve.json",
+  "title": "command.approve (design 14.4): written only by the server producer; an Admin approved a command",
+  "$comment": "Self-approval is a setting (commands.admin_self_approve, design 14.3); the entry is the same either way.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.approve"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "reason_code": {
+      "$ref": "../defs.json#/$defs/reason_code"
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "actor",
+    "reason_code",
+    "request_id"
+  ],
+  "additionalProperties": false
+}

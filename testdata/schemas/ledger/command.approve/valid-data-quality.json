@@ -1,0 +1,10 @@
+{
+  "kind": "command.approve",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "actor": {
+    "type": "user",
+    "id": "01JF2Y9A1B2C3D4E5F6G7H8J9K"
+  },
+  "reason_code": "data_quality",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}

@@ -1,0 +1,67 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.create.json",
+  "title": "command.create (design 14.4): written only by the server producer; a person requested a command (dry run done, pending approval)",
+  "$comment": "No step contents: native ids are personal data and stay in the command row (redactable, F16). plan_hash binds the dry-run plan the requester saw; steps counts them.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.create"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "command_kind": {
+      "enum": [
+        "ping",
+        "restore",
+        "erase",
+        "redact",
+        "merge",
+        "relink"
+      ]
+    },
+    "aud": {
+      "type": "string",
+      "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "plan_hash": {
+      "$ref": "../defs.json#/$defs/sha256_hex"
+    },
+    "steps": {
+      "$ref": "../defs.json#/$defs/uint53",
+      "minimum": 1,
+      "maximum": 10000
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "command_kind",
+    "aud",
+    "plan_hash",
+    "steps",
+    "actor",
+    "request_id"
+  ],
+  "additionalProperties": false
+}

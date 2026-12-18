@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.fail.json",
+  "title": "command.fail (design 14.4): written only by the server producer; a step failed and the command stopped",
+  "$comment": "Resumable (design 14.4): a later lease re-checks each step's precondition. step and code repeat the failing command.step.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.fail"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "step": {
+      "$ref": "../defs.json#/$defs/uint53",
+      "minimum": 1
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "step",
+    "code"
+  ],
+  "additionalProperties": false
+}

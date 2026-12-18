@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.cancel.json",
+  "title": "command.cancel (design 14.4): written only by the server producer; a person cancelled a command before it ran",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.cancel"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "actor",
+    "request_id"
+  ],
+  "additionalProperties": false
+}

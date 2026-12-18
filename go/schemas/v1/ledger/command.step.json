@@ -1,0 +1,91 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.step.json",
+  "title": "command.step (design 14.4): written only by the server producer; the executor reported one step",
+  "$comment": "Idempotent per (command_id, step): a repeat report is not ledgered again (design 14.7). done with already: the target already held expect.after_content_hash (resume after a crash), nothing written. failed needs a code (e.g. changed_since_plan: the precondition did not hold, design 14.5; the command then fails). memory: the Memvoy memory the step targeted, when there is one. counts: per-part totals (e.g. erase/probe rows per side copy), never ids or text.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.step"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "step": {
+      "$ref": "../defs.json#/$defs/uint53",
+      "minimum": 1
+    },
+    "op": {
+      "enum": [
+        "ping",
+        "restore",
+        "erase",
+        "probe",
+        "redact",
+        "merge",
+        "relink"
+      ]
+    },
+    "state": {
+      "enum": [
+        "done",
+        "failed"
+      ]
+    },
+    "already": {
+      "type": "boolean"
+    },
+    "code": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9_]{0,63}$"
+    },
+    "memory": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "counts": {
+      "type": "object",
+      "propertyNames": {
+        "$ref": "../defs.json#/$defs/key_name"
+      },
+      "additionalProperties": {
+        "$ref": "../defs.json#/$defs/uint53"
+      },
+      "maxProperties": 16
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "step",
+    "op",
+    "state"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "state": {
+        "const": "failed"
+      }
+    },
+    "required": [
+      "state"
+    ]
+  },
+  "then": {
+    "required": [
+      "code"
+    ],
+    "not": {
+      "required": [
+        "already"
+      ]
+    }
+  },
+  "else": {
+    "not": {
+      "required": [
+        "code"
+      ]
+    }
+  }
+}
