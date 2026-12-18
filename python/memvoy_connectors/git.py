@@ -151,8 +151,6 @@ class GitConnector(Connector):
             read_events=False,
             history_purge=False,
             native_versions=True,
-            restore=False,
-            erase=False,
             multi_get=False,
         )
 

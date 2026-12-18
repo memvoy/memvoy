@@ -32,10 +32,8 @@ class Capabilities:
     history: History
     change_detection: ChangeDetection
     read_events: bool  # the store itself logs reads (rare)
-    history_purge: bool  # erase() can purge history rows
+    history_purge: bool  # the store's own delete also purges its history rows
     native_versions: bool  # the store has version ids (git sha, graph uuid)
-    restore: bool  # restore() supported (F5)
-    erase: bool  # erase() supported (F16)
     multi_get: bool  # get_many() batching for the Content API
     # Whether the read credential could write to the store, though Memvoy never writes with it (the
     # platform shows a standing notice with the one-line fix). None = not known yet or not checkable:
@@ -51,7 +49,7 @@ class SideCopy:
 
     name: str  # short label, unique per connector: [a-z][a-z0-9_]{0,31}
     readable: bool  # this connector reads it (ids and keyed hashes only)
-    checked: bool  # the connector's erase helpers erase it and re-check it
+    checked: bool  # the connector's read-only probe re-checks it after the customer applies a deletion
 
 
 @dataclass(frozen=True)
@@ -157,7 +155,6 @@ class Connector(ABC):
     connector_version: ClassVar[str] = "0.1.0"
     store_lib: ClassVar[str | None] = None
     credentials_read: ClassVar[str | None] = None  # human-readable access description, never a secret
-    credentials_write: ClassVar[str | None] = None
     limits: ClassVar[Mapping[str, int]] = {}
     ids_over_cap: int = 0  # observe_ids hints over OBSERVE_MAX, not read (the host may report the count)
 
@@ -333,10 +330,7 @@ class Connector(ABC):
         if copies is not None:
             out["side_copies"] = [asdict(c) for c in copies]
         if self.credentials_read is not None:
-            creds = {"read": self.credentials_read}
-            if self.credentials_write is not None:
-                creds["write"] = self.credentials_write
-            out["credentials"] = creds
+            out["credentials"] = {"read": self.credentials_read}
         if self.limits:
             out["limits"] = dict(self.limits)
         return out

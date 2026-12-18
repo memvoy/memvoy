@@ -172,8 +172,6 @@ class Mem0PgvectorConnector(Connector):
             read_events=False,
             history_purge=False,
             native_versions=False,
-            restore=False,
-            erase=False,
             multi_get=True,
             credential_can_write=self._credential_can_write(),
         )

@@ -165,6 +165,11 @@ def test_mem0_connectors_declare_side_copies(tmp_path):
         return {s.name: s.readable for s in c.side_copies()}  # type: ignore[attr-defined]
 
     assert readable(hosted) == {"entities": False, "history": True, "messages": False}
+    git = memvoy_connectors.load("git")({"url": "https://example.invalid/r.git"}, {}, HASHER)
+    for c in (pg, hosted, git):  # memvoy#123: a connector asks for no write access
+        manifest = c.manifest()
+        assert not {"restore", "erase"} & set(manifest["capabilities"])  # type: ignore[arg-type]
+        assert "write" not in manifest.get("credentials", {})  # type: ignore[operator]
     assert hosted.manifest()["capabilities"]["credential_can_write"] is True  # type: ignore[index]
     assert "credential_can_write" not in pg.manifest()["capabilities"]  # type: ignore[operator]  # not connected
     assert readable(pg) == {"entities": True, "history": False, "messages": False}  # no history file
