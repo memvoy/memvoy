@@ -222,5 +222,7 @@
   "view-grant/invalid-plan-verify-memory-target.json": {"json_path": "$.target", "validator": "required"},
   "view-grant/invalid-plan-verify-uppercase-hash.json": {"json_path": "$.target", "validator": "oneOf"},
   "view-grant/invalid-plan-verify-without-run.json": {"json_path": "$.target", "validator": "oneOf"},
-  "view-grant/invalid-plan-target-for-memory-content.json": {"json_path": "$.target", "validator": "not"}
+  "view-grant/invalid-plan-target-for-memory-content.json": {"json_path": "$.target", "validator": "not"},
+  "view-grant/invalid-jobs-role-memory-content.json": {"json_path": "$.purpose", "validator": "const"},
+  "view-grant/invalid-plan-verify-with-expect.json": {"json_path": "$", "validator": "not"}
 }

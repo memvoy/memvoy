@@ -1,0 +1,23 @@
+{
+  "v": 1,
+  "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+  "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+  "sub": "01JF2Y7A1B2C3D4E5F6G7H8J9K",
+  "role": "jobs",
+  "purpose": "memory_content",
+  "target": {
+    "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+    "native_id": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
+    "version_id": "01JF3QA1B2C3D4E5F6G7H8J9KM",
+    "native_version_ref": null,
+    "connector_id": "mem0-pg"
+  },
+  "expect": {
+    "version_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+    "read_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"
+  },
+  "iat": "2026-12-15T10:02:00Z",
+  "exp": "2026-12-15T10:03:00Z",
+  "nonce": "AgICAgICAgICAgICAgICAg",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}
