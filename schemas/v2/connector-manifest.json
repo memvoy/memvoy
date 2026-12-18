@@ -14,7 +14,7 @@
         "history": {"enum": ["full", "partial", "none"]},
         "change_detection": {"enum": ["stream", "poll_updated_at", "poll_diff", "git"]},
         "read_events": {"type": "boolean"},
-        "history_purge": {"type": "boolean"},
+        "history_purge": {"description": "The store's own delete also purges its history rows (Mem0: a delete leaves its history rows unless the store does this). Not something Memvoy does: Memvoy never writes (DECISIONS 2026-12-18, ask 5dde7e4f A).", "type": "boolean"},
         "native_versions": {"type": "boolean"},
         "restore": {"description": "Deprecated: Memvoy never writes to a store (DECISIONS 2026-12-18, ask 5dde7e4f A). Omit it, or false; kept only so older manifests still validate.", "type": "boolean"},
         "erase": {"description": "Deprecated: Memvoy never writes to a store (DECISIONS 2026-12-18, ask 5dde7e4f A). Omit it, or false; kept only so older manifests still validate.", "type": "boolean"},
