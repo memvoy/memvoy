@@ -1,0 +1,39 @@
+{
+  "seq": 901,
+  "kind": "store.observed",
+  "ts": "2026-12-12T15:03:00.000000Z",
+  "store": {
+    "kind": "mem0",
+    "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+  },
+  "scope": {
+    "user_id": "01VVHED4BVGQYQBRZ2G65VHVJN"
+  },
+  "est_count": 1200,
+  "manifest": {
+    "kind": "mem0",
+    "connector_version": "1.0.0",
+    "store_lib": "mem0ai>=2,<3",
+    "backend": "pgvector",
+    "capabilities": {
+      "history": "partial",
+      "change_detection": "poll_updated_at",
+      "read_events": false,
+      "history_purge": true,
+      "native_versions": false,
+      "restore": true,
+      "erase": true,
+      "multi_get": true
+    },
+    "credentials": {
+      "read": "postgres SELECT-only role",
+      "write": "postgres role with UPDATE/DELETE + history file rw + embedding API key"
+    },
+    "limits": {
+      "poll_interval_s": 60,
+      "reconcile_interval_s": 86400,
+      "max_rows_per_s": 2000
+    }
+  },
+  "connector_id": "0prod-mem0"
+}

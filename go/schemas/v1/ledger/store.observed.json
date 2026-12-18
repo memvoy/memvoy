@@ -9,7 +9,11 @@
     "store": {"$ref": "../defs.json#/$defs/store"},
     "scope": {"$ref": "../defs.json#/$defs/ledger_scope"},
     "est_count": {"oneOf": [{"$ref": "../defs.json#/$defs/uint53"}, {"type": "null"}]},
-    "manifest": {"$ref": "../connector-manifest.json"}
+    "manifest": {"$ref": "../connector-manifest.json"},
+    "connector_id": {
+      "$ref": "../defs.json#/$defs/connector_id",
+      "description": "The memvoy-data connector instance that observed the store (its config id). Stamped by memvoy-data's host, not by connectors; optional, for older data planes. The platform keeps it per store so the Content API knows which connector to ask (platform#159)."
+    }
   },
   "required": ["kind", "seq", "ts", "store"],
   "unevaluatedProperties": false
