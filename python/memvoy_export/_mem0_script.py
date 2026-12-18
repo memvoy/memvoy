@@ -32,7 +32,9 @@ copy's items, plus the rows in the erasure's subject scopes (`subjects`), go in 
 selections the read-only probes count (`memvoy_connectors.mem0_probe`), so verify reads exactly what the
 script removed: the entity table through Mem0's own Postgres pool, and the history file through Mem0's own
 SQLite connection. A memory id whose memory is still there (and not deleted by this script) is skipped:
-its side copies go only with it. A purge prints the rows it removed (or would remove), never their text.
+its own rows are kept, while the subject rows of that side copy are still purged with the other items. A
+purge prints the rows it removed (or would remove), never their text. Mem0's own logger stays quiet unless
+--debug, since its error logs can quote text.
 """
 
 from __future__ import annotations
@@ -90,6 +92,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import logging
 import sys
 
 PLAN_ID = {plan_id_literal}
@@ -338,7 +341,8 @@ def purge(store, apply, gone, debug=False):
             if item.get("state") == "applied":
                 results[item["n"]] = "already applied (checked at export)", True
             elif memory_id and memory_id not in gone and store.get(memory_id) is not None:
-                results[item["n"]] = "skipped: the memory is still there (its side copies go with it)", False
+                kept = "skipped: the memory is still there, so its own rows are kept"
+                results[item["n"]] = kept + ("; subject rows are purged" if SUBJECTS else ""), False
             else:
                 todo.append(item)
         if todo:
@@ -365,7 +369,18 @@ def main(argv=None, store=None):
     if STORE != "mem0_platform":
         parser.add_argument("--config", help="your agent's Mem0 config, JSON or YAML")
     args = parser.parse_args(argv)
-    store = store or open_store(args)
+    # Mem0 logs store errors and the text it writes: quiet unless --debug, as this script's own output.
+    mem0_log = logging.getLogger("mem0")
+    level = mem0_log.level
+    if not args.debug:
+        mem0_log.setLevel(logging.CRITICAL)
+    try:
+        return _apply(args, store or open_store(args))
+    finally:
+        mem0_log.setLevel(level)
+
+
+def _apply(args, store):
     ok = True
     gone = set()
     print(f"Memvoy plan {PLAN_ID}: {len(ITEMS)} item(s), {'APPLY' if args.apply else 'dry run'}")
@@ -377,7 +392,7 @@ def main(argv=None, store=None):
         except Exception as exc:
             outcome, good = _failed(exc, args.debug)
         if item["op"] == "delete" and good:
-            gone.add(item["native_id"])
+            gone.add(item["native_id"].lower())  # purge_side ids are lower-case UUIDs
         ok = ok and good
         print(f"item {item['n']} {item['op']}: {outcome}")
     for item, outcome, good in purge(store, args.apply, gone, args.debug):

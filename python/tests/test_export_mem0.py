@@ -344,7 +344,8 @@ def test_side_copies_are_purged_after_the_deletes_one_transaction_per_side(capsy
         "item 2 purge_side entities: would purge 3 entities row(s), one transaction for 1 item(s)",
         "item 3 purge_side history: would purge 5 history row(s), one transaction for 2 item(s)",
         "item 4 purge_side history: would purge 5 history row(s), one transaction for 2 item(s)",
-        "item 5 purge_side history: skipped: the memory is still there (its side copies go with it)",
+        "item 5 purge_side history: skipped: the memory is still there, so its own rows are kept; "
+        "subject rows are purged",
         "item 6 purge_side messages: would purge 2 messages row(s), one transaction for 1 item(s)",
     ]
     assert fake.calls == [] and all(not apply for *_, apply in fake.purged)
@@ -405,3 +406,26 @@ def test_purges_are_for_self_hosted_mem0_and_subjects_only_go_with_them():
     script = load(mem0_pgvector.script("python", PLAN, [delete], subjects=[{"user_id": "alice"}]))
     assert script["SUBJECTS"] == [] and script["SIDE_SQL"] == {}  # never written without a purge
     assert "alice" not in mem0_pgvector.script("python", PLAN, [delete], subjects=[{"user_id": "alice"}])
+
+
+def test_an_upper_case_delete_id_is_gone_in_a_dry_run_and_mem0_stays_quiet(capsys):
+    import logging
+
+    class AnyCase(PurgingMemory):
+        def get(self, memory_id: str) -> dict[str, Any] | None:
+            return super().get(memory_id.lower())  # as Mem0 on pgvector: ids are uuid values
+
+    fake = AnyCase()
+    about = fake.put("about alice", user_id="alice")
+    items = [
+        {"n": 1, "op": "delete", "native_id": about.upper(), "md5": md5("about alice")},
+        {"n": 2, "op": "purge_side", "native_id": about, "side": "history"},
+    ]
+    script = load(mem0_pgvector.script("python", PLAN, items))
+    store = purging_store(script, fake)
+    seen = []
+    store.purge = lambda side, ids, apply: seen.append(logging.getLogger("mem0").level) or 5
+    assert script["main"]([], store=store) == 0
+    assert "item 2 purge_side history: would purge 5 history row(s)" in capsys.readouterr().out
+    assert seen == [logging.CRITICAL]  # Mem0's own error logs can quote text
+    assert logging.getLogger("mem0").level != logging.CRITICAL  # restored after the run
