@@ -1,0 +1,10 @@
+{
+  "kind": "audit.plan_subjects",
+  "actor": {
+    "type": "user",
+    "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
+  },
+  "role": "admin",
+  "result": "denied",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}

@@ -245,5 +245,19 @@
   "view-grant/invalid-plan-export-duplicate-subject.json": {"json_path": "$.target", "validator": "oneOf"},
   "ledger/plan.create/invalid-duplicate-subject.json": {"json_path": "$.subject_hashes", "validator": "uniqueItems"},
   "ledger/plan.create/invalid-empty-scope.json": {"json_path": "$.subject_hashes[0]", "validator": "minProperties"},
-  "ledger/plan.create/invalid-flat-subject.json": {"json_path": "$.subject_hashes[0]", "validator": "additionalProperties"}
+  "ledger/plan.create/invalid-flat-subject.json": {"json_path": "$.subject_hashes[0]", "validator": "additionalProperties"},
+  "events/audit/invalid-plan-subjects-value.json": {"json_path": "$", "validator": "additionalProperties"},
+  "events/audit/invalid-plan-subjects-ok-without-count.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-plan-subjects-ok-operator.json": {"json_path": "$.role", "validator": "const"},
+  "events/audit/invalid-plan-subjects-21-scopes.json": {"json_path": "$.subject_scopes", "validator": "maximum"},
+  "events/audit/invalid-subject-scopes-on-export.json": {"json_path": "$", "validator": "not"},
+  "ledger/audit/invalid-plan-subjects-value.json": {"json_path": "$", "validator": "additionalProperties"},
+  "ledger/audit/invalid-plan-subjects-ok-without-count.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-plan-subjects-ok-operator.json": {"json_path": "$.role", "validator": "const"},
+  "ledger/audit/invalid-plan-subjects-21-scopes.json": {"json_path": "$.subject_scopes", "validator": "maximum"},
+  "ledger/audit/invalid-subject-scopes-on-export.json": {"json_path": "$", "validator": "not"},
+  "events/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"}
 }
