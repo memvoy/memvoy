@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import sqlite3
 import uuid
 from collections.abc import Iterator, Mapping
 from typing import Any
@@ -814,3 +815,83 @@ def test_the_entity_probe_selects_a_subjects_entities(harness):
     missing = harness.connector(collection_name="no_such_collection").probe([], ALPHA)
     assert missing["entities"].error_class == "SideStoreMissing"  # never "absent" (verified)
     harness.admin("DROP TABLE {table}_entities")
+
+
+# ---- the customer's rollback script against a real Mem0 (plan and prove S3) --------------------------
+
+
+def test_the_export_script_rolls_back_a_real_mem0(harness, capsys):
+    import hashlib
+
+    from memvoy_export import mem0_pgvector as export
+
+    def md5(text: str) -> str:
+        return hashlib.md5(text.encode()).hexdigest()  # noqa: S324 - Mem0's own hash
+
+    scope = {"user_id": "alpha"}
+    old, new = f"{CANARY} likes tea", f"{CANARY} likes coffee"
+    updated = harness.write(old, scope)
+    harness.update(updated, new)
+    deleted = harness.write(f"{CANARY} was deleted", scope)
+    harness.delete(deleted)
+    wrong = harness.write(f"{CANARY} a wrong fact", scope)
+    changed = harness.write(f"{CANARY} as planned", scope)
+    c = harness.connector()
+
+    def add_ref(native_id: str) -> str:
+        with sqlite3.connect(harness.history) as conn:
+            (ref,) = conn.execute(
+                "SELECT id FROM history WHERE memory_id = ? AND event = 'ADD'", (native_id,)
+            ).fetchone()
+        return str(ref)
+
+    # What the data plane does: read the old text and the current record, check them, then generate.
+    items = [
+        {
+            "n": 1,
+            "op": "update",
+            "native_id": updated,
+            "text": c.get_version(updated, add_ref(updated)).text,  # type: ignore[union-attr]
+            "md5": md5(c.get(updated).text),  # type: ignore[union-attr]
+        },
+        {
+            "n": 2,
+            "op": "recreate",
+            "native_id": deleted,
+            "text": c.get_version(deleted, add_ref(deleted)).text,  # type: ignore[union-attr]
+            "scope": scope,
+        },
+        {"n": 3, "op": "delete", "native_id": wrong, "md5": md5(c.get(wrong).text)},  # type: ignore[union-attr]
+        {"n": 4, "op": "delete", "native_id": changed, "md5": md5(f"{CANARY} as planned")},
+    ]
+    harness.update(changed, f"{CANARY} newer than the plan")  # the agent writes after the export
+    namespace: dict[str, Any] = {"__name__": "memvoy_plan"}
+    exec(compile(export.script("python", "01JF3Q8M2N4P6R8T0V2X4Z6B8F", items), "plan.py", "exec"), namespace)  # noqa: S102
+    store = namespace["OssStore"](harness.memory)  # the customer's own Memory
+    assert namespace["main"](["--apply"], store=store) == 1  # item 4 skipped
+    out = capsys.readouterr().out
+    assert "item 4 delete: skipped: the memory changed since the plan" in out and CANARY not in out
+
+    # Prove it read-only, as verify will.
+    assert c.get(updated).text == old  # type: ignore[union-attr]
+    assert c.get(wrong) is None and c.get(deleted) is None
+    assert c.get(changed).text == f"{CANARY} newer than the plan"  # type: ignore[union-attr]
+    recreated = [
+        r
+        for r in harness.memory.get_all(filters=scope, top_k=100)["results"]
+        if r["memory"] == items[1]["text"]
+    ]
+    assert len(recreated) == 1 and recreated[0]["id"] != deleted
+    assert f"recreated as {recreated[0]['id']}" in out
+    assert namespace["main"](["--apply"], store=store) == 1  # a re-run adds nothing
+    assert "item 2 recreate: already applied" in capsys.readouterr().out
+    assert (
+        len(
+            [
+                r
+                for r in harness.memory.get_all(filters=scope, top_k=100)["results"]
+                if r["memory"] == items[1]["text"]
+            ]
+        )
+        == 1
+    )

@@ -1,5 +1,5 @@
 """Side-copy statements for a self-hosted Mem0 2.2.1 (pgvector + history file): templates for the
-customer's export script (S3). Never executed by Memvoy.
+customer's export script (S3), and `script()`, the export itself. Never executed by Memvoy.
 
 Mem0's own `delete` removes the collection row but leaves the memory's text in its side copies
 (`memvoy_connectors.mem0_probe`). These statements remove what the probes count, with the same WHERE
@@ -23,6 +23,7 @@ from memvoy_connectors.mem0_probe import (
     history_selections,
     messages_selections,
 )
+from memvoy_export import _mem0_script
 
 # The links left once the selected ids are dropped.
 _REST = (
@@ -50,4 +51,12 @@ def messages_deletes(subject: Sequence[Mapping[str, str]]) -> list[tuple[str, li
     return [(f"DELETE FROM messages WHERE {where}", params) for where, params in messages_selections(subject)]
 
 
-__all__ = ["ENTITY_DELETE", "ENTITY_UNLINK", "history_deletes", "messages_deletes"]
+def script(fmt: str, plan_id: str, items: Sequence[Mapping[str, object]]) -> str:
+    """The customer's script for a rollback of this store (`memvoy_export._mem0_script`). fmt "python"
+    only; anything else raises ValueError("format_not_supported")."""
+    if fmt != "python":
+        raise ValueError("format_not_supported")
+    return _mem0_script.script("mem0_pgvector", plan_id, items)
+
+
+__all__ = ["ENTITY_DELETE", "ENTITY_UNLINK", "history_deletes", "messages_deletes", "script"]
