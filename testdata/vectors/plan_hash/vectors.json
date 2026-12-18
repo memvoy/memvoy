@@ -166,6 +166,90 @@
    ],
    "jcs": "{\"counts\":{\"mem0\":1,\"mem0_entities\":2,\"mem0_history\":7,\"mem0_messages\":0},\"derived\":[{\"confidence\":\"exact\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\"}],\"expires_at\":\"2026-12-25T10:00:00Z\",\"items\":[{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":1,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":2,\"op\":\"purge_side\",\"side\":\"history\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":3,\"op\":\"purge_side\",\"side\":\"entities\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\",\"n\":4,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"}],\"plan_kind\":\"erasure\",\"refused\":[{\"memory\":\"01JF5M4A1B2C3D4E5F6G7H8J9K\",\"reason\":\"erased\"},{\"memory\":\"01JF5M8A1B2C3D4E5F6G7H8J9K\",\"reason\":\"stub\"}]}",
    "plan_hash": "0e7118f17882444a8a228fd21c2fb9c62794d167417f928ccebf23a8043844b1"
+  },
+  {
+   "name": "two chunks, the second only refused (items [])",
+   "entries": [
+    {
+     "kind": "plan.create",
+     "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+     "plan_kind": "rollback",
+     "plan_hash": "e224d2d328ee350e12653bed11f6969bcbd4b01bf01b0323f4e32ab47b58e27b",
+     "actor": {
+      "type": "user",
+      "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
+     },
+     "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+     "expires_at": "2026-12-25T10:00:00Z",
+     "chunk": {
+      "i": 1,
+      "of": 2
+     },
+     "items": [
+      {
+       "n": 1,
+       "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+       "op": "update",
+       "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q",
+       "from_version": "01JF5V0A1B2C3D4E5F6G7H8J9K",
+       "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+      },
+      {
+       "n": 2,
+       "memory": "01JF5M1A1B2C3D4E5F6G7H8J9K",
+       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+       "op": "recreate",
+       "expect_content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+       "from_version": "01JF5V1A1B2C3D4E5F6G7H8J9K",
+       "from_content_hash": "absent"
+      },
+      {
+       "n": 3,
+       "memory": "01JF5M3A1B2C3D4E5F6G7H8J9K",
+       "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+       "op": "delete",
+       "expect_content_hash": "absent",
+       "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+      }
+     ],
+     "derived": [
+      {
+       "memory": "01JF5M6A1B2C3D4E5F6G7H8J9K",
+       "confidence": "inferred"
+      }
+     ]
+    },
+    {
+     "kind": "plan.create",
+     "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+     "plan_kind": "rollback",
+     "plan_hash": "e224d2d328ee350e12653bed11f6969bcbd4b01bf01b0323f4e32ab47b58e27b",
+     "actor": {
+      "type": "user",
+      "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
+     },
+     "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+     "expires_at": "2026-12-25T10:00:00Z",
+     "chunk": {
+      "i": 2,
+      "of": 2
+     },
+     "items": [],
+     "refused": [
+      {
+       "memory": "01JF5M4A1B2C3D4E5F6G7H8J9K",
+       "reason": "order_uncertain"
+      },
+      {
+       "memory": "01JF5M5A1B2C3D4E5F6G7H8J9K",
+       "reason": "no_history"
+      }
+     ]
+    }
+   ],
+   "jcs": "{\"counts\":{},\"derived\":[{\"confidence\":\"inferred\",\"memory\":\"01JF5M6A1B2C3D4E5F6G7H8J9K\"}],\"expires_at\":\"2026-12-25T10:00:00Z\",\"items\":[{\"expect_content_hash\":\"k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"from_version\":\"01JF5V0A1B2C3D4E5F6G7H8J9K\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":1,\"op\":\"update\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"from_content_hash\":\"absent\",\"from_version\":\"01JF5V1A1B2C3D4E5F6G7H8J9K\",\"memory\":\"01JF5M1A1B2C3D4E5F6G7H8J9K\",\"n\":2,\"op\":\"recreate\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M3A1B2C3D4E5F6G7H8J9K\",\"n\":3,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"}],\"plan_kind\":\"rollback\",\"refused\":[{\"memory\":\"01JF5M4A1B2C3D4E5F6G7H8J9K\",\"reason\":\"order_uncertain\"},{\"memory\":\"01JF5M5A1B2C3D4E5F6G7H8J9K\",\"reason\":\"no_history\"}]}",
+   "plan_hash": "e224d2d328ee350e12653bed11f6969bcbd4b01bf01b0323f4e32ab47b58e27b"
   }
  ]
 }
