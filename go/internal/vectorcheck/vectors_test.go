@@ -581,6 +581,7 @@ func TestPlanHash(t *testing.T) {
 		Counts    json.RawMessage     `json:"counts"`
 		Refused   []json.RawMessage   `json:"refused"`
 		Derived   []json.RawMessage   `json:"derived"`
+		Subjects  json.RawMessage     `json:"subjects"`
 	}
 	var v struct {
 		Cases []struct {
@@ -623,8 +624,12 @@ func TestPlanHash(t *testing.T) {
 		if len(counts) == 0 {
 			counts = json.RawMessage("{}")
 		}
-		p, err := json.Marshal(map[string]any{"plan_kind": chunks[0].PlanKind, "expires_at": chunks[0].ExpiresAt,
-			"items": raw, "counts": counts, "refused": refused, "derived": derived})
+		obj := map[string]any{"plan_kind": chunks[0].PlanKind, "expires_at": chunks[0].ExpiresAt,
+			"items": raw, "counts": counts, "refused": refused, "derived": derived}
+		if len(chunks[0].Subjects) > 0 {
+			obj["subjects"] = chunks[0].Subjects
+		}
+		p, err := json.Marshal(obj)
 		if err != nil {
 			t.Fatal(err)
 		}

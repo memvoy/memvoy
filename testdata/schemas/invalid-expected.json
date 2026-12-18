@@ -230,5 +230,11 @@
   "view-grant/invalid-plan-export-verify-target.json": {"json_path": "$.target", "validator": "required"},
   "view-grant/invalid-plan-verify-export-target.json": {"json_path": "$.target", "validator": "required"},
   "view-grant/invalid-plan-export-unknown-format.json": {"json_path": "$.target", "validator": "oneOf"},
-  "view-grant/invalid-plan-export-with-expect.json": {"json_path": "$", "validator": "not"}
+  "view-grant/invalid-plan-export-with-expect.json": {"json_path": "$", "validator": "not"},
+  "ledger/plan.create/invalid-subjects-on-rollback.json": {"json_path": "$.plan_kind", "validator": "const"},
+  "ledger/plan.create/invalid-subjects-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"},
+  "ledger/plan.create/invalid-erasure-without-subjects.json": {"json_path": "$", "validator": "required"},
+  "ledger/plan.create/invalid-subject-bad-key.json": {"json_path": "$.subjects[0].key", "validator": "enum"},
+  "ledger/plan.create/invalid-subject-value.json": {"json_path": "$.subjects[0].hash", "validator": "pattern"},
+  "view-grant/invalid-plan-export-subject-value.json": {"json_path": "$.target", "validator": "oneOf"}
 }

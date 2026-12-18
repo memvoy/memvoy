@@ -22,5 +22,15 @@
       "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q",
       "from_content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
     }
+  ],
+  "subjects": [
+    {
+      "key": "agent_id",
+      "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+    },
+    {
+      "key": "user_id",
+      "hash": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
+    }
   ]
 }
