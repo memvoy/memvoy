@@ -1,0 +1,22 @@
+{
+  "kind": "mem0",
+  "connector_version": "1.0.0",
+  "store_lib": "mem0ai>=2,<3",
+  "backend": "pgvector",
+  "capabilities": {
+    "history": "partial",
+    "change_detection": "poll_updated_at",
+    "read_events": false,
+    "history_purge": true,
+    "native_versions": false,
+    "multi_get": true
+  },
+  "credentials": {
+    "read": "postgres role with SELECT only, default_transaction_read_only on"
+  },
+  "limits": {
+    "poll_interval_s": 60,
+    "reconcile_interval_s": 86400,
+    "max_rows_per_s": 2000
+  }
+}
