@@ -245,6 +245,9 @@ class Mem0PlatformConnector(Connector):
             restore=False,
             erase=False,
             multi_get=False,
+            # Mem0 documents no read-only API key (project READER is a member role, not a key scope), so
+            # the key is taken as able to write; the client's route allowlist keeps Memvoy to reads.
+            credential_can_write=True,
         )
 
     def side_copies(self) -> Sequence[SideCopy]:

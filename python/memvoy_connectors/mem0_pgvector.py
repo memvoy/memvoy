@@ -149,6 +149,8 @@ class Mem0PgvectorConnector(Connector):
     limits = {"poll_interval_s": 60, "reconcile_interval_s": 300, "max_rows_per_s": 2000}
 
     _conn: psycopg.Connection[Any] | None = None
+    _can_write: bool | None = None  # checked on each new connection; None until then or on a check error
+    _sent_can_write: bool | None | str = "unsent"  # the value in the last manifest the host was given
     _side_builders: dict[str, Builder] | None = None
     _entity_digests: dict[str, int] | None = None  # entity id -> payload digest of the last pass
     _messages_sent: frozenset[str] = frozenset()  # id hashes of messages sent and still there
@@ -173,6 +175,7 @@ class Mem0PgvectorConnector(Connector):
             restore=False,
             erase=False,
             multi_get=True,
+            credential_can_write=self._credential_can_write(),
         )
 
     def side_copies(self) -> Sequence[SideCopy]:
@@ -236,8 +239,58 @@ class Mem0PgvectorConnector(Connector):
                 conninfo, connect_timeout=CONNECT_TIMEOUT_S, application_name="memvoy-connector"
             )
             conn.read_only = True  # every query runs in BEGIN READ ONLY (works behind PgBouncer too)
+            self._can_write = self._check_can_write(conn)
             self._conn = conn
         return self._conn
+
+    def _credential_can_write(self) -> bool | None:
+        """The database check, or true when the history file is writable by this process (Memvoy reads
+        it too, so a writable mount could be written). No I/O beyond a permission check."""
+        path = self.config.get("history_db_path")
+        if isinstance(path, str) and os.path.isabs(path) and os.access(path, os.W_OK):
+            return True
+        return self._can_write
+
+    def observe_store(self) -> Iterator[Observation]:
+        """As the contract's, after connecting first, so the manifest carries the credential check (a
+        failed connect leaves it unknown; discover() reports the failure)."""
+        try:
+            self._connection()
+        except Exception:  # noqa: BLE001, S110 - reported by discover() below
+            pass
+        self._sent_can_write = self._credential_can_write()
+        yield from super().observe_store()
+
+    def _manifest_if_changed(self) -> list[Observation]:
+        """A fresh store.observed manifest when the credential check changed since the last one the host
+        sent (a reconnect after the customer narrowed or swapped the grant)."""
+        now = self._credential_can_write()
+        if self._sent_can_write == "unsent" or now == self._sent_can_write:
+            return []
+        self._sent_can_write = now
+        return [self.builder.store_observed(manifest=self.manifest())]
+
+    def _check_can_write(self, conn: psycopg.Connection[Any]) -> bool | None:
+        """Whether the role could write the collection or its entity table (INSERT, UPDATE, DELETE or
+        TRUNCATE on the table, or INSERT or UPDATE on any of its columns), read in a read-only
+        transaction. None when the collection is not found or the check fails: unknown, never "cannot
+        write"."""
+        collection = _storeref.collection_name(self.config, "pgvector")
+        try:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                cur.execute(
+                    "SELECT count(*), COALESCE(bool_or(has_table_privilege(t.oid, "
+                    "'INSERT, UPDATE, DELETE, TRUNCATE') OR has_any_column_privilege(t.oid, "
+                    "'INSERT, UPDATE')), false) "
+                    "FROM pg_class m JOIN pg_class t ON t.relnamespace = m.relnamespace "
+                    "AND t.relname IN (%s, %s) WHERE m.oid = to_regclass(quote_ident(%s))",
+                    [collection, collection + side_mod.ENTITY_SUFFIX, collection],
+                )
+                row = cur.fetchone()
+        except Exception:  # noqa: BLE001 - unknown; the next query reports a broken connection
+            return None
+        return bool(row[1]) if row is not None and row[0] else None
 
     def _lag(self) -> int:
         lag = self.config.get("poll_lag_s", POLL_LAG_S)
@@ -352,7 +405,8 @@ class Mem0PgvectorConnector(Connector):
         if rows:
             self.throttle(len(rows))
         next_cursor = _cursor(rows[-1][2], str(rows[-1][0])) if rows else cursor or _cursor("", "")
-        return ChangeBatch(self._observe(rows, "poll"), next_cursor, [], len(rows) == PAGE)
+        observations = self._manifest_if_changed() + self._observe(rows, "poll")
+        return ChangeBatch(observations, next_cursor, [], len(rows) == PAGE)
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------
 
