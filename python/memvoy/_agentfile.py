@@ -23,6 +23,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import ssl
 import stat
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -138,6 +139,11 @@ def parse(data: bytes) -> AgentFile:
     tls_ca = doc.get("tls_ca")
     if tls_ca is not None and not (isinstance(tls_ca, str) and _PEM_CERT in tls_ca):
         raise AgentFileError("agent_file_malformed")
+    if tls_ca is not None:
+        try:  # caught here, not as a transport error on every send (held and retried forever)
+            ssl.create_default_context(cadata=tls_ca)
+        except (ssl.SSLError, ValueError) as exc:
+            raise AgentFileError("agent_file_malformed") from exc
     if "access_enforce" in doc and doc["access_enforce"] != "required":
         raise AgentFileError("agent_file_malformed")
     return AgentFile(

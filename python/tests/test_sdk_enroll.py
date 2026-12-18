@@ -267,3 +267,22 @@ def test_a_file_written_meanwhile_is_not_replaced(enrol, pki, tmp_path, capsys, 
     status, out = run(capsys, CODE, "--server", enrol.url, "--ca-sha256", pki["ca_sha256"], "--dir", str(d))
     assert status == 2 and (d / "support-bot.json").read_text() == "other"
     assert sorted(p.name for p in d.iterdir()) == ["support-bot.json"]
+
+
+def test_a_symlinked_agent_directory_is_refused(enrol, pki, tmp_path, capsys):
+    target = tmp_path / "elsewhere"
+    target.mkdir()
+    target.chmod(0o755)  # explicit: the umask may be 077
+    (tmp_path / "agents").symlink_to(target)
+    status, out = run(
+        capsys,
+        CODE,
+        "--server",
+        enrol.url,
+        "--ca-sha256",
+        pki["ca_sha256"],
+        "--dir",
+        str(tmp_path / "agents"),
+    )
+    assert status == 2 and "not a directory" in out
+    assert not list(target.iterdir()) and stat.S_IMODE(target.stat().st_mode) == 0o755

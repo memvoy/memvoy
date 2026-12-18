@@ -29,6 +29,7 @@ import json
 import os
 import re
 import ssl
+import stat
 import sys
 from contextlib import suppress
 from urllib.parse import urlsplit
@@ -218,6 +219,8 @@ def _write(directory: str, path: str, body: bytes, force: bool) -> None:
     try:
         os.makedirs(directory, mode=0o700, exist_ok=True)
         st = os.lstat(directory)
+        if not stat.S_ISDIR(st.st_mode):  # a symlink too: never chmod or write through it
+            raise _Fail(2, "the agent directory is not a directory")
         if hasattr(os, "getuid") and st.st_uid != os.getuid():
             raise _Fail(2, "the agent directory is owned by another user")
         if st.st_mode & 0o077:

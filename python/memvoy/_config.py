@@ -211,6 +211,12 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
     reason: str | None = None
     tls_ca_pem: str | None = None
     pinned = False
+    if token is not None and not disabled and _has_agent_file(env):
+        # Env wins (decided), but an operator who enrolled and left an old token exported must know.
+        logger.warning(
+            "memvoy: MEMVOY_TOKEN or configure(token=) is set; ignoring the agent file "
+            "(its pinned agent name and access_enforce)"
+        )
     if token is None and not disabled:
         agent_file, file_reason = _agent_file(env)
         if file_reason is not None:
@@ -292,6 +298,13 @@ _FILE_SETTINGS = (
     ("hmac_keys_old", "MEMVOY_HMAC_KEYS_OLD"),
     ("tls_ca", "MEMVOY_TLS_CA"),
 )
+
+
+def _has_agent_file(env: Mapping[str, str]) -> bool:
+    try:
+        return _agentfile.find(env) is not None
+    except _agentfile.AgentFileError:
+        return True  # several files: there is one to ignore
 
 
 def _agent_file(env: Mapping[str, str]) -> tuple[_agentfile.AgentFile | None, str | None]:

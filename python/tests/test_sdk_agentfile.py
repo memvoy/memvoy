@@ -14,7 +14,35 @@ from memvoy import _agentfile, _config, _context, _producer
 
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="  # test-only
 TOKEN = "CANARY-agentfile-token-91c2"
-PEM = "-----BEGIN CERTIFICATE-----\nMIIBCANARYPEM\n-----END CERTIFICATE-----\n"
+BAD_PEM = "-----BEGIN CERTIFICATE-----\nMIIBCANARYPEM\n-----END CERTIFICATE-----\n"
+
+
+def _self_signed_pem() -> str:
+    import datetime
+
+    from cryptography import x509
+    from cryptography.hazmat.primitives import hashes, serialization
+    from cryptography.hazmat.primitives.asymmetric import ec
+    from cryptography.x509.oid import NameOID
+
+    key = ec.generate_private_key(ec.SECP256R1())
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "agent file test CA")])
+    now = datetime.datetime.now(datetime.timezone.utc)
+    cert = (
+        x509.CertificateBuilder()
+        .subject_name(name)
+        .issuer_name(name)
+        .public_key(key.public_key())
+        .serial_number(1)
+        .not_valid_before(now)
+        .not_valid_after(now + datetime.timedelta(days=1))
+        .add_extension(x509.BasicConstraints(ca=True, path_length=None), critical=True)
+        .sign(key, hashes.SHA256())
+    )
+    return cert.public_bytes(serialization.Encoding.PEM).decode()
+
+
+PEM = _self_signed_pem()
 
 
 def doc(**over: object) -> dict[str, object]:
@@ -65,6 +93,17 @@ def test_a_token_in_env_or_configure_wins_and_the_file_is_not_read(env):
     assert s.enabled and s.token == "configured" and not s.agent_pinned
 
 
+def test_a_token_in_env_says_once_that_the_agent_file_is_ignored(env, caplog):
+    base = {**env, "MEMVOY_ENDPOINT": "https://m.example", "MEMVOY_HMAC_KEY": KEY, "MEMVOY_TOKEN": "CANARY-t"}
+    _config.resolve(base, {})
+    assert "ignoring the agent file" not in caplog.text  # no file: nothing to say
+    write(agents(env), "support-bot.json", doc(access_enforce="required"))
+    s = _config.resolve(base, {})
+    assert s.enabled and not s.agent_pinned and not s.access_enforce
+    warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+    assert len(warnings) == 1 and "ignoring the agent file" in warnings[0] and "CANARY" not in caplog.text
+
+
 def test_env_values_the_file_supplies_are_ignored_with_one_warning(env, caplog):
     write(agents(env), "support-bot.json", doc())
     noisy = {
@@ -99,6 +138,7 @@ def test_env_values_the_file_supplies_are_ignored_with_one_warning(env, caplog):
         (doc(access_enforce="Required"), 0o600, "agent_file_malformed"),
         (doc(access_enforce=True), 0o600, "agent_file_malformed"),
         (doc(tls_ca="/etc/ssl/ca.pem"), 0o600, "agent_file_malformed"),
+        (doc(tls_ca=BAD_PEM), 0o600, "agent_file_malformed"),
         (doc(endpoint="http://memvoy.example"), 0o600, "malformed_endpoint"),
         (doc(hmac_key="CANARY-not-a-key"), 0o600, "malformed_hmac_key"),
         (b"\xff", 0o600, "agent_file_malformed"),
