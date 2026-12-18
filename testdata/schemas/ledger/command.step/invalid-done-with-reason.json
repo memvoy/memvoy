@@ -2,7 +2,7 @@
   "kind": "command.step",
   "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
   "step": 1,
-  "op": "restore",
+  "op": "redact",
   "state": "done",
-  "reason": "changed_since_plan"
+  "reason": "store_error"
 }

@@ -11,7 +11,7 @@
       "x-memvoy-open": true,
       "properties": {
         "id": {"$ref": "defs.json#/$defs/ulid"},
-        "kind": {"enum": ["sdk", "connector", "executor"]},
+        "kind": {"enum": ["sdk", "connector"]},
         "agent": {"$ref": "defs.json#/$defs/agent_name"},
         "agent_source": {"$ref": "defs.json#/$defs/agent_source"},
         "sdk": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}/[0-9A-Za-z.+-]{1,64}$"},
@@ -82,13 +82,6 @@
           }
         }
       }
-    },
-    {
-      "if": {
-        "properties": {"producer": {"properties": {"kind": {"const": "executor"}}, "required": ["kind"]}},
-        "required": ["producer"]
-      },
-      "then": {"properties": {"events": {"items": {"properties": {"kind": {"enum": ["write.expect"]}}}}}}
     }
   ],
   "$defs": {
@@ -108,7 +101,6 @@
             "version.observed",
             "record.absent",
             "reconcile.done",
-            "write.expect",
             "gap"
           ]
         }
@@ -143,10 +135,6 @@
         {
           "if": {"properties": {"kind": {"const": "reconcile.done"}}},
           "then": {"$ref": "events/reconcile.done.json"}
-        },
-        {
-          "if": {"properties": {"kind": {"const": "write.expect"}}},
-          "then": {"$ref": "events/write.expect.json"}
         },
         {"if": {"properties": {"kind": {"const": "gap"}}}, "then": {"$ref": "events/gap.json"}}
       ],

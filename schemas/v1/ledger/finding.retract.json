@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/finding.retract.json",
   "title": "finding.retract (design 5.3, 8.7): written only by the server producer; withdraws a finding raised in error",
-  "$comment": "late_match: the matching SDK or executor observation arrived after the finding was raised. excused: the writer turned out to be one the store's writer policy excuses.",
+  "$comment": "late_match: the matching SDK observation arrived after the finding was raised. excused: the writer turned out to be one the store's writer policy excuses.",
   "type": "object",
   "properties": {
     "kind": {

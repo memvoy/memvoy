@@ -1,0 +1,42 @@
+{
+  "kind": "plan.verify",
+  "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+  "run": "01JF6R0A1B2C3D4E5F6G7H8J9K",
+  "items": [
+    {
+      "n": 1,
+      "status": "deleted_verified"
+    },
+    {
+      "n": 2,
+      "status": "deleted_verified",
+      "side_copies": [
+        {
+          "name": "history",
+          "status": "clean",
+          "rows": 0,
+          "verified": true
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "status": "not_checkable",
+      "side_copies": [
+        {
+          "name": "entities",
+          "status": "unconfigured",
+          "verified": false
+        }
+      ]
+    },
+    {
+      "n": 4,
+      "status": "pending"
+    },
+    {
+      "n": 5,
+      "status": "changed_since_plan"
+    }
+  ]
+}

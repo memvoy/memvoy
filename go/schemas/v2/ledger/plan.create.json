@@ -1,0 +1,331 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.create.json",
+  "title": "plan.create (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; an Admin's plan (dry run) for a rollback or an erasure",
+  "$comment": "No text and no native ids: memories, stores and versions are Memvoy ULIDs, contents keyed hashes. Item n (1..) is what the customer is to apply and what Memvoy then expects to observe: update or recreate (a rollback from from_version; recreate for a deleted memory, which comes back under a new id) to expect_content_hash; delete, or purge_side (one Mem0 side copy, side), to absent. plan_hash: SHA-256 (hex) of JCS of the plan the approver sees, items and dry-run counts included. counts: erasure dry-run probe totals per store kind. A long plan is several entries sharing plan_id and plan_hash, chunk i of of. expires_at: the end of the approval window. from_content_hash: the item's state when planned (what the store held: a keyed hash, or absent for a recreate), so a later changed_since_plan has its baseline on the ledger; not for purge_side. The server (PP1) keeps items unique per (memory, op, side) and numbers them 1..N across the chunks without gaps; the schema cannot.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "plan.create"
+    },
+    "plan_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "plan_kind": {
+      "enum": [
+        "rollback",
+        "erasure"
+      ]
+    },
+    "plan_hash": {
+      "$ref": "../defs.json#/$defs/sha256_hex"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "expires_at": {
+      "$ref": "../defs.json#/$defs/timestamp"
+    },
+    "chunk": {
+      "type": "object",
+      "properties": {
+        "i": {
+          "$ref": "../defs.json#/$defs/uint53",
+          "minimum": 1
+        },
+        "of": {
+          "$ref": "../defs.json#/$defs/uint53",
+          "minimum": 1
+        }
+      },
+      "required": [
+        "i",
+        "of"
+      ],
+      "additionalProperties": false
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "n": {
+            "$ref": "../defs.json#/$defs/uint53",
+            "minimum": 1
+          },
+          "memory": {
+            "$ref": "../defs.json#/$defs/ulid"
+          },
+          "store": {
+            "$ref": "../defs.json#/$defs/ulid"
+          },
+          "op": {
+            "enum": [
+              "update",
+              "recreate",
+              "delete",
+              "purge_side"
+            ]
+          },
+          "side": {
+            "enum": [
+              "entities",
+              "history",
+              "messages"
+            ]
+          },
+          "expect_content_hash": {
+            "oneOf": [
+              {
+                "$ref": "../defs.json#/$defs/keyed_hash"
+              },
+              {
+                "const": "absent"
+              }
+            ]
+          },
+          "from_version": {
+            "$ref": "../defs.json#/$defs/ulid"
+          },
+          "from_content_hash": {
+            "oneOf": [
+              {
+                "$ref": "../defs.json#/$defs/keyed_hash"
+              },
+              {
+                "const": "absent"
+              }
+            ]
+          }
+        },
+        "required": [
+          "n",
+          "memory",
+          "store",
+          "op",
+          "expect_content_hash"
+        ],
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "purge_side"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "required": [
+                "side"
+              ],
+              "not": {
+                "required": [
+                  "from_content_hash"
+                ]
+              }
+            },
+            "else": {
+              "required": [
+                "from_content_hash"
+              ],
+              "not": {
+                "required": [
+                  "side"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "const": "recreate"
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "from_content_hash": {
+                  "const": "absent"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "update",
+                    "delete"
+                  ]
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "from_content_hash": {
+                  "$ref": "../defs.json#/$defs/keyed_hash"
+                }
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "op": {
+                  "enum": [
+                    "delete",
+                    "purge_side"
+                  ]
+                }
+              },
+              "required": [
+                "op"
+              ]
+            },
+            "then": {
+              "properties": {
+                "expect_content_hash": {
+                  "const": "absent"
+                }
+              },
+              "not": {
+                "required": [
+                  "from_version"
+                ]
+              }
+            },
+            "else": {
+              "properties": {
+                "expect_content_hash": {
+                  "$ref": "../defs.json#/$defs/keyed_hash"
+                }
+              },
+              "required": [
+                "from_version"
+              ]
+            }
+          }
+        ]
+      },
+      "minItems": 1,
+      "maxItems": 1000
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "mem0": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "agentcore": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "git": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "langgraph": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "graphiti": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "mem0_entities": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "mem0_history": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "mem0_messages": {
+          "$ref": "../defs.json#/$defs/uint53"
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "plan_id",
+    "plan_kind",
+    "plan_hash",
+    "actor",
+    "request_id",
+    "expires_at",
+    "chunk",
+    "items"
+  ],
+  "additionalProperties": false,
+  "if": {
+    "properties": {
+      "plan_kind": {
+        "const": "rollback"
+      }
+    },
+    "required": [
+      "plan_kind"
+    ]
+  },
+  "then": {
+    "not": {
+      "required": [
+        "counts"
+      ]
+    },
+    "properties": {
+      "items": {
+        "items": {
+          "properties": {
+            "op": {
+              "enum": [
+                "update",
+                "recreate"
+              ]
+            }
+          }
+        }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "items": {
+        "items": {
+          "properties": {
+            "op": {
+              "enum": [
+                "delete",
+                "purge_side"
+              ]
+            }
+          }
+        }
+      }
+    }
+  }
+}

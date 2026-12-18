@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.receipt.json",
+  "title": "plan.receipt (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; the plan's receipt",
+  "$comment": "Written when every item is final, or when an Admin closes the plan (actor). counts: items per status. open: the item numbers not restored or deleted_verified. residuals: copies Memvoy cannot reach or verify, always stated: vendor_backups, store_disk, ledger_segments_until (ledger segment copies until they expire), hosted_not_readable. runs: the plan.verify runs the statuses come from, its evidence.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "plan.receipt"
+    },
+    "plan_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "counts": {
+      "type": "object",
+      "properties": {
+        "restored": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "deleted_verified": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "still_present": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "changed_since_plan": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "not_checkable": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "pending": {
+          "$ref": "../defs.json#/$defs/uint53"
+        }
+      },
+      "additionalProperties": false
+    },
+    "open": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/uint53",
+        "minimum": 1
+      },
+      "maxItems": 10000,
+      "uniqueItems": true
+    },
+    "residuals": {
+      "type": "array",
+      "items": {
+        "enum": [
+          "vendor_backups",
+          "store_disk",
+          "ledger_segments_until",
+          "hosted_not_readable"
+        ]
+      },
+      "maxItems": 4,
+      "uniqueItems": true
+    },
+    "runs": {
+      "type": "array",
+      "items": {
+        "$ref": "../defs.json#/$defs/ulid"
+      },
+      "minItems": 1,
+      "maxItems": 1000,
+      "uniqueItems": true
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "plan_id",
+    "counts",
+    "open",
+    "residuals",
+    "runs"
+  ],
+  "additionalProperties": false
+}

@@ -314,34 +314,4 @@ EVENT_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
             ]
         ),
     ),
-    "write.expect": (
-        frozenset(
-            [
-                "agent",
-                "agent_source",
-                "command_id",
-                "expected_content_hash",
-                "kind",
-                "native_id",
-                "op",
-                "op_id",
-                "run",
-                "seq",
-                "store",
-                "ts",
-            ]
-        ),
-        frozenset(
-            [
-                "command_id",
-                "expected_content_hash",
-                "kind",
-                "native_id",
-                "op",
-                "seq",
-                "store",
-                "ts",
-            ]
-        ),
-    ),
 }

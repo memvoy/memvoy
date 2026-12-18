@@ -435,8 +435,9 @@ def test_schema_version_only_on_batch():
 SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
 SERVER_KINDS += ["ledger.archive"]
 SERVER_KINDS += ["finding.raise", "finding.retract", "finding.resolve"]
-COMMAND_STATES = ("create", "approve", "sign", "lease", "step", "done", "fail", "reject", "cancel", "expire")
-SERVER_KINDS += [f"command.{k}" for k in COMMAND_STATES]  # design 14.4
+COMMAND_STATES = ("create", "approve", "sign", "step", "done", "fail", "cancel", "expire")
+SERVER_KINDS += [f"command.{k}" for k in COMMAND_STATES]  # the internal redact command only (PC-08)
+SERVER_KINDS += [f"plan.{k}" for k in ("create", "approve", "verify", "receipt", "cancel", "expire")]
 SERVER_KINDS += ["audit"]  # every audit.* kind, written only by the server producer
 
 
@@ -470,6 +471,29 @@ def test_v2_differs_from_v1_only_in_memory_read():
         if old != b.read_text(encoding="utf-8"):
             changed.append(rel)
     assert changed == ["events/memory.read.json", "ledger/memory.read.json"]
+
+
+WRITE_PATH_KINDS = {"write.expect", "command.lease", "command.reject"}
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_no_write_path_is_left(version):
+    """Memvoy never writes to customer memory (DECISIONS 2026-12-18, ask 5dde7e4f A): no executor producer,
+    no write.expect, no executor-only command kinds, and the only command is the internal redact."""
+    vdir = ALL_SCHEMAS / f"v{version}"
+    kinds = {p.stem for d in ("events", "ledger") for p in (vdir / d).glob("*.json")}
+    assert not kinds & WRITE_PATH_KINDS
+    batch = _load(vdir / "batch.json")
+    ledgered = _load(vdir / "ledger" / "producer.batch.json")
+    for doc in (batch, ledgered):
+        assert "executor" not in doc["properties"]["producer"]["properties"]["kind"]["enum"]
+    assert not set(batch["$defs"]["wire_event"]["properties"]["kind"]["enum"]) & WRITE_PATH_KINDS
+    command = _load(vdir / "command.json")
+    assert command["properties"]["kind"] == {"const": "redact"}
+    assert command["properties"]["steps"]["items"]["properties"]["op"] == {"const": "redact"}
+    # Only an old audit record may still name an executor token (token_kind), never a new path.
+    mentions = sorted(_rel(p) for p in vdir.rglob("*.json") if '"executor"' in p.read_text(encoding="utf-8"))
+    assert mentions == [f"v{version}/events/audit", f"v{version}/ledger/audit"]
 
 
 @pytest.mark.parametrize("version", VERSIONS)

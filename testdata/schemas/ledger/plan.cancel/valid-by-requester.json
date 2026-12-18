@@ -1,0 +1,9 @@
+{
+  "kind": "plan.cancel",
+  "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+  "actor": {
+    "type": "user",
+    "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
+  },
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}

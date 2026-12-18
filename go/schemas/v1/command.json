@@ -1,14 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/command.json",
-  "title": "Command body (design 14.2). Signed with Ed25519 over 'memvoy-command-v1\\n' || JCS(command); travels as {command, signature, key_name}.",
+  "title": "Command body (design 14.2): only the internal redact command, which a control-plane job runs on Memvoy's own ledger, never on a customer store. Signed with Ed25519 over 'memvoy-command-v1\\n' || JCS(command); travels as {command, signature, key_name}.",
   "type": "object",
   "properties": {
     "v": {"const": 1},
     "id": {"$ref": "defs.json#/$defs/ulid"},
     "tenant": {"$ref": "defs.json#/$defs/uuid"},
     "aud": {"type": "string", "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"},
-    "kind": {"enum": ["ping", "restore", "erase", "redact", "merge", "relink"]},
+    "kind": {"const": "redact"},
     "plan_hash": {"$ref": "defs.json#/$defs/sha256_hex"},
     "steps": {
       "type": "array",
@@ -18,57 +18,12 @@
         "type": "object",
         "properties": {
           "step": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
-          "op": {"enum": ["ping", "restore", "erase", "purge_history", "probe", "redact", "merge", "relink"]},
-          "store_id": {"$ref": "defs.json#/$defs/ulid"},
-          "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
-          "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
-          "to_version_ref": {"$ref": "defs.json#/$defs/ref_token"},
-          "expect": {
-            "type": "object",
-            "properties": {
-              "current_content_hash": {"oneOf": [{"$ref": "defs.json#/$defs/keyed_hash"}, {"const": "absent"}]},
-              "after_content_hash": {"oneOf": [{"$ref": "defs.json#/$defs/keyed_hash"}, {"type": "null"}]}
-            },
-            "required": ["current_content_hash"],
-            "additionalProperties": false
-          },
-          "native_ids": {
-            "type": "array",
-            "items": {"type": "string", "minLength": 1, "maxLength": 1024},
-            "maxItems": 1000,
-            "uniqueItems": true
-          },
-          "scopes": {"type": "array", "items": {"$ref": "defs.json#/$defs/scope", "minProperties": 1}, "maxItems": 64},
+          "op": {"const": "redact"},
           "payload_hash": {"$ref": "defs.json#/$defs/sha256_hex"}
         },
-        "required": ["step", "op"],
+        "required": ["step", "op", "payload_hash"],
         "additionalProperties": false,
-        "$comment": "Per op (design 14.8). restore: one memory and its precondition. erase: delete native_ids (and their side copies) in one store, plus whatever the subject scopes select (each scope a native {v, h} pair per scope field); no content precondition (an erasure runs whatever the store holds, and repeating it is harmless). purge_history: the same inputs, for the store's history rows (its own step, F16). probe: count what the same inputs would select, read-only. erase, purge_history and probe need at least one native id or scope. redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex). A field of another op is refused.",
-        "allOf": [
-          {
-            "if": {"properties": {"op": {"const": "restore"}}, "required": ["op"]},
-            "then": {
-              "required": ["store_id", "connector_id", "native_id", "to_version_ref", "expect"],
-              "not": {"anyOf": [{"required": ["native_ids"]}, {"required": ["scopes"]}, {"required": ["payload_hash"]}]}
-            }
-          },
-          {
-            "if": {"properties": {"op": {"enum": ["erase", "purge_history", "probe"]}}, "required": ["op"]},
-            "then": {
-              "required": ["store_id", "connector_id", "native_ids", "scopes"],
-              "not": {"anyOf": [{"required": ["native_id"]}, {"required": ["to_version_ref"]}, {"required": ["expect"]}, {"required": ["payload_hash"]}]},
-              "anyOf": [{"properties": {"native_ids": {"minItems": 1}}}, {"properties": {"scopes": {"minItems": 1}}}]
-            }
-          },
-          {
-            "if": {"properties": {"op": {"const": "redact"}}, "required": ["op"]},
-            "then": {
-              "required": ["payload_hash"],
-              "not": {"anyOf": [{"required": ["store_id"]}, {"required": ["connector_id"]}, {"required": ["native_id"]}, {"required": ["to_version_ref"]}, {"required": ["expect"]}, {"required": ["native_ids"]}, {"required": ["scopes"]}]}
-            },
-            "else": {"not": {"required": ["payload_hash"]}}
-          }
-        ]
+        "$comment": "redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex), after a plan's deletion is verified (PC-08). Memvoy never writes to customer memory (DECISIONS 2026-12-18, ask 5dde7e4f A), so this internal kind is the only command."
       }
     },
     "requested_by": {"$ref": "defs.json#/$defs/ulid"},

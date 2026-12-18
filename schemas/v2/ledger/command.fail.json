@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.fail.json",
-  "title": "command.fail (design 14.4): written only by the server producer; a step failed and the command stopped",
-  "$comment": "Terminal (command-channel contract): a failed command is never re-leased; a retry is a new command with a new plan and approval. step and reason repeat the failing command.step.",
+  "title": "command.fail (design 14.4, PC-08): written only by the server producer; a step failed and the command stopped",
+  "$comment": "Terminal: a retry is a new command. step and reason repeat the failing command.step.",
   "type": "object",
   "properties": {
     "kind": {
@@ -17,10 +17,8 @@
     },
     "reason": {
       "enum": [
-        "changed_since_plan",
-        "unsupported",
         "store_error",
-        "no_write_credential"
+        "refused"
       ]
     }
   },

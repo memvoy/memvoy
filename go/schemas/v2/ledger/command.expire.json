@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.expire.json",
-  "title": "command.expire (design 14.4): written only by the server producer; a command passed not_after unexecuted",
-  "$comment": "state: the state it expired from (design 14.4). The sweeper expires a pending_approval, signed, leased or executing command past not_after, fail-closed with no grace; a running lease ends with it (command-channel contract).",
+  "title": "command.expire (design 14.4, PC-08): written only by the server producer; a command passed not_after unfinished",
+  "$comment": "state: the state it expired from. Fail-closed, no grace.",
   "type": "object",
   "properties": {
     "kind": {
@@ -15,7 +15,6 @@
       "enum": [
         "pending_approval",
         "signed",
-        "leased",
         "executing"
       ]
     }

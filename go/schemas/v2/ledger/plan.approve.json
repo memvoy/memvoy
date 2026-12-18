@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.approve.json",
+  "title": "plan.approve (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; an Admin approved a plan",
+  "$comment": "From this entry until expectations_until (or an earlier receipt, cancel or expire) the plan's items are live expectations: a connector observation that matches one raises no unmanaged finding. The window end is ledgered so the resolver replays it the same way whatever the configuration says later. The approver is not the requester unless commands.admin_self_approve is set (enforced by the server).",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "plan.approve"
+    },
+    "plan_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "actor": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "const": "user"
+        },
+        "id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        }
+      },
+      "required": [
+        "type",
+        "id"
+      ],
+      "additionalProperties": false
+    },
+    "reason_code": {
+      "$ref": "../defs.json#/$defs/reason_code"
+    },
+    "request_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "expectations_until": {
+      "$ref": "../defs.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "kind",
+    "plan_id",
+    "actor",
+    "reason_code",
+    "request_id",
+    "expectations_until"
+  ],
+  "additionalProperties": false
+}

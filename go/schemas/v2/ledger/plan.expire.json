@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.expire.json",
+  "title": "plan.expire (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; a plan's window ended; terminal",
+  "$comment": "state: the state it expired from. pending_approval: never approved. approved: expires_at passed before the receipt; its expectations end, and later changes alert again.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "plan.expire"
+    },
+    "plan_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "state": {
+      "enum": [
+        "pending_approval",
+        "approved"
+      ]
+    }
+  },
+  "required": [
+    "kind",
+    "plan_id",
+    "state"
+  ],
+  "additionalProperties": false
+}

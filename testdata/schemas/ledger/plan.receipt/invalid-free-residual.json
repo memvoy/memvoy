@@ -1,0 +1,14 @@
+{
+  "kind": "plan.receipt",
+  "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
+  "counts": {
+    "restored": 2
+  },
+  "open": [],
+  "residuals": [
+    "the vendor's S3 bucket"
+  ],
+  "runs": [
+    "01JF6R0A1B2C3D4E5F6G7H8J9K"
+  ]
+}
