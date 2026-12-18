@@ -895,3 +895,59 @@ def test_the_export_script_rolls_back_a_real_mem0(harness, capsys):
         )
         == 1
     )
+
+
+def test_the_erasure_script_purges_side_copies_of_a_real_mem0(harness, capsys):
+    import hashlib
+
+    from memvoy_export import mem0_pgvector as export
+
+    alpha, beta = {"user_id": "alpha"}, {"user_id": "beta"}
+    about = harness.write(f"{CANARY} alpha's secret", alpha)
+    kept = harness.write("beta's own memory", beta)
+    entity_table(harness)
+    add_entity(harness, f"Ada {CANARY}", [about], alpha)  # alpha's: in her scope
+    add_entity(harness, "Shared", [about, kept], beta)  # beta's, linking both: only the link goes
+    add_entity(harness, "Lone", [about.upper()], beta)  # beta's, linking only hers: the row goes
+    add_entity(harness, "Beta only", [kept], beta)
+    harness.memory.db.save_messages(
+        [{"role": "user", "content": f"{CANARY} hi"}], mem0.memory.main._build_session_scope(alpha)
+    )
+    harness.memory.db.save_messages(
+        [{"role": "user", "content": "beta hi"}], mem0.memory.main._build_session_scope(beta)
+    )
+    md5 = hashlib.md5(f"{CANARY} alpha's secret".encode()).hexdigest()  # noqa: S324 - Mem0's own hash
+    items = [
+        {"n": 1, "op": "delete", "native_id": about, "md5": md5},
+        {"n": 2, "op": "purge_side", "native_id": about, "side": "entities"},
+        {"n": 3, "op": "purge_side", "native_id": about, "side": "history"},
+        {"n": 4, "op": "purge_side", "side": "messages"},
+    ]
+    c = harness.connector()  # the read-only role, as verify
+    assert {s: r.status for s, r in c.probe([about], [alpha]).items()} == dict.fromkeys(
+        ("entities", "history", "messages"), "remaining"
+    )
+    namespace: dict[str, Any] = {"__name__": "memvoy_plan"}
+    source = export.script("python", "01JF3Q8M2N4P6R8T0V2X4Z6B8F", items, subjects=[alpha])
+    exec(compile(source, "plan.py", "exec"), namespace)  # noqa: S102 - the generated script
+    store = namespace["OssStore"](harness.memory)  # the customer's own Memory
+
+    assert namespace["main"]([], store=store) == 0  # a dry run changes nothing
+    assert "item 2 purge_side entities: would purge 3 entities row(s)" in capsys.readouterr().out
+    assert c.get(about) is not None and len(entity_links(harness)) == 4
+
+    assert namespace["main"](["--apply"], store=store) == 0
+    out = capsys.readouterr().out
+    assert "item 1 delete: deleted" in out and "item 4 purge_side messages: purged 1 messages row(s)" in out
+    assert CANARY not in out
+    got = c.probe([about], [alpha])
+    assert {s: r.status for s, r in got.items()} == dict.fromkeys(
+        ("entities", "history", "messages"), "clean"
+    )
+    assert entity_links(harness) == {"Shared": [kept], "Beta only": [kept]}  # beta keeps her own
+    assert c.get(kept) is not None
+    with sqlite3.connect(harness.history) as conn:
+        assert conn.execute("SELECT count(*) FROM messages").fetchone() == (1,)  # beta's
+        assert conn.execute("SELECT count(*) FROM history WHERE memory_id = ?", (kept,)).fetchone() == (1,)
+    assert namespace["main"](["--apply"], store=store) == 0  # a re-run is harmless
+    assert capsys.readouterr().out.count("already applied") == 4

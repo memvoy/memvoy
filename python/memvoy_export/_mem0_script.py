@@ -24,6 +24,15 @@ because Memvoy proves a recreate by a memory first seen after approval.
 The precondition check and the write are two calls (Mem0 has no conditional update), so an agent write
 that lands between them is not detected by the script. Memvoy's verify reads the result afterwards and
 reports such an item as changed_since_plan.
+
+Side copies (erasure, OSS Mem0 only: hosted Mem0's are `not_checkable`): a `purge_side` item names a side
+copy (`entities`, `history` or `messages`) and, for entities and history, a memory id. Purges run after
+every other item, because Mem0's own delete writes a history row holding the last text. All of one side
+copy's items, plus the rows in the erasure's subject scopes (`subjects`), go in one transaction, with the
+selections the read-only probes count (`memvoy_connectors.mem0_probe`), so verify reads exactly what the
+script removed: the entity table through Mem0's own Postgres pool, and the history file through Mem0's own
+SQLite connection. A memory id whose memory is still there (and not deleted by this script) is skipped:
+its side copies go only with it. A purge prints the rows it removed (or would remove), never their text.
 """
 
 from __future__ import annotations
@@ -32,7 +41,35 @@ import pprint
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 
-OPS = ("update", "recreate", "delete")
+from memvoy_connectors.mem0_probe import (
+    ENTITY_WHERE,
+    IN_SUBJECT,
+    LINKED,
+    LINKS_SELECTED,
+    history_selections,
+    memory_ids,
+    messages_selections,
+    subject_scopes,
+)
+
+OPS = ("update", "recreate", "delete", "purge_side")
+SIDES = ("entities", "history", "messages")
+
+# The entity table's purge (Postgres; `{table}` the entity table as a `psycopg.sql` identifier, named
+# parameters `ids` text[] of memory ids and `scopes` jsonb[] of subject scopes): Mem0's own rule for a
+# deleted memory (drop its id from `linked_memory_ids`, delete the entity row when the list is empty), plus
+# every entity row in a subject scope. Run in this order, in one transaction. ENTITY_COUNT counts the rows
+# the two touch, as the probe does.
+_REST = (  # the links left once the selected ids are dropped
+    f"(SELECT COALESCE(jsonb_agg(l), '[]'::jsonb) FROM jsonb_array_elements({LINKED}) l "
+    "WHERE NOT COALESCE(lower(l #>> '{{}}') = ANY(%(ids)s::text[]), false))"
+)
+ENTITY_DELETE = f"DELETE FROM {{table}} WHERE {IN_SUBJECT} OR ({LINKS_SELECTED} AND {_REST} = '[]'::jsonb)"
+ENTITY_UNLINK = (
+    f"UPDATE {{table}} SET payload = jsonb_set(payload, '{{{{linked_memory_ids}}}}', {_REST}) "
+    f"WHERE {LINKS_SELECTED}"
+)
+ENTITY_COUNT = "SELECT count(*) FROM {table} WHERE " + ENTITY_WHERE
 SCOPE_KEYS = {
     "mem0_pgvector": ("user_id", "agent_id", "run_id"),
     "mem0_platform": ("user_id", "agent_id", "app_id", "run_id"),
@@ -59,6 +96,10 @@ PLAN_ID = {plan_id_literal}
 STORE = {store_literal}
 EXPORTED_AT = {exported_at_literal}
 ITEMS = {items_literal}
+# Side-copy purges (purge_side items): the erasure's subject scopes, and the rows each side copy's
+# statements select, by memory id and by subject.
+SUBJECTS = {subjects_literal}
+SIDE_SQL = {side_sql_literal}
 '''
 
 _USAGE = {
@@ -124,6 +165,56 @@ class OssStore:
     def add(self, text, scope):
         out = _rows(self.m.add(text, infer=False, **scope))
         return out[0].get("id") if out and isinstance(out[0], dict) else None
+
+    def purge(self, side, ids, apply):
+        """The rows of one side copy that the memory ids and SUBJECTS select: counted, and with apply
+        removed in one transaction. Returns the count."""
+        if side == "entities":
+            return self._purge_entities(ids, apply)
+        return self._purge_file(side, ids, apply)
+
+    def _purge_entities(self, ids, apply):
+        from mem0.memory.main import _entity_collection_name
+        from mem0.vector_stores.pgvector import Json, sql  # psycopg 3 or 2, as your Mem0 uses
+
+        provider = self.m.config.vector_store.provider
+        if provider != "pgvector":
+            raise RuntimeError(f"this plan is for Mem0 on pgvector, the config uses {provider}")
+        store = self.m.vector_store
+        name = _entity_collection_name(provider, store.collection_name)
+        params = {"ids": [i.lower() for i in ids], "scopes": [Json(s) for s in SUBJECTS]}
+        with store._get_cursor(commit=apply) as cur:  # Mem0's own pool: your credentials, your search_path
+            cur.execute("SELECT to_regclass(quote_ident(%s)) IS NOT NULL", [name])
+            if not cur.fetchone()[0]:
+                return 0  # Mem0 has made no entity table: nothing to purge
+            table = sql.Identifier(name)
+            cur.execute(sql.SQL(SIDE_SQL["entities"]["count"]).format(table=table), params)
+            count = cur.fetchone()[0]
+            if apply and count:
+                cur.execute(sql.SQL(SIDE_SQL["entities"]["delete"]).format(table=table), params)
+                cur.execute(sql.SQL(SIDE_SQL["entities"]["unlink"]).format(table=table), params)
+        return count
+
+    def _purge_file(self, side, ids, apply):
+        import contextlib
+
+        where = [w for i in ids for w in SIDE_SQL[side]["memory"].get(i, [])] + SIDE_SQL[side]["subjects"]
+        db = self.m.db  # Mem0's own connection to your history file
+        with getattr(db, "_lock", None) or contextlib.nullcontext():
+            conn = db.connection
+            rows = set()  # a row selected twice (memory and subject) counts once
+            for clause, params in where:
+                rows.update(r[0] for r in conn.execute(f"SELECT id FROM {side} WHERE {clause}", params))
+            if apply and rows:
+                conn.execute("BEGIN")
+                try:
+                    for clause, params in where:
+                        conn.execute(f"DELETE FROM {side} WHERE {clause}", params)
+                    conn.execute("COMMIT")
+                except Exception:
+                    conn.execute("ROLLBACK")
+                    raise
+        return len(rows)
 
 
 class HostedStore:
@@ -230,6 +321,43 @@ def run(item, store, apply):
     return f"skipped: unknown op {op}", False
 
 
+def _failed(exc, debug):
+    # The class only: store errors can quote the text being written.
+    detail = f": {exc}" if debug else " (run with --debug for the message)"
+    return f"failed: {type(exc).__name__}{detail}", False
+
+
+def purge(store, apply, gone, debug=False):
+    """(item, outcome, ok) for the purge_side items: one side copy at a time, all its items and the
+    SUBJECTS rows in one transaction. `gone`: memory ids this run deleted (or, in a dry run, would)."""
+    for side in ("entities", "history", "messages"):
+        group = [i for i in ITEMS if i["op"] == "purge_side" and i["side"] == side]
+        results, todo = {}, []
+        for item in group:
+            memory_id = item.get("native_id") if side != "messages" else None
+            if item.get("state") == "applied":
+                results[item["n"]] = "already applied (checked at export)", True
+            elif memory_id and memory_id not in gone and store.get(memory_id) is not None:
+                results[item["n"]] = "skipped: the memory is still there (its side copies go with it)", False
+            else:
+                todo.append(item)
+        if todo:
+            try:
+                ids = [i["native_id"] for i in todo if side != "messages"]
+                rows = store.purge(side, ids, apply)
+                if not rows:
+                    outcome = "already applied (nothing left)", True
+                else:
+                    verb = "purged" if apply else "would purge"
+                    outcome = f"{verb} {rows} {side} row(s), one transaction for {len(todo)} item(s)", True
+            except Exception as exc:
+                outcome = _failed(exc, debug)
+            for item in todo:
+                results[item["n"]] = outcome
+        for item in group:
+            yield (item, *results[item["n"]])
+
+
 def main(argv=None, store=None):
     parser = argparse.ArgumentParser(description=f"Apply Memvoy plan {PLAN_ID} to {STORE}.")
     parser.add_argument("--apply", action="store_true", help="apply the plan (default: dry run)")
@@ -239,15 +367,22 @@ def main(argv=None, store=None):
     args = parser.parse_args(argv)
     store = store or open_store(args)
     ok = True
+    gone = set()
     print(f"Memvoy plan {PLAN_ID}: {len(ITEMS)} item(s), {'APPLY' if args.apply else 'dry run'}")
     for item in ITEMS:
+        if item["op"] == "purge_side":
+            continue  # after every other item: Mem0's delete writes a history row
         try:
             outcome, good = run(item, store, args.apply)
-        except Exception as exc:  # the class only: store errors can quote the text being written
-            detail = f": {exc}" if args.debug else " (run with --debug for the message)"
-            outcome, good = f"failed: {type(exc).__name__}{detail}", False
+        except Exception as exc:
+            outcome, good = _failed(exc, args.debug)
+        if item["op"] == "delete" and good:
+            gone.add(item["native_id"])
         ok = ok and good
         print(f"item {item['n']} {item['op']}: {outcome}")
+    for item, outcome, good in purge(store, args.apply, gone, args.debug):
+        ok = ok and good
+        print(f"item {item['n']} purge_side {item['side']}: {outcome}")
     if not args.apply:
         print("Dry run: nothing was changed. Run again with --apply to apply.")
     return 0 if ok else 1
@@ -270,6 +405,9 @@ def _checked(store: str, items: Sequence[Mapping[str, object]]) -> list[dict[str
         seen.add(n)
         if op not in OPS:
             raise ValueError(f"item {n}: op must be one of {', '.join(OPS)}")
+        if op == "purge_side":
+            out.append(_purge_item(store, n, item))
+            continue
         if not isinstance(native_id, str) or not native_id:
             raise ValueError(f"item {n}: native_id is required")
         row: dict[str, object] = {"n": n, "op": op, "native_id": native_id}
@@ -302,11 +440,58 @@ def _checked(store: str, items: Sequence[Mapping[str, object]]) -> list[dict[str
     return sorted(out, key=lambda r: r["n"])  # type: ignore[arg-type, return-value]
 
 
+def _purge_item(store: str, n: int, item: Mapping[str, object]) -> dict[str, object]:
+    """A purge_side item: `side`, and for entities and history the memory id (a UUID, lower-cased as
+    Mem0 writes it). Messages have no memory link: they go by the subjects only."""
+    if store != "mem0_pgvector":
+        raise ValueError(
+            f"item {n}: purge_side is for self-hosted Mem0 only (hosted side copies are not_checkable)"
+        )
+    side = item.get("side")
+    if side not in SIDES:
+        raise ValueError(f"item {n}: purge_side needs a side, one of {', '.join(SIDES)}")
+    row: dict[str, object] = {"n": n, "op": "purge_side", "side": side}
+    if side != "messages":
+        try:
+            (row["native_id"],) = memory_ids([item.get("native_id")])  # type: ignore[list-item]
+        except ValueError:
+            raise ValueError(f"item {n}: purge_side {side} needs native_id, the memory's UUID") from None
+    if item.get("state") is not None:
+        if item.get("state") != "applied":
+            raise ValueError(f"item {n}: state can only be 'applied'")
+        row["state"] = "applied"
+    return row
+
+
+def _side_sql(rows: list[dict[str, object]], subjects: list[dict[str, str]]) -> dict[str, object]:
+    """What each side copy's purge selects, from the probes' own selections (`mem0_probe`), so verify
+    counts exactly what the script removes. Empty without purge_side items."""
+    if not any(r["op"] == "purge_side" for r in rows):
+        return {}
+    history_ids = sorted(
+        {str(r["native_id"]) for r in rows if r["op"] == "purge_side" and r["side"] == "history"}
+    )
+    return {
+        "entities": {"count": ENTITY_COUNT, "delete": ENTITY_DELETE, "unlink": ENTITY_UNLINK},
+        "history": {
+            "memory": {i: [list(w) for w in history_selections([i], [])] for i in history_ids},
+            "subjects": [list(w) for w in history_selections([], subjects)],
+        },
+        "messages": {"memory": {}, "subjects": [list(w) for w in messages_selections(subjects)]},
+    }
+
+
 def script(
-    store: str, plan_id: str, items: Sequence[Mapping[str, object]], exported_at: datetime | None = None
+    store: str,
+    plan_id: str,
+    items: Sequence[Mapping[str, object]],
+    exported_at: datetime | None = None,
+    subjects: Sequence[Mapping[str, str]] | None = None,
 ) -> str:
     """The Python script for `store` ("mem0_pgvector" or "mem0_platform"). `exported_at` (default now)
-    is written into the script: a recreate's identical memory counts as applied only if created after."""
+    is written into the script: a recreate's identical memory counts as applied only if created after.
+    `subjects`: an erasure's subject scopes (dicts over user_id, agent_id, run_id), for purge_side items;
+    a messages purge needs them. Without purge_side items they are not written into the script."""
     at = exported_at or datetime.now(timezone.utc)
     if at.tzinfo is None:
         raise ValueError("exported_at must be timezone-aware")
@@ -315,6 +500,13 @@ def script(
     if not isinstance(plan_id, str) or not plan_id.isalnum():
         raise ValueError("plan_id must be a ULID")
     rows = _checked(store, items)
+    scopes = subject_scopes(subjects or [])
+    for row in rows:
+        if row["op"] == "purge_side" and row["side"] == "messages" and not scopes:
+            raise ValueError(
+                f"item {row['n']}: purge_side messages needs subjects (messages have no memory link)"
+            )
+    side_sql = _side_sql(rows, scopes)
     filename = f"memvoy-plan-{plan_id}.py"
     header = _HEADER.format(
         plan_id=plan_id,
@@ -325,5 +517,7 @@ def script(
         store_literal=repr(store),
         exported_at_literal=repr(at.astimezone(timezone.utc).isoformat()),
         items_literal=pprint.pformat(rows, width=100, sort_dicts=False),
+        subjects_literal=pprint.pformat(scopes if side_sql else [], width=100, sort_dicts=False),
+        side_sql_literal=pprint.pformat(side_sql, width=100, sort_dicts=False),
     )
     return header + _RUNTIME
