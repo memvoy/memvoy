@@ -45,10 +45,9 @@
     "mem0_history": 7,
     "mem0_messages": 0
   },
-  "subjects": [
+  "subject_hashes": [
     {
-      "key": "user_id",
-      "hash": "alice@example.com"
+      "user_id": "alice@example.com"
     }
   ]
 }

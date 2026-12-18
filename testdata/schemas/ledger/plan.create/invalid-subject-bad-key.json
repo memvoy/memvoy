@@ -45,10 +45,9 @@
     "mem0_history": 7,
     "mem0_messages": 0
   },
-  "subjects": [
+  "subject_hashes": [
     {
-      "key": "email",
-      "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+      "email": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
     }
   ]
 }

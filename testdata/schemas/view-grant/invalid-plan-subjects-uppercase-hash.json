@@ -1,0 +1,16 @@
+{
+  "v": 1,
+  "tenant": "6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b",
+  "aud": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+  "sub": "01JF2Y7A1B2C3D4E5F6G7H8J9K",
+  "role": "admin",
+  "purpose": "plan_subjects",
+  "target": {
+    "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+    "subjects_sha256": "AF978EF98880B72E0A6C46A7C03D26D34AD74A1DDA5B2C45A2B09616FE73935B"
+  },
+  "iat": "2026-12-15T10:02:00Z",
+  "exp": "2026-12-15T10:03:00Z",
+  "nonce": "AgICAgICAgICAgICAgICAg",
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+}

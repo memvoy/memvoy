@@ -1509,8 +1509,8 @@ def plan_hash(entries: list[dict]) -> tuple[bytes, str]:
         "refused": [r for e in chunks for r in e.get("refused", [])],
         "derived": [d for e in chunks for d in e.get("derived", [])],
     }
-    if "subjects" in first:
-        p["subjects"] = first["subjects"]
+    if "subject_hashes" in first:
+        p["subject_hashes"] = first["subject_hashes"]
     body = jcs(p)
     return body, sha256(b"memvoy-plan-v1\n" + body).hex()
 
@@ -1528,7 +1528,7 @@ def gen_plan_hash() -> dict:
         items=[dict(first["items"][0], n=4, memory="01JF5M7A1B2C3D4E5F6G7H8J9K")],
     )
     second.pop("counts")
-    second.pop("subjects")
+    second.pop("subject_hashes")
     second.update(
         refused=[{"memory": "01JF5M8A1B2C3D4E5F6G7H8J9K", "reason": "stub"}],
         derived=[{"memory": "01JF5M7A1B2C3D4E5F6G7H8J9K", "confidence": "exact"}],

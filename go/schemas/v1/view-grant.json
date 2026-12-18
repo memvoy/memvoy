@@ -9,7 +9,7 @@
     "aud": {"type": "string", "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"},
     "sub": {"$ref": "defs.json#/$defs/ulid"},
     "role": {"$ref": "defs.json#/$defs/key_name"},
-    "purpose": {"enum": ["memory_content", "source_content", "hash_check", "plan_verify", "plan_export"]},
+    "purpose": {"enum": ["memory_content", "source_content", "hash_check", "plan_verify", "plan_export", "plan_subjects"]},
     "target": {
       "oneOf": [
         {
@@ -54,21 +54,36 @@
             "store_id": {"$ref": "defs.json#/$defs/ulid"},
             "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"},
             "format": {"enum": ["python", "curl"]},
-            "subjects": {
-              "description": "An erasure export whose script selects rows by subject (purge_side messages): plan.create's subjects, exactly. The data plane hashes the subjects typed again in the body under each hash's kid and requires the same set (400 subjects_mismatch).",
+            "subject_hashes": {
+              "description": "Present if and only if the export's items include any purge_side: the script purges each side copy's rows in the subject scopes too (messages by subject only), so verify can read clean. It is plan.create's subject_hashes exactly, the approved scopes (each {key: keyed_hash, ...}, all keys must match). The data plane hashes the scopes typed again in the body under each hash's kid, rebuilds the list and requires the same scopes (400 subjects_mismatch; plan-erasure contract).",
               "type": "array",
               "minItems": 1,
               "maxItems": 20,
               "uniqueItems": true,
               "items": {
                 "type": "object",
-                "properties": {"key": {"enum": ["user_id", "agent_id", "run_id", "app_id"]}, "hash": {"$ref": "defs.json#/$defs/keyed_hash"}},
-                "required": ["key", "hash"],
+                "properties": {
+                  "user_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "agent_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "run_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "app_id": {"$ref": "defs.json#/$defs/keyed_hash"}
+                },
+                "minProperties": 1,
                 "additionalProperties": false
               }
             }
           },
           "required": ["plan_id", "store_id", "items_sha256", "format"],
+          "additionalProperties": false
+        },
+        {
+          "description": "plan_subjects (plan-erasure contract, route 1): hash an erasure's subjects, and probe the side copies for them, in one store",
+          "type": "object",
+          "properties": {
+            "store_id": {"$ref": "defs.json#/$defs/ulid"},
+            "subjects_sha256": {"$ref": "defs.json#/$defs/sha256_hex"}
+          },
+          "required": ["store_id", "subjects_sha256"],
           "additionalProperties": false
         }
       ]
@@ -88,7 +103,7 @@
   },
   "required": ["v", "tenant", "aud", "sub", "role", "purpose", "target", "iat", "exp", "nonce", "request_id"],
   "additionalProperties": false,
-  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused. plan_export (plan-export contract) takes the export target, and only it: items_sha256 as for plan_verify; format python or curl. Its roles are operator and admin only. Its answer is a script carrying memory text, streamed to the person through the control plane and stored nowhere, like Show text; the control plane ledgers audit.export. expect is refused.",
+  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused. plan_export (plan-export contract) takes the export target, and only it: items_sha256 as for plan_verify; format python or curl. Its roles are operator and admin only. Its answer is a script carrying memory text, streamed to the person through the control plane and stored nowhere, like Show text; the control plane ledgers audit.export. expect is refused. plan_subjects (plan-erasure contract, route 1) takes the subjects target, and only it: subjects_sha256 is the lowercase hex SHA-256 of the exact subject bytes the body carries as base64url, compared as for items_sha256. Its role is admin only, and expect is refused. Its answer is keyed hashes and probe counts, never plaintext.",
   "allOf": [
     {
       "if": {"properties": {"purpose": {"const": "plan_verify"}}, "required": ["purpose"]},
@@ -105,6 +120,11 @@
     {
       "if": {"properties": {"purpose": {"enum": ["plan_verify", "plan_export"]}}, "required": ["purpose"]},
       "else": {"properties": {"target": {"not": {"required": ["plan_id"]}}}}
+    },
+    {
+      "if": {"properties": {"purpose": {"const": "plan_subjects"}}, "required": ["purpose"]},
+      "then": {"properties": {"target": {"required": ["subjects_sha256"]}, "role": {"enum": ["admin"]}}, "not": {"required": ["expect"]}},
+      "else": {"properties": {"target": {"not": {"required": ["subjects_sha256"]}}}}
     }
   ]
 }

@@ -75,7 +75,7 @@
      "kind": "plan.create",
      "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
      "plan_kind": "erasure",
-     "plan_hash": "9ca78fc0aa803c72b5709e63e9e890391d68552edf75e2c21c6fb12a099b146f",
+     "plan_hash": "7502035f15879744dac2a6d9ccce140b38e7c350dd88f86d24db0742463274d4",
      "actor": {
       "type": "user",
       "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
@@ -113,7 +113,7 @@
      "kind": "plan.create",
      "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
      "plan_kind": "erasure",
-     "plan_hash": "9ca78fc0aa803c72b5709e63e9e890391d68552edf75e2c21c6fb12a099b146f",
+     "plan_hash": "7502035f15879744dac2a6d9ccce140b38e7c350dd88f86d24db0742463274d4",
      "actor": {
       "type": "user",
       "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
@@ -156,14 +156,13 @@
       "mem0_history": 7,
       "mem0_messages": 0
      },
-     "subjects": [
+     "subject_hashes": [
       {
-       "key": "agent_id",
-       "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+       "agent_id": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "user_id": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
       },
       {
-       "key": "user_id",
-       "hash": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
+       "user_id": "k1:TCbZB0wn2J7eWScMCsFLceBxsVI5UZ91R0svO6Y0gfU"
       }
      ],
      "refused": [
@@ -174,8 +173,8 @@
      ]
     }
    ],
-   "jcs": "{\"counts\":{\"mem0\":1,\"mem0_entities\":2,\"mem0_history\":7,\"mem0_messages\":0},\"derived\":[{\"confidence\":\"exact\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\"}],\"expires_at\":\"2026-12-25T10:00:00Z\",\"items\":[{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":1,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":2,\"op\":\"purge_side\",\"side\":\"history\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":3,\"op\":\"purge_side\",\"side\":\"entities\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\",\"n\":4,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"}],\"plan_kind\":\"erasure\",\"refused\":[{\"memory\":\"01JF5M4A1B2C3D4E5F6G7H8J9K\",\"reason\":\"erased\"},{\"memory\":\"01JF5M8A1B2C3D4E5F6G7H8J9K\",\"reason\":\"stub\"}],\"subjects\":[{\"hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"key\":\"agent_id\"},{\"hash\":\"k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4\",\"key\":\"user_id\"}]}",
-   "plan_hash": "9ca78fc0aa803c72b5709e63e9e890391d68552edf75e2c21c6fb12a099b146f"
+   "jcs": "{\"counts\":{\"mem0\":1,\"mem0_entities\":2,\"mem0_history\":7,\"mem0_messages\":0},\"derived\":[{\"confidence\":\"exact\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\"}],\"expires_at\":\"2026-12-25T10:00:00Z\",\"items\":[{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":1,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":2,\"op\":\"purge_side\",\"side\":\"history\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"memory\":\"01JF5M0A1B2C3D4E5F6G7H8J9K\",\"n\":3,\"op\":\"purge_side\",\"side\":\"entities\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"},{\"expect_content_hash\":\"absent\",\"from_content_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"memory\":\"01JF5M7A1B2C3D4E5F6G7H8J9K\",\"n\":4,\"op\":\"delete\",\"store\":\"01JF3Q0A1B2C3D4E5F6G7H8J9K\"}],\"plan_kind\":\"erasure\",\"refused\":[{\"memory\":\"01JF5M4A1B2C3D4E5F6G7H8J9K\",\"reason\":\"erased\"},{\"memory\":\"01JF5M8A1B2C3D4E5F6G7H8J9K\",\"reason\":\"stub\"}],\"subject_hashes\":[{\"agent_id\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\",\"user_id\":\"k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4\"},{\"user_id\":\"k1:TCbZB0wn2J7eWScMCsFLceBxsVI5UZ91R0svO6Y0gfU\"}]}",
+   "plan_hash": "7502035f15879744dac2a6d9ccce140b38e7c350dd88f86d24db0742463274d4"
   },
   {
    "name": "two chunks, the second only refused (items [])",

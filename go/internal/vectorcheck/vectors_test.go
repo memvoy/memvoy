@@ -573,15 +573,15 @@ func TestCommandAndGrantSignatures(t *testing.T) {
 // schema's $comment and checks the plan_hash each chunk carries.
 func TestPlanHash(t *testing.T) {
 	type chunk struct {
-		PlanKind  string              `json:"plan_kind"`
-		PlanHash  string              `json:"plan_hash"`
-		ExpiresAt string              `json:"expires_at"`
-		Chunk     struct{ I, Of int } `json:"chunk"`
-		Items     []json.RawMessage   `json:"items"`
-		Counts    json.RawMessage     `json:"counts"`
-		Refused   []json.RawMessage   `json:"refused"`
-		Derived   []json.RawMessage   `json:"derived"`
-		Subjects  json.RawMessage     `json:"subjects"`
+		PlanKind      string              `json:"plan_kind"`
+		PlanHash      string              `json:"plan_hash"`
+		ExpiresAt     string              `json:"expires_at"`
+		Chunk         struct{ I, Of int } `json:"chunk"`
+		Items         []json.RawMessage   `json:"items"`
+		Counts        json.RawMessage     `json:"counts"`
+		Refused       []json.RawMessage   `json:"refused"`
+		Derived       []json.RawMessage   `json:"derived"`
+		SubjectHashes json.RawMessage     `json:"subject_hashes"`
 	}
 	var v struct {
 		Cases []struct {
@@ -626,8 +626,8 @@ func TestPlanHash(t *testing.T) {
 		}
 		obj := map[string]any{"plan_kind": chunks[0].PlanKind, "expires_at": chunks[0].ExpiresAt,
 			"items": raw, "counts": counts, "refused": refused, "derived": derived}
-		if len(chunks[0].Subjects) > 0 {
-			obj["subjects"] = chunks[0].Subjects
+		if len(chunks[0].SubjectHashes) > 0 {
+			obj["subject_hashes"] = chunks[0].SubjectHashes
 		}
 		p, err := json.Marshal(obj)
 		if err != nil {
