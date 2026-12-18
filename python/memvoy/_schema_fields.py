@@ -328,6 +328,7 @@ EVENT_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
                 "run",
                 "seq",
                 "store",
+                "supersedes",
                 "ts",
             ]
         ),

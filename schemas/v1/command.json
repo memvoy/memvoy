@@ -39,11 +39,13 @@
             "uniqueItems": true
           },
           "scopes": {"type": "array", "items": {"$ref": "defs.json#/$defs/scope", "minProperties": 1}, "maxItems": 64},
-          "payload_hash": {"$ref": "defs.json#/$defs/sha256_hex"}
+          "payload_hash": {"$ref": "defs.json#/$defs/sha256_hex"},
+          "scope": {"$ref": "defs.json#/$defs/scope", "minProperties": 1},
+          "restore_as": {"type": "string", "minLength": 1, "maxLength": 1024}
         },
         "required": ["step", "op"],
         "additionalProperties": false,
-        "$comment": "Per op (design 14.8). restore: one memory and its precondition. erase: delete native_ids (and their side copies) in one store, plus whatever the subject scopes select (each scope a native {v, h} pair per scope field); no content precondition (an erasure runs whatever the store holds, and repeating it is harmless). purge_history: the same inputs, for the store's history rows (its own step, F16). probe: count what the same inputs would select, read-only. erase, purge_history and probe need at least one native id or scope. redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex). A field of another op is refused.",
+        "$comment": "Per op (design 14.8). restore: one memory and its precondition; a deleted one (expect.current_content_hash absent) may be restored under a new native id the planner picked (restore_as, so the signed plan shows it and a retry is idempotent) and the owner scope it had (scope, native {v, h} pairs, from Memvoy's records): both or neither, and only from absent (DECISIONS 2026-12-18, ask 656e018d). erase: delete native_ids (and their side copies) in one store, plus whatever the subject scopes select (each scope a native {v, h} pair per scope field); no content precondition (an erasure runs whatever the store holds, and repeating it is harmless). purge_history: the same inputs, for the store's history rows (its own step, F16). probe: count what the same inputs would select, read-only. erase, purge_history and probe need at least one native id or scope. redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex). A field of another op is refused.",
         "allOf": [
           {
             "if": {"properties": {"op": {"const": "restore"}}, "required": ["op"]},
@@ -51,6 +53,18 @@
               "required": ["store_id", "connector_id", "native_id", "to_version_ref", "expect"],
               "not": {"anyOf": [{"required": ["native_ids"]}, {"required": ["scopes"]}, {"required": ["payload_hash"]}]}
             }
+          },
+          {
+            "if": {"properties": {"op": {"const": "restore"}}, "required": ["op"]},
+            "else": {"not": {"anyOf": [{"required": ["scope"]}, {"required": ["restore_as"]}]}}
+          },
+          {
+            "if": {"required": ["restore_as"]},
+            "then": {"required": ["scope"], "properties": {"expect": {"properties": {"current_content_hash": {"const": "absent"}}}}}
+          },
+          {
+            "if": {"required": ["scope"]},
+            "then": {"required": ["restore_as"]}
           },
           {
             "if": {"properties": {"op": {"enum": ["erase", "purge_history", "probe"]}}, "required": ["op"]},

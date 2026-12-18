@@ -191,5 +191,9 @@
   "ledger/command.step/invalid-free-text-reason.json": {"json_path": "$.reason", "validator": "enum"},
   "ledger/command.step/invalid-verified-on-erase.json": {"json_path": "$.result.side_copies[0]", "validator": "not"},
   "ledger/command.step/invalid-text-in-result.json": {"json_path": "$.result", "validator": "additionalProperties"},
-  "ledger/command.step/invalid-hash-on-erase.json": {"json_path": "$.result", "validator": "not"}
+  "ledger/command.step/invalid-hash-on-erase.json": {"json_path": "$.result", "validator": "not"},
+  "events/write.expect/invalid-supersedes-on-erase.json": {"json_path": "$.op", "validator": "const"},
+  "command/invalid-restore-as-over-live.json": {"json_path": "$.steps[0].expect.current_content_hash", "validator": "const"},
+  "command/invalid-restore-as-without-scope.json": {"json_path": "$.steps[0]", "validator": "required"},
+  "command/invalid-restore-as-on-erase.json": {"json_path": "$.steps[0]", "validator": "not"}
 }

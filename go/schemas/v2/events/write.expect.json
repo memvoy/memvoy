@@ -10,8 +10,14 @@
     "store": {"$ref": "../defs.json#/$defs/store"},
     "native_id": {"$ref": "../defs.json#/$defs/native"},
     "expected_content_hash": {"oneOf": [{"$ref": "../defs.json#/$defs/keyed_hash"}, {"type": "null"}]},
-    "op": {"enum": ["restore", "erase", "merge", "relink"]}
+    "op": {"enum": ["restore", "erase", "merge", "relink"]},
+    "supersedes": {
+      "description": "A restore of a deleted memory under a new native id (command step restore_as): the old native id it replaces. The projection makes the same supersedes edge as version.observed's, so Trace links the old memory to the restored one (DECISIONS 2026-12-18, ask 656e018d).",
+      "$ref": "../defs.json#/$defs/native"
+    }
   },
   "required": ["kind", "command_id", "store", "native_id", "expected_content_hash", "op"],
+  "if": {"required": ["supersedes"]},
+  "then": {"properties": {"op": {"const": "restore"}}},
   "unevaluatedProperties": false
 }
