@@ -148,7 +148,7 @@ def test_other_builders_validate():
 
 def test_mem0_connectors_declare_side_copies(tmp_path):
     """The deletion receipt's fallback: every Mem0 side copy is declared and none is checked yet (pgvector's
-    flip when the executor erases and re-checks them, G3b; hosted Mem0 has no API for them), so a receipt
+    flip when the verify job runs the read-only probes, PP4; hosted Mem0 has no API for them), so a receipt
     names each one as not verified. No I/O: the manifest is built from config alone."""
     pg_cls, hosted_cls = memvoy_connectors.load("mem0_pgvector"), memvoy_connectors.load("mem0_platform")
     pg = pg_cls({"host": "db.invalid"}, {}, HASHER)

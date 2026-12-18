@@ -50,13 +50,14 @@ from __future__ import annotations
 import random
 import time
 import uuid
-from collections.abc import Generator, Iterator, Mapping, Sequence
+from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from memvoy import _storeref
 
+from . import mem0_probe as probe_mod
 from . import register
 from .contract import (
     PAUSE,
@@ -255,6 +256,15 @@ class Mem0PlatformConnector(Connector):
             SideCopy("history", readable=True, checked=False),
             SideCopy("messages", readable=False, checked=False),
         )
+
+    def probe(
+        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]] = ()
+    ) -> dict[str, probe_mod.SideProbe]:
+        """Hosted side copies cannot be counted through the API: every one is `not_checkable`, so a
+        receipt never calls them verified. The memories themselves are read with `get`."""
+        probe_mod.memory_ids(memory_ids)
+        probe_mod.subject_scopes(scopes)
+        return probe_mod.not_checkable()
 
     # ---- API -----------------------------------------------------------------------------------
 

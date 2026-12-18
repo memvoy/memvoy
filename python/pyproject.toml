@@ -24,7 +24,7 @@ connectors = ["psycopg[binary]>=3.1,<4"]  # memvoy_connectors (design 10): Mem0 
 dev = ["pytest==9.2.0", "jsonschema==4.26.0", "ruff==0.17.7", "mypy==2.4.1", "rfc8785==0.1.4", "cryptography==51.0.1", "unicodedata2==15.1.0", "mem0ai==2.2.1", "psycopg[binary]==3.3.10", "psycopg-pool==3.3.0"]
 
 [tool.setuptools]
-packages = ["memvoy", "memvoy.git", "memvoy.mem0", "memvoy_connectors", "memvoy_connectors.testkit", "memvoy_writers"]
+packages = ["memvoy", "memvoy.git", "memvoy.mem0", "memvoy_connectors", "memvoy_connectors.testkit", "memvoy_export"]
 
 [tool.setuptools.package-data]
 memvoy = ["py.typed", "_unicode/casefold-15.1.0.txt", "_unicode/LICENSE"]
@@ -44,5 +44,5 @@ testpaths = ["tests"]
 
 [tool.mypy]
 strict = true
-files = ["memvoy", "memvoy_connectors", "memvoy_writers"]
+files = ["memvoy", "memvoy_connectors", "memvoy_export"]
 python_version = "3.10"
