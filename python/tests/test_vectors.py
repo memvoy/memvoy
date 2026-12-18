@@ -168,8 +168,9 @@ def test_plan_hash_vectors():
             "refused": [r for e in chunks for r in e.get("refused", [])],
             "derived": [d for e in chunks for d in e.get("derived", [])],
         }
-        if "subject_hashes" in chunks[0]:
-            p["subject_hashes"] = chunks[0]["subject_hashes"]
+        for k in ("subject_hashes", "notices"):
+            if k in chunks[0]:
+                p[k] = chunks[0][k]
         body = rfc8785.dumps(p)
         assert body.decode() == case["jcs"], case["name"]
         digest = hashlib.sha256(b"memvoy-plan-v1\n" + body).hexdigest()

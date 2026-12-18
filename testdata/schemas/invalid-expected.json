@@ -266,5 +266,14 @@
   "batch/invalid-unrouted-negative.json": {"json_path": "$.batch.unrouted", "validator": "minimum"},
   "batch/invalid-connector-unrouted.json": {"json_path": "$.batch", "validator": "not"},
   "ledger/producer.batch/invalid-server-unrouted.json": {"json_path": "$", "validator": "not"},
-  "ledger/producer.batch/invalid-unrouted-string.json": {"json_path": "$.unrouted", "validator": "type"}
+  "ledger/producer.batch/invalid-unrouted-string.json": {"json_path": "$.unrouted", "validator": "type"},
+  "ledger/plan.create/invalid-notice-unknown-code.json": {"json_path": "$.notices[0].code", "validator": "enum"},
+  "ledger/plan.create/invalid-notice-without-side.json": {"json_path": "$.notices[0]", "validator": "required"},
+  "ledger/plan.create/invalid-notice-older-key-with-side.json": {"json_path": "$.notices[0]", "validator": "not"},
+  "ledger/plan.create/invalid-notice-messages-wrong-side.json": {"json_path": "$.notices[0].side", "validator": "const"},
+  "ledger/plan.create/invalid-notice-text.json": {"json_path": "$.notices[0]", "validator": "additionalProperties"},
+  "ledger/plan.create/invalid-notices-empty.json": {"json_path": "$.notices", "validator": "minItems"},
+  "ledger/plan.create/invalid-notices-duplicate.json": {"json_path": "$.notices", "validator": "uniqueItems"},
+  "ledger/plan.create/invalid-notices-on-rollback.json": {"json_path": "$.plan_kind", "validator": "const"},
+  "ledger/plan.create/invalid-notices-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"}
 }
