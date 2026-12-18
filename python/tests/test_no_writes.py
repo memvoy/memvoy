@@ -5,7 +5,8 @@ A static check over the shipped Python packages (tests and the connector testkit
 - No write SQL (INSERT, UPDATE ... SET, DELETE FROM, DROP, TRUNCATE, ALTER, CREATE, GRANT) in any string
   outside `memvoy_export`, which holds the statements the customer runs and never runs them.
 - The connectors (the data plane): no Mem0 SDK import (its client can write; connectors read the
-  database or the read-only HTTP client), SQLite opened `mode=ro` only, no `read_only = False`, no HTTP
+  database or the read-only HTTP client), SQLite opened only with `uri=True` and `mode=ro`, no
+  `read_only = False`, no HTTP
   write method, git only through read subcommands on Memvoy's own mirror, and the hosted client's route
   allowlist holds only reads.
 - `memvoy_export` imports no database, HTTP or process module and calls nothing that connects.
@@ -112,6 +113,27 @@ def _imports(tree: ast.AST) -> Iterator[tuple[int, str]]:
             yield node.lineno, base
 
 
+def _sqlite_writable(call: ast.Call) -> bool:
+    """A `sqlite3.connect` that does not open its database read-only: it needs `uri=True` and a
+    "mode=ro" literal in its database argument (a plain path opens read-write)."""
+    func = call.func
+    if not (isinstance(func, ast.Attribute) and func.attr == "connect"):
+        return False
+    if not (isinstance(func.value, ast.Name) and func.value.id == "sqlite3"):
+        return False
+    uri = any(
+        k.arg == "uri" and isinstance(k.value, ast.Constant) and k.value.value is True for k in call.keywords
+    )
+    target = (
+        call.args[0] if call.args else next((k.value for k in call.keywords if k.arg == "database"), None)
+    )
+    read_only = target is not None and any(
+        isinstance(n, ast.Constant) and isinstance(n.value, str) and re.search(r"mode=ro\b", n.value)
+        for n in ast.walk(target)
+    )
+    return not (uri and read_only)
+
+
 def _http_write(call: ast.Call) -> bool:
     """A request call whose method (first argument or `method=`) is a write."""
     func = call.func
@@ -145,6 +167,8 @@ def violations(root: Path = ROOT) -> list[str]:
                     and not (isinstance(node.value, ast.Constant) and node.value.value is True)
                 ):
                     out.append(f"{rel}:{node.lineno}: read_only not set to True")
+                if isinstance(node, ast.Call) and _sqlite_writable(node):
+                    out.append(f"{rel}:{node.lineno}: SQLite opened without uri=True and mode=ro")
                 if isinstance(node, ast.Call) and _http_write(node):
                     out.append(f"{rel}:{node.lineno}: HTTP write method")
                 if (
@@ -189,7 +213,7 @@ def test_the_hosted_client_allows_only_read_routes():
 
 
 def test_the_writers_are_gone():
-    assert not (ROOT / "memvoy_writers").exists()
+    assert not list((ROOT / "memvoy_writers").rglob("*.py"))  # a stale __pycache__ is not code
     assert "memvoy_writers" not in (ROOT / "pyproject.toml").read_text(encoding="utf-8")
 
 
@@ -201,6 +225,7 @@ PLANTS = {
     "memvoy_connectors/planted_sqlite.py": 'U = "file:x.db?mode=rw"\n',
     "memvoy_connectors/planted_http.py": 'def f(self):\n    self._request("DELETE", "/v1/memories/x/")\n',
     "memvoy_connectors/planted_urllib.py": 'import urllib.request as u\nR = u.Request("x", method="put")\n',
+    "memvoy_connectors/planted_plain_sqlite.py": "import sqlite3\n\nC = sqlite3.connect('x.db')\n",
     "memvoy_connectors/planted_ro.py": "def f(conn):\n    conn.read_only = False\n",
     "memvoy_connectors/planted_git.py": 'def f(self):\n    self._git("push", "origin")\n',
     "memvoy_export/planted_exec.py": "import psycopg\n\ndef f(conn):\n    conn.execute('x')\n",
