@@ -766,3 +766,136 @@ def test_side_writer_erases_a_subjects_entities_and_refuses_the_read_only_role(h
     assert wrong.probe([], ALPHA)["entities"].error_class == "SideStoreMissing"  # never "absent"
     w.close()
     wrong.close()
+
+
+# ---- executor main-store writer (W1) ---------------------------------------------------------------
+
+
+def main_writer(harness: PgHarness, conninfo: str = DSN) -> Any:
+    from memvoy_writers.mem0_pgvector import Mem0PgvectorWriter
+
+    config = dict(harness.address, history_db_path=harness.history)
+    return Mem0PgvectorWriter(config, {"conninfo": conninfo}, HASHER, embedder=FakeEmbedder())
+
+
+def history_rows(harness: PgHarness, native_id: str) -> list[tuple[Any, ...]]:
+    import sqlite3
+
+    conn = sqlite3.connect(harness.history)
+    try:
+        return conn.execute(
+            "SELECT id, old_memory, new_memory, event, actor_id, role FROM history WHERE memory_id = ? "
+            "ORDER BY rowid",
+            (native_id,),
+        ).fetchall()
+    finally:
+        conn.close()
+
+
+def stored(harness: PgHarness, native_id: str) -> tuple[dict[str, Any], str] | None:
+    with psycopg.connect(DSN) as conn:
+        row = conn.execute(
+            f"SELECT payload, vector::text FROM {harness.table} WHERE id = %s", [native_id]
+        ).fetchone()
+    return (row[0], row[1]) if row is not None else None
+
+
+def scope_entities(harness: PgHarness, user: str, native_id: str) -> list[tuple[str, list[str]]]:
+    """(entity text, links with native_id shown as "M") of one user's entities."""
+    with psycopg.connect(DSN) as conn:
+        rows = conn.execute(
+            f"SELECT payload FROM {harness.table}_entities WHERE payload->>'user_id' = %s", [user]
+        ).fetchall()
+    return sorted(
+        (p["data"], sorted("M" if m == native_id else "other" for m in p["linked_memory_ids"]))
+        for (p,) in rows
+    )
+
+
+def fake_entities(text: str) -> list[tuple[str, str]]:
+    return (
+        [("PERSON", "Ada"), ("CITY", "Paris")] if "tea" in text else [("PERSON", "Bob"), ("CITY", "paris ")]
+    )
+
+
+def test_restore_writes_what_mem0s_update_writes(harness, monkeypatch):
+    import mem0.utils.entity_extraction
+
+    for module in (mem0.memory.main, mem0.utils.entity_extraction):
+        monkeypatch.setattr(module, "extract_entities", fake_entities)
+    monkeypatch.setattr(
+        mem0.memory.main,
+        "extract_entities_batch",
+        lambda texts, batch_size=32: [fake_entities(t) for t in texts],
+    )
+    entity_table(harness)
+    old, new = f"{CANARY} likes tea", f"{CANARY} likes coffee"
+    a, b = harness.write(old, {"user_id": "alpha"}), harness.write(old, {"user_id": "beta"})
+    others = [
+        harness.write(f"{CANARY} drinks tea", {"user_id": u}) for u in ("alpha", "beta")
+    ]  # shared entities
+    for native_id in (a, b):
+        harness.update(native_id, new)
+    harness.memory.update(a, old)  # the reference: what Mem0 2.2.1 writes
+    w = main_writer(harness)
+    ref = next(r[0] for r in history_rows(harness, b) if r[3] == "ADD")
+    result = w.restore(b, ref, HASHER.content(new), HASHER.content(old))
+    assert result.status == "restored" and result.history == "written" and CANARY not in repr(result)
+    (pa, va), (pb, vb) = stored(harness, a), stored(harness, b)  # type: ignore[misc]
+    skip = {"user_id", "created_at", "updated_at"}
+    assert {k: v for k, v in pa.items() if k not in skip} == {k: v for k, v in pb.items() if k not in skip}
+    assert va == vb and pb["data"] == old and pb["created_at"] < pb["updated_at"]
+    assert scope_entities(harness, "alpha", a) == scope_entities(harness, "beta", b) != []
+    assert [r[1:] for r in history_rows(harness, a)] == [r[1:] for r in history_rows(harness, b)]
+    assert all(stored(harness, o) is not None for o in others)
+    # A resumed step writes nothing; a newer write by the agent is never overwritten.
+    assert w.restore(b, ref, HASHER.content(new)).status == "already"
+    assert len(history_rows(harness, b)) == 3
+    harness.update(b, new)
+    harness.update(b, f"{CANARY} newer")
+    assert w.restore(b, ref, HASHER.content(new)).status == "changed_since_plan"
+    assert stored(harness, b)[0]["data"] == f"{CANARY} newer"  # type: ignore[index]
+    harness.delete(b)
+    assert w.restore(b, ref, HASHER.content(new)).status == "absent"
+    assert w.current_hash(b) == "absent" and w.current_hash(a) == HASHER.content(old)
+    w.close()
+
+
+def test_restore_and_erase_refuse_the_read_only_role(harness):
+    from memvoy_writers.mem0_side import ReadOnlyCredential
+
+    old = f"{CANARY} likes tea"
+    a = harness.write(old, {"user_id": "alpha"})
+    harness.update(a, f"{CANARY} likes coffee")
+    ref = history_rows(harness, a)[0][0]
+    ro = main_writer(harness, harness.ro_dsn)
+    with pytest.raises(ReadOnlyCredential):
+        ro.restore(a, ref, HASHER.content(f"{CANARY} likes coffee"))
+    with pytest.raises(ReadOnlyCredential):
+        ro.erase([a], purge_history=True)
+    assert stored(harness, a)[0]["data"] == f"{CANARY} likes coffee"  # type: ignore[index]
+    ro.close()
+
+
+def test_erase_deletes_the_rows_and_their_side_copies(harness):
+    a, b = (
+        harness.write(f"{CANARY} one", {"user_id": "alpha"}),
+        harness.write(f"{CANARY} two", {"user_id": "alpha"}),
+    )
+    w = main_writer(harness)
+    before = w.probe([a])
+    assert (before.main.status, before.main.rows, before.sides["history"].status) == (
+        "remaining",
+        1,
+        "remaining",
+    )
+    result = w.erase([a.upper()], purge_history=True)
+    assert (result.main.status, result.main.rows) == ("erased", 1) and result.sides[
+        "history"
+    ].status == "erased"
+    assert result.sides["entities"].status in ("absent", "erased") and CANARY not in repr(result)
+    after = w.probe([a])
+    assert (after.main.status, after.sides["history"].status) == ("clean", "clean")
+    assert w.erase([a], purge_history=True).main.rows == 0  # resumable
+    assert stored(harness, a) is None and stored(harness, b) is not None and history_rows(harness, b)
+    w.close()
