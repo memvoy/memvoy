@@ -190,5 +190,6 @@
   "ledger/command.step/invalid-done-with-reason.json": {"json_path": "$", "validator": "not"},
   "ledger/command.step/invalid-free-text-reason.json": {"json_path": "$.reason", "validator": "enum"},
   "ledger/command.step/invalid-verified-on-erase.json": {"json_path": "$.result.side_copies[0]", "validator": "not"},
-  "ledger/command.step/invalid-text-in-result.json": {"json_path": "$.result", "validator": "additionalProperties"}
+  "ledger/command.step/invalid-text-in-result.json": {"json_path": "$.result", "validator": "additionalProperties"},
+  "ledger/command.step/invalid-hash-on-erase.json": {"json_path": "$.result", "validator": "not"}
 }
