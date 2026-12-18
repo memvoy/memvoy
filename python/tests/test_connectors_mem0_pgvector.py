@@ -818,16 +818,18 @@ def fake_entities(text: str) -> list[tuple[str, str]]:
     )
 
 
-def test_restore_writes_what_mem0s_update_writes(harness, monkeypatch):
+def patch_entities(monkeypatch: pytest.MonkeyPatch) -> None:
     import mem0.utils.entity_extraction
 
     for module in (mem0.memory.main, mem0.utils.entity_extraction):
         monkeypatch.setattr(module, "extract_entities", fake_entities)
-    monkeypatch.setattr(
-        mem0.memory.main,
-        "extract_entities_batch",
-        lambda texts, batch_size=32: [fake_entities(t) for t in texts],
-    )
+        monkeypatch.setattr(
+            module, "extract_entities_batch", lambda texts, batch_size=32: [fake_entities(t) for t in texts]
+        )
+
+
+def test_restore_writes_what_mem0s_update_writes(harness, monkeypatch):
+    patch_entities(monkeypatch)
     entity_table(harness)
     old, new = f"{CANARY} likes tea", f"{CANARY} likes coffee"
     a, b = harness.write(old, {"user_id": "alpha"}), harness.write(old, {"user_id": "beta"})
@@ -949,3 +951,71 @@ def test_restore_links_survive_a_concurrent_agent_write(harness, race):
             [("PERSON", "Ada", FakeEmbedder().embed("Ada"))],
         )
     assert entity_links(harness) == {"Ada": [theirs, mine] if race == "link" else [mine]}
+
+
+# ---- a deleted memory restored under a new id (W1b) ------------------------------------------------
+
+
+def test_a_deleted_memory_comes_back_as_mem0_adds_it(harness, monkeypatch):
+    patch_entities(monkeypatch)
+    entity_table(harness)
+    scope = {"user_id": "alpha", "agent_id": "bot"}
+    text = f"{CANARY} likes tea"
+    reference = harness.write(text, scope)  # what Mem0 2.2.1 writes for the same text and owner
+    gone = harness.write(text, scope)
+    ref = next(r[0] for r in history_rows(harness, gone) if r[3] == "ADD")
+    harness.delete(gone)
+    w = main_writer(harness)
+    new = str(uuid.uuid4())
+    signed = {k: {"v": v, "h": HASHER.native(v)} for k, v in scope.items()}
+    result = w.restore(gone, ref, "absent", HASHER.content(text), scope=signed, restore_as=new)
+    assert (result.status, result.history) == ("restored", "written") and CANARY not in repr(result)
+    (pr, vr), (pn, vn) = stored(harness, reference), stored(harness, new)  # type: ignore[misc]
+    skip = {"created_at", "updated_at"}
+    assert {k: v for k, v in pr.items() if k not in skip} == {k: v for k, v in pn.items() if k not in skip}
+    assert vr == vn and pn["created_at"] == pn["updated_at"] and stored(harness, gone) is None
+    assert entity_links(harness) == {"Ada": [new], "Paris": [new]}  # Mem0's infer=False add links none
+    assert [r[1:] for r in history_rows(harness, new)] == [r[1:] for r in history_rows(harness, reference)]
+    assert w.current_hash(new) == HASHER.content(text)
+
+    # A resumed step writes nothing; a taken new id or a returned old id is never overwritten.
+    again = w.restore(gone, ref, "absent", HASHER.content(text), scope=signed, restore_as=new)
+    assert again.status == "already" and len(history_rows(harness, new)) == 1
+    other = harness.write(f"{CANARY} something else", scope)
+    taken = w.restore(gone, ref, "absent", scope=signed, restore_as=other)
+    assert taken.status == "changed_since_plan" and stored(harness, other)[0]["data"] != text  # type: ignore[index]
+    harness.admin('INSERT INTO {table} (id, payload) VALUES (%s, \'{"data": "back"}\')', [gone])
+    fresh = str(uuid.uuid4())
+    back = w.restore(gone, ref, "absent", scope=signed, restore_as=fresh)
+    assert back.status == "changed_since_plan" and stored(harness, fresh) is None
+    w.close()
+
+
+def test_restore_many_brings_back_a_mass_delete_and_resumes(harness, monkeypatch):
+    from memvoy_writers.mem0_pgvector import RestoreStep
+    from memvoy_writers.mem0_side import ReadOnlyCredential
+
+    patch_entities(monkeypatch)
+    entity_table(harness)
+    scope = {"user_id": "alpha"}
+    ids = [harness.write(f"{CANARY} fact {i} with tea", scope) for i in range(5)]
+    refs = [history_rows(harness, m)[0][0] for m in ids]
+    for m in ids:
+        harness.delete(m)
+    news = [str(uuid.uuid4()) for _ in ids]
+    steps = [
+        RestoreStep(
+            m, r, "absent", scope={"user_id": {"v": "alpha", "h": HASHER.native("alpha")}}, restore_as=n
+        )
+        for m, r, n in zip(ids, refs, news, strict=True)
+    ]
+    with pytest.raises(ReadOnlyCredential):
+        list(main_writer(harness, harness.ro_dsn).restore_many(steps))
+    w = main_writer(harness)
+    assert [r.status for r in w.restore_many(steps[:2], chunk=2)] == ["restored"] * 2  # stopped halfway
+    assert [r.status for r in w.restore_many(steps, chunk=2)] == ["already"] * 2 + ["restored"] * 3
+    assert [stored(harness, n)[0]["data"] for n in news] == [f"{CANARY} fact {i} with tea" for i in range(5)]  # type: ignore[index]
+    assert all(stored(harness, m) is None for m in ids)
+    links = entity_links(harness)
+    assert links and all(sorted(v) == sorted(news) for v in links.values())  # type: ignore[arg-type]
+    w.close()

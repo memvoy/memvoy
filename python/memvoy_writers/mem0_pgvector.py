@@ -22,8 +22,19 @@ The precondition is checked again inside the transaction that writes, with the r
 by the agent between the executor's check and this write is never overwritten (C13). The collection
 row, its vector and the entities commit together; the history row (another file) follows, as in Mem0.
 A crash between the two leaves the memory restored without its history row; the next attempt finds
-the memory already restored. Restoring a memory that is now deleted is not supported: Mem0's history
-does not keep the memory's owner, so the step is refused as `absent` and nothing is written.
+the memory already restored.
+
+A deleted memory (expected "absent") comes back only with the step's `restore_as` and `scope` (W1b,
+DECISIONS 2026-12-18): Mem0's history does not keep a memory's owner, so the signed step carries the
+owner keys from Memvoy's records (native {v, h} pairs; each h must be the keyed hash of its v, and the
+v is written exactly as signed), and the planner's new id, which the executor's `write.expect` links
+to the old one (`supersedes`). It is written as Mem0 2.2.1's `_create_memory` would: a new row under
+`restore_as`, its entities linked in `scope`, and Mem0's ADD history row. The old id must still be
+absent and the new one absent or already holding the text. Without them, the step is refused as
+`absent` and nothing is written.
+
+`restore_many` is the bulk path (e.g. undoing a mass-loss episode): per chunk of steps, one batch
+embedding call and one batch entity extraction, then each step in its own transaction.
 
 `erase(native_ids, purge_history, scopes)` deletes the memories' rows in one transaction, then erases
 their side copies (`memvoy_writers.mem0_side`) with the same ids and subject scopes. Mem0's own delete
@@ -38,8 +49,8 @@ from __future__ import annotations
 import hashlib
 import sqlite3
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, field
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
@@ -64,6 +75,7 @@ if TYPE_CHECKING:
 ABSENT = "absent"  # the hash of a memory that is not there (design 14.2 `current_content_hash`)
 ENTITY_MATCH = 0.95  # Mem0 2.2.1 _upsert_entity: a semantic match needs this score (1 - cosine distance)
 ENTITY_LIST_MAX = 10_000  # Mem0 lists at most this many entities of a scope for the exact match
+RESTORE_CHUNK = 100  # restore_many: steps embedded per batch call
 
 Status = Literal[
     "restored",  # written
@@ -102,6 +114,37 @@ class EraseResult:
     sides: Mapping[str, SideResult] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class RestoreStep:
+    """One restore step of a signed command (design 14.2). `scope` and `restore_as` restore a deleted
+    memory (expected_current_hash "absent"): Mem0 keeps no owner for it, so the step carries the owner
+    keys from Memvoy's records, and the planner picks its new id, so a retried step finds it (W1b)."""
+
+    native_id: str
+    ref: str
+    expected_current_hash: str
+    expected_after_hash: str | None = None
+    scope: Mapping[str, Mapping[str, str]] | None = None  # as signed: {"user_id": {"v": ..., "h": ...}}
+    restore_as: str | None = None
+
+
+def _owner(scope: Mapping[str, Mapping[str, str]]) -> dict[str, str]:
+    """The owner keys to write, exactly as signed (each pair's "v")."""
+    return {k: pair["v"] for k, pair in scope.items()}
+
+
+@dataclass(frozen=True)
+class _Version:
+    text: str
+    after: str  # its keyed content hash
+    actor_id: str | None
+    role: str | None
+
+
+class EmbeddingCountMismatch(RuntimeError):
+    """The embedder or entity extractor returned a different number of results than texts."""
+
+
 def _uuid(value: object) -> str:
     """Mem0's id form (lower-case canonical UUID)."""
     try:
@@ -127,6 +170,29 @@ def mem0_payload(existing: Mapping[str, Any], text: str, now: datetime | None = 
     payload["text_lemmatized"] = lemmatize_for_bm25(text)
     payload["created_at"] = existing.get("created_at")
     payload["updated_at"] = (now or datetime.now(timezone.utc)).isoformat()
+    return payload
+
+
+def new_payload(
+    scope: Mapping[str, str],
+    text: str,
+    actor_id: str | None = None,
+    role: str | None = None,
+    now: datetime | None = None,
+) -> dict[str, Any]:
+    """The payload Mem0 2.2.1's `Memory._create_memory` writes for `text` added under `scope`."""
+    from mem0.utils.lemmatization import lemmatize_for_bm25
+
+    payload: dict[str, Any] = dict(scope)
+    if actor_id is not None:
+        payload["actor_id"] = actor_id
+    if role is not None:
+        payload["role"] = role
+    payload["data"] = text
+    payload["hash"] = hashlib.md5(text.encode()).hexdigest()  # noqa: S324 - Mem0's own field
+    payload["created_at"] = (now or datetime.now(timezone.utc)).isoformat()
+    payload["updated_at"] = payload["created_at"]
+    payload["text_lemmatized"] = lemmatize_for_bm25(text)
     return payload
 
 
@@ -175,39 +241,139 @@ class Mem0PgvectorWriter:
     # ---- restore -------------------------------------------------------------------------------
 
     def restore(
-        self, native_id: str, ref: str, expected_current_hash: str, expected_after_hash: str | None = None
+        self,
+        native_id: str,
+        ref: str,
+        expected_current_hash: str,
+        expected_after_hash: str | None = None,
+        *,
+        scope: Mapping[str, Mapping[str, str]] | None = None,
+        restore_as: str | None = None,
     ) -> WriteResult:
-        """Write history row `ref`'s text back to the memory when it holds `expected_current_hash`."""
-        memory_id = _uuid(native_id)
-        if not isinstance(ref, str) or not ref:
-            raise ValueError("ref must be a Mem0 history row id")
-        if not isinstance(expected_current_hash, str) or not expected_current_hash:
-            raise ValueError("expected_current_hash must be a content hash or 'absent'")
+        """Write history row `ref`'s text back to the memory when it holds `expected_current_hash`; with
+        `restore_as` and `scope`, bring a deleted memory back under that new id (W1b)."""
+        step = RestoreStep(native_id, ref, expected_current_hash, expected_after_hash, scope, restore_as)
+        return next(iter(self.restore_many([step])))
+
+    def restore_many(self, steps: Iterable[RestoreStep], chunk: int = RESTORE_CHUNK) -> Iterator[WriteResult]:
+        """One result per step, in order, as each chunk of `chunk` steps is written (the bulk path, e.g.
+        undoing a mass-loss episode): texts and entities are embedded with one `embed_batch` call per
+        chunk, and entities extracted with Mem0's batch extractor. Each step is still its own
+        transaction, so a run stopped halfway resumes: done steps report `already`. Every step is
+        checked first; a malformed step raises before anything is written."""
+        checked = [self._checked(s) for s in steps]
+        if chunk < 1:
+            raise ValueError("chunk must be at least 1")
         history = self._history_path()
         self._conninfo()
+        return self._restore_chunks(checked, history, chunk)
+
+    def _restore_chunks(self, steps: list[RestoreStep], history: str, chunk: int) -> Iterator[WriteResult]:
+        for start in range(0, len(steps), chunk):
+            yield from self._restore_chunk(steps[start : start + chunk], history)
+
+    def _checked(self, step: RestoreStep) -> RestoreStep:
+        if not isinstance(step.ref, str) or not step.ref:
+            raise ValueError("ref must be a Mem0 history row id")
+        expected = step.expected_current_hash
+        if not isinstance(expected, str) or not expected:
+            raise ValueError("expected_current_hash must be a content hash or 'absent'")
+        memory_id = _uuid(step.native_id)
+        if step.restore_as is None and step.scope is None:
+            return replace(step, native_id=memory_id)
+        if step.restore_as is None or step.scope is None:
+            raise ValueError("restoring a deleted memory needs both restore_as and scope")
+        if expected != ABSENT:
+            raise ValueError("restore_as is only for a deleted memory (expected_current_hash 'absent')")
+        new_id = _uuid(step.restore_as)
+        if new_id == memory_id:
+            raise ValueError("restore_as must be a new id")  # a self-supersedes would loop in Trace
+        scope = step.scope
+        if not isinstance(scope, Mapping) or not scope or not all(k in SCOPE_KEYS for k in scope):
+            raise ValueError(f"scope must name some of {', '.join(SCOPE_KEYS)}")
+        pairs: dict[str, dict[str, str]] = {}
+        for key, pair in scope.items():
+            value = pair.get("v") if isinstance(pair, Mapping) else None
+            if not isinstance(value, str) or not 0 < len(value) <= 1024:
+                raise ValueError("scope values must be native {v, h} pairs with a non-empty v")
+            if pair.get("h") != self.hasher.native(value):
+                raise ValueError("a scope pair's h is not the keyed hash of its v")
+            pairs[key] = {"v": value, "h": pair["h"]}
+        return replace(step, native_id=memory_id, restore_as=new_id, scope=pairs)
+
+    def _restore_chunk(self, steps: list[RestoreStep], history: str) -> Iterator[WriteResult]:
+        results: list[WriteResult | None] = [None] * len(steps)
+        ready: list[tuple[int, _Version]] = []
+        for i, step in enumerate(steps):
+            try:
+                got = self._prepare(step, history)
+            except (ValueError, side_mod.SideStoreMissing):
+                raise  # configuration errors (ReadOnlyCredential is one): the executor's to fix
+            except Exception as exc:  # noqa: BLE001 - the class name goes on the receipt, never the message
+                got = WriteResult("error", error_class=type(exc).__name__)
+            if isinstance(got, WriteResult):
+                results[i] = got
+            else:
+                ready.append((i, got))
+        # Embeddings and entity extraction before any transaction: they call the embedding service.
         try:
-            text = self._version_text(history, memory_id, ref)
-            if text is None:
-                return WriteResult("version_missing")
-            after = self.hasher.content(text)
-            if expected_after_hash is not None and expected_after_hash != after:
-                return WriteResult("version_mismatch")
-            decided = self._decide(self.current(memory_id), after, expected_current_hash)
-            if decided is not None:
-                return decided
-            # Embeddings and entity extraction before the transaction: they call the embedding service.
-            vector = self._embed(text, "update")
-            entities = self._entities_of(text)
-            outcome = self._write(memory_id, text, after, expected_current_hash, vector, entities)
+            vectors = self._embed_many(
+                [(v.text, "add" if steps[i].restore_as else "update") for i, v in ready]
+            )
+            entities = self._entities_many([v.text for _, v in ready])
         except (ValueError, side_mod.SideStoreMissing):
-            raise  # configuration errors (ReadOnlyCredential is one): the executor's to fix
-        except Exception as exc:  # noqa: BLE001 - the class name goes on the receipt, never the message
+            raise
+        except Exception as exc:  # noqa: BLE001
+            for i, _ in ready:
+                results[i] = WriteResult("error", error_class=type(exc).__name__)
+            ready = []
+        for n, (i, version) in enumerate(ready):
+            results[i] = self._apply(steps[i], version, vectors[n], entities[n], history)
+        for result in results:
+            assert result is not None
+            yield result
+
+    def _prepare(self, step: RestoreStep, history: str) -> WriteResult | _Version:
+        """The step's text, or the result when nothing needs writing (the 14.5 rule, checked again
+        when writing)."""
+        version = self._version(history, step.native_id, step.ref)
+        if version is None:
+            return WriteResult("version_missing")
+        if step.expected_after_hash is not None and step.expected_after_hash != version.after:
+            return WriteResult("version_mismatch")
+        if step.restore_as is None:
+            decided = self._decide(self.current(step.native_id), version.after, step.expected_current_hash)
+        else:
+            decided = self._decide_new(
+                self.current(step.native_id), self.current(step.restore_as), version.after
+            )
+        return decided if decided is not None else version
+
+    def _apply(
+        self,
+        step: RestoreStep,
+        version: _Version,
+        vector: list[float],
+        entities: list[tuple[str, str, list[float]]],
+        history: str,
+    ) -> WriteResult:
+        try:
+            if step.restore_as is None:
+                outcome = self._write(
+                    step.native_id, version.text, version.after, step.expected_current_hash, vector, entities
+                )
+            else:
+                assert step.scope is not None
+                outcome = self._insert(step, version, vector, entities)
+        except (ValueError, side_mod.SideStoreMissing):
+            raise
+        except Exception as exc:  # noqa: BLE001
             return WriteResult("error", error_class=type(exc).__name__)
         if isinstance(outcome, WriteResult):
             return outcome
-        prev, payload = outcome
+        memory_id, prev, payload = outcome
         try:
-            self._add_history(history, memory_id, prev, text, payload)
+            self._add_history(history, memory_id, prev, version.text, payload)
         except Exception as exc:  # noqa: BLE001
             return WriteResult("restored", 1, history="error", history_error_class=type(exc).__name__)
         return WriteResult("restored", 1, history="written")
@@ -231,7 +397,7 @@ class Mem0PgvectorWriter:
         expected: str,
         vector: list[float],
         entities: list[tuple[str, str, list[float]]],
-    ) -> WriteResult | tuple[str, dict[str, Any]]:
+    ) -> WriteResult | tuple[str, str | None, dict[str, Any]]:
         from psycopg import sql
         from psycopg.types.json import Jsonb
 
@@ -264,25 +430,102 @@ class Mem0PgvectorWriter:
                 if entity_table is not None:
                     self._unlink(cur, entity_table, memory_id, scope)
                     self._link(cur, entity_table, memory_id, scope, entities)
-                return prev, payload
+                return memory_id, prev, payload
         except Exception:
             self.close()  # a broken connection is replaced on the next call
             raise
 
+    def _decide_new(self, old: Record | None, new: Record | None, after: str) -> WriteResult | None:
+        """The 14.5 rule for a deleted memory restored under a new id. None = write."""
+        if new is not None:
+            return WriteResult("already" if self.hasher.content(new.text) == after else "changed_since_plan")
+        if old is not None:
+            return WriteResult("changed_since_plan")  # it is back: the plan saw it deleted
+        return None
+
+    def _insert(
+        self,
+        step: RestoreStep,
+        version: _Version,
+        vector: list[float],
+        entities: list[tuple[str, str, list[float]]],
+    ) -> WriteResult | tuple[str, str | None, dict[str, Any]]:
+        """Mem0 2.2.1 `_create_memory` under `restore_as`, with the step's owner scope."""
+        from psycopg import sql
+        from psycopg.types.json import Jsonb
+
+        assert step.restore_as is not None and step.scope is not None
+        old_id, new_id = step.native_id, step.restore_as
+        conn = self._connection()
+        table = self._table()
+
+        def decide(cur: Any) -> WriteResult | None:
+            cur.execute(
+                sql.SQL("SELECT id::text, payload FROM {} WHERE id = ANY(%s::uuid[]) FOR UPDATE").format(
+                    table
+                ),
+                [[old_id, new_id]],
+            )
+            rows = {str(i): p.get("data") if isinstance(p, dict) else None for i, p in cur.fetchall()}
+
+            def rec(memory_id: str) -> Record | None:
+                if memory_id not in rows:
+                    return None
+                text = rows[memory_id]
+                return Record(memory_id, text if isinstance(text, str) else "")
+
+            return self._decide_new(rec(old_id), rec(new_id), version.after)
+
+        try:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                decided = decide(cur)
+                if decided is not None:
+                    return decided
+                payload = new_payload(_owner(step.scope), version.text, version.actor_id, version.role)
+                cur.execute(
+                    sql.SQL(
+                        "INSERT INTO {} (id, vector, payload) VALUES (%s::uuid, %s::vector, %s) "
+                        "ON CONFLICT (id) DO NOTHING"
+                    ).format(table),
+                    [new_id, _vector(vector), Jsonb(payload)],
+                )
+                if cur.rowcount != 1:  # the same step, run at the same time, committed first
+                    return decide(cur) or WriteResult("changed_since_plan")
+                entity_table = self._entity_table(cur)
+                if entity_table is not None:
+                    self._link(cur, entity_table, new_id, _owner(step.scope), entities)
+                return new_id, None, payload
+        except Exception:
+            self.close()
+            raise
+
     # ---- entities (Mem0 2.2.1 _remove_memory_from_entity_store, _link_entities_for_memory) ------
 
-    def _entities_of(self, text: str) -> list[tuple[str, str, list[float]]]:
-        """(type, text, embedding) of each entity Mem0 extracts from `text`, first per normalized text."""
-        from mem0.utils.entity_extraction import extract_entities  # type: ignore[import-untyped]
+    def _entities_many(self, texts: list[str]) -> list[list[tuple[str, str, list[float]]]]:
+        """Per text, (type, text, embedding) of each entity Mem0 extracts, first per normalized text.
+        One batch extraction and one batch embedding for all texts."""
+        from mem0.utils.entity_extraction import extract_entities_batch  # type: ignore[import-untyped]
 
-        out: list[tuple[str, str, list[float]]] = []
-        seen: set[str] = set()
-        for entity_type, entity_text in extract_entities(text) or []:
-            key = normalize_entity(entity_text)
-            if key and key not in seen:
-                seen.add(key)
-                out.append((entity_type, entity_text, self._embed(entity_text, "add")))
-        return out
+        if not texts:
+            return []
+        extracted = extract_entities_batch(texts) or []
+        if len(extracted) != len(texts):
+            raise EmbeddingCountMismatch()
+        per_text: list[list[tuple[str, str]]] = []
+        unique: dict[str, int] = {}
+        for found in extracted:
+            seen: set[str] = set()
+            kept: list[tuple[str, str]] = []
+            for entity_type, entity_text in found or []:
+                key = normalize_entity(entity_text)
+                if key and key not in seen:
+                    seen.add(key)
+                    kept.append((entity_type, entity_text))
+                    unique.setdefault(entity_text, len(unique))
+            per_text.append(kept)
+        vectors = self._embed_many([(t, "add") for t in unique])
+        return [[(et, tx, vectors[unique[tx]]) for et, tx in kept] for kept in per_text]
 
     def _entity_table(self, cur: psycopg.Cursor[Any]) -> psycopg.sql.Identifier | None:
         """The entity table, in the collection's schema; None when Mem0 has not made it yet."""
@@ -477,36 +720,43 @@ class Mem0PgvectorWriter:
             raise ValueError("restore needs history_db_path (Mem0's history file, writable)")
         return path
 
-    @staticmethod
-    def _version_text(path: str, memory_id: str, ref: str) -> str | None:
-        """History row `ref`'s new text, as the connector's `get_version` reads it."""
+    def _version(self, path: str, memory_id: str, ref: str) -> _Version | None:
+        """History row `ref`'s new text (as the connector's `get_version` reads it) and its actor."""
         if not Path(path).is_file():
             raise side_mod.SideStoreMissing()  # a missing mount, never "no such version"
         conn = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=HISTORY_TIMEOUT_S)
         try:
             row = conn.execute(
-                "SELECT new_memory FROM history "
+                "SELECT new_memory, actor_id, role FROM history "
                 "WHERE id = ? AND memory_id = ? AND COALESCE(is_deleted, 0) = 0",
                 (ref, memory_id),
             ).fetchone()
         finally:
             conn.close()
-        return row[0] if row is not None and isinstance(row[0], str) else None
+        if row is None or not isinstance(row[0], str):
+            return None
+        text = row[0]
+        actor, role = (v if isinstance(v, str) and v else None for v in row[1:])
+        return _Version(text, self.hasher.content(text), actor, role)
 
     @staticmethod
-    def _add_history(path: str, memory_id: str, prev: str, text: str, payload: Mapping[str, Any]) -> None:
-        """Mem0 2.2.1 `SQLiteManager.add_history(..., "UPDATE", ...)` as `_update_memory` calls it."""
+    def _add_history(
+        path: str, memory_id: str, prev: str | None, text: str, payload: Mapping[str, Any]
+    ) -> None:
+        """Mem0 2.2.1 `SQLiteManager.add_history`, as `_update_memory` (UPDATE) or `_create_memory` (ADD,
+        no previous text) calls it."""
         conn = sqlite3.connect(Path(path).as_uri() + "?mode=rw", uri=True, timeout=HISTORY_TIMEOUT_S)
         try:
             with conn:
                 conn.execute(
                     "INSERT INTO history (id, memory_id, old_memory, new_memory, event, created_at, "
-                    "updated_at, is_deleted, actor_id, role) VALUES (?, ?, ?, ?, 'UPDATE', ?, ?, 0, ?, ?)",
+                    "updated_at, is_deleted, actor_id, role) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?, ?)",
                     (
                         str(uuid.uuid4()),
                         memory_id,
                         prev,
                         text,
+                        "UPDATE" if prev is not None else "ADD",
                         payload.get("created_at"),
                         payload.get("updated_at"),
                         payload.get("actor_id"),
@@ -516,7 +766,7 @@ class Mem0PgvectorWriter:
         finally:
             conn.close()
 
-    def _embed(self, text: str, action: str) -> list[float]:
+    def _embedder_obj(self) -> Embedder:
         if self._embedder is None:
             from mem0.utils.factory import EmbedderFactory  # type: ignore[import-untyped]
 
@@ -529,7 +779,34 @@ class Mem0PgvectorWriter:
                 cfg["api_key"] = key
             self._embedder = EmbedderFactory.create(raw["provider"], cfg, None)
         assert self._embedder is not None
-        return list(self._embedder.embed(text, action))
+        return self._embedder
+
+    def _embed_many(self, items: list[tuple[str, str]]) -> list[list[float]]:
+        """The embedding of each (text, Mem0 memory_action), one `embed_batch` call per action (Mem0's
+        own default embeds one by one)."""
+        embedder = self._embedder_obj()
+        out: list[list[float] | None] = [None] * len(items)
+        for action in sorted({a for _, a in items}):
+            index = [i for i, (_, a) in enumerate(items) if a == action]
+            texts = [items[i][0] for i in index]
+            batch = getattr(embedder, "embed_batch", None)
+            got = (
+                list(batch(texts, action)) if callable(batch) else [embedder.embed(t, action) for t in texts]
+            )
+            if len(got) != len(texts):
+                raise EmbeddingCountMismatch()
+            for i, vector in zip(index, got, strict=True):
+                out[i] = [float(v) for v in vector]
+        return [v for v in out if v is not None]
 
 
-__all__ = ["ABSENT", "EraseResult", "Mem0PgvectorWriter", "WriteResult", "mem0_payload", "normalize_entity"]
+__all__ = [
+    "ABSENT",
+    "EraseResult",
+    "Mem0PgvectorWriter",
+    "RestoreStep",
+    "WriteResult",
+    "mem0_payload",
+    "new_payload",
+    "normalize_entity",
+]
