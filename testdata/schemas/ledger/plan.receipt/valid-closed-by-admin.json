@@ -4,10 +4,9 @@
   "counts": {
     "restored": 2
   },
-  "not_done": [],
-  "not_done_total": 0,
+  "open": [],
   "residuals": [
-    "backups"
+    "hosted_not_readable"
   ],
   "actor": {
     "type": "user",

@@ -1,14 +1,14 @@
 {
   "kind": "plan.verify",
   "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
-  "run_id": "01JF6R0A1B2C3D4E5F6G7H8J9K",
+  "run": "01JF6R0A1B2C3D4E5F6G7H8J9K",
   "items": [
     {
-      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+      "n": 1,
       "status": "restored"
     },
     {
-      "memory": "01JF5M1A1B2C3D4E5F6G7H8J9K",
+      "n": 2,
       "status": "restored"
     }
   ]

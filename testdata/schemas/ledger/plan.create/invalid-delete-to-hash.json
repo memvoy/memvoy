@@ -3,18 +3,23 @@
   "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
   "plan_kind": "erasure",
   "plan_hash": "64879f7d6b960a01909762d911a32d4582c20010c5641ee90278b644a9e3b525",
-  "items_from": 0,
-  "items_total": 1,
-  "items": [
-    {
-      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
-      "op": "delete",
-      "expected_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q"
-    }
-  ],
   "actor": {
     "type": "user",
     "id": "01JF2Y7A1B2C3D4E5F6G7H8J9K"
   },
-  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM"
+  "request_id": "01JF3ZZ1B2C3D4E5F6G7H8J9KM",
+  "expires_at": "2026-12-25T10:00:00Z",
+  "chunk": {
+    "i": 1,
+    "of": 1
+  },
+  "items": [
+    {
+      "n": 1,
+      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+      "store": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
+      "op": "delete",
+      "expect_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q"
+    }
+  ]
 }

@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.verify.json",
   "title": "plan.verify (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; one read-only verify run over a plan's items",
-  "$comment": "Statuses from the data plane's re-read: restored, deleted_verified, still_present, changed_since_plan, not_checkable. side_copies: that run's probe of each side copy; verified is true only when this probe checked it (a copy is verified only by the same run's probe). A run may span several entries with the same run_id. Never ids or text.",
+  "$comment": "Per item n, from the data plane's re-read: restored, deleted_verified, still_present, changed_since_plan, not_checkable, or pending (not applied yet). side_copies: that run's probe of each Mem0 side copy; verified is true only when this probe checked it (a copy is verified only by the same run's probe). A run may span several entries with the same run. Never ids or text.",
   "type": "object",
   "properties": {
     "kind": {
@@ -11,7 +11,7 @@
     "plan_id": {
       "$ref": "../defs.json#/$defs/ulid"
     },
-    "run_id": {
+    "run": {
       "$ref": "../defs.json#/$defs/ulid"
     },
     "items": {
@@ -19,11 +19,9 @@
       "items": {
         "type": "object",
         "properties": {
-          "memory": {
-            "$ref": "../defs.json#/$defs/ulid"
-          },
-          "side_copy": {
-            "$ref": "../defs.json#/$defs/key_name"
+          "n": {
+            "$ref": "../defs.json#/$defs/uint53",
+            "minimum": 1
           },
           "status": {
             "enum": [
@@ -31,7 +29,8 @@
               "deleted_verified",
               "still_present",
               "changed_since_plan",
-              "not_checkable"
+              "not_checkable",
+              "pending"
             ]
           },
           "side_copies": {
@@ -40,7 +39,11 @@
               "type": "object",
               "properties": {
                 "name": {
-                  "$ref": "../defs.json#/$defs/key_name"
+                  "enum": [
+                    "entities",
+                    "history",
+                    "messages"
+                  ]
                 },
                 "status": {
                   "enum": [
@@ -57,9 +60,6 @@
                 },
                 "verified": {
                   "type": "boolean"
-                },
-                "error_class": {
-                  "$ref": "../defs.json#/$defs/class_name"
                 }
               },
               "required": [
@@ -69,11 +69,11 @@
               ],
               "additionalProperties": false
             },
-            "maxItems": 16
+            "maxItems": 3
           }
         },
         "required": [
-          "memory",
+          "n",
           "status"
         ],
         "additionalProperties": false
@@ -85,7 +85,7 @@
   "required": [
     "kind",
     "plan_id",
-    "run_id",
+    "run",
     "items"
   ],
   "additionalProperties": false

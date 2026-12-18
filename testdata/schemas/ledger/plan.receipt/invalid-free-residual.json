@@ -4,8 +4,7 @@
   "counts": {
     "restored": 2
   },
-  "not_done": [],
-  "not_done_total": 0,
+  "open": [],
   "residuals": [
     "the vendor's S3 bucket"
   ]

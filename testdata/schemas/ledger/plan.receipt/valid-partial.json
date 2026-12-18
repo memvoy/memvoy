@@ -2,20 +2,19 @@
   "kind": "plan.receipt",
   "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
   "counts": {
-    "restored": 0,
-    "deleted_verified": 1,
-    "still_present": 1,
-    "changed_since_plan": 1,
-    "not_checkable": 0
+    "deleted_verified": 2,
+    "not_checkable": 1,
+    "pending": 1,
+    "changed_since_plan": 1
   },
-  "not_done": [
-    "01JF5M1A1B2C3D4E5F6G7H8J9K",
-    "01JF5M2A1B2C3D4E5F6G7H8J9K"
+  "open": [
+    3,
+    4,
+    5
   ],
-  "not_done_total": 2,
   "residuals": [
-    "vendor_disks",
-    "backups",
-    "ledger_segment_copies"
+    "vendor_backups",
+    "store_disk",
+    "ledger_segments_until"
   ]
 }

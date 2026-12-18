@@ -1,10 +1,14 @@
 {
   "kind": "plan.verify",
   "plan_id": "01JF6P0A1B2C3D4E5F6G7H8J9K",
-  "run_id": "01JF6R0A1B2C3D4E5F6G7H8J9K",
+  "run": "01JF6R0A1B2C3D4E5F6G7H8J9K",
   "items": [
     {
-      "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+      "n": 1,
+      "status": "deleted_verified"
+    },
+    {
+      "n": 2,
       "status": "deleted_verified",
       "side_copies": [
         {
@@ -12,26 +16,26 @@
           "status": "clean",
           "rows": 0,
           "verified": true
-        },
+        }
+      ]
+    },
+    {
+      "n": 3,
+      "status": "not_checkable",
+      "side_copies": [
         {
           "name": "entities",
-          "status": "clean",
-          "rows": 0,
-          "verified": true
-        },
-        {
-          "name": "messages",
-          "status": "not_checkable",
+          "status": "unconfigured",
           "verified": false
         }
       ]
     },
     {
-      "memory": "01JF5M1A1B2C3D4E5F6G7H8J9K",
-      "status": "still_present"
+      "n": 4,
+      "status": "pending"
     },
     {
-      "memory": "01JF5M2A1B2C3D4E5F6G7H8J9K",
+      "n": 5,
       "status": "changed_since_plan"
     }
   ]
