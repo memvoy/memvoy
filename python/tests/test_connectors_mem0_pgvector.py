@@ -899,3 +899,53 @@ def test_erase_deletes_the_rows_and_their_side_copies(harness):
     assert w.erase([a], purge_history=True).main.rows == 0  # resumable
     assert stored(harness, a) is None and stored(harness, b) is not None and history_rows(harness, b)
     w.close()
+
+
+class _RacingCursor:
+    """A cursor that lets a live agent write between `_link`'s entity read and its update."""
+
+    def __init__(self, cur: Any, meanwhile: Any) -> None:
+        self._cur, self._meanwhile = cur, meanwhile
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self._cur, name)
+
+    def fetchall(self) -> Any:
+        rows = self._cur.fetchall()
+        if self._meanwhile is not None:
+            self._meanwhile()
+            self._meanwhile = None
+        return rows
+
+
+@pytest.mark.parametrize("race", ["link", "delete"])
+def test_restore_links_survive_a_concurrent_agent_write(harness, race):
+    from psycopg import sql
+
+    from memvoy_writers.mem0_pgvector import Mem0PgvectorWriter
+
+    entity_table(harness)
+    alpha = {"user_id": "alpha"}
+    mine, theirs = str(uuid.uuid4()), str(uuid.uuid4())
+    add_entity(harness, "Ada", [], alpha)
+
+    def meanwhile() -> None:
+        if race == "link":
+            harness.admin(
+                "UPDATE {table}_entities SET payload = jsonb_set(payload, '{linked_memory_ids}', "
+                "payload->'linked_memory_ids' || to_jsonb(%s::text))",
+                [theirs],
+            )
+        else:
+            harness.admin("DELETE FROM {table}_entities")
+
+    table = sql.SQL(f"{harness.table}_entities")
+    with psycopg.connect(DSN) as conn, conn.cursor() as cur:
+        Mem0PgvectorWriter._link(
+            _RacingCursor(cur, meanwhile),
+            table,
+            mine,
+            alpha,
+            [("PERSON", "Ada", FakeEmbedder().embed("Ada"))],
+        )
+    assert entity_links(harness) == {"Ada": [theirs, mine] if race == "link" else [mine]}

@@ -161,7 +161,10 @@ class Mem0PgvectorWriter:
     # ---- reads ---------------------------------------------------------------------------------
 
     def current(self, native_id: str) -> Record | None:
-        """The memory as the store holds it now, read with the write credentials (design 14.5)."""
+        """The memory as the store holds it now, read with the write credentials (design 14.5).
+
+        Database errors propagate raw, and their DETAIL can quote row values: callers log only
+        `type(exc).__name__`."""
         row = self._one(f"SELECT {_COLUMNS} FROM {{table}} WHERE id = %s::uuid", [_uuid(native_id)])
         return Mem0PgvectorConnector._record(row) if row is not None else None
 
@@ -354,15 +357,24 @@ class Mem0PgvectorWriter:
                 if row is not None and max(0.0, 1.0 - float(row[2])) >= ENTITY_MATCH:
                     match = (row[0], row[1])
             if match is not None:
-                entity_id, payload = match
-                linked = payload.get("linked_memory_ids", [])
-                if isinstance(linked, list) and memory_id not in linked:
-                    payload["linked_memory_ids"] = [*linked, memory_id]
-                    cur.execute(
-                        sql.SQL("UPDATE {} SET payload = %s WHERE id = %s").format(table),
-                        [Jsonb(payload), entity_id],
-                    )
-                continue
+                # Append in place, so a link a live agent adds to the same row meanwhile is kept (no
+                # read-modify-write of the payload we selected above).
+                cur.execute(
+                    sql.SQL(
+                        "UPDATE {} SET payload = jsonb_set(payload, '{{linked_memory_ids}}', "
+                        "coalesce(payload->'linked_memory_ids', '[]'::jsonb) || to_jsonb(%s::text)) "
+                        "WHERE id = %s "
+                        "AND coalesce(jsonb_typeof(payload->'linked_memory_ids'), 'array') = 'array' "
+                        "AND NOT coalesce(payload->'linked_memory_ids', '[]'::jsonb) ? %s"
+                    ).format(table),
+                    [memory_id, match[0], memory_id],
+                )
+                if cur.rowcount:
+                    continue
+                cur.execute(sql.SQL("SELECT 1 FROM {} WHERE id = %s").format(table), [match[0]])
+                if cur.fetchone() is not None:
+                    continue  # already linked (or a payload Mem0 would not touch either)
+                # The row was deleted meanwhile (its last memory went): create the entity afresh.
             payload = {
                 "data": entity_text,
                 "entity_type": entity_type,
@@ -382,7 +394,10 @@ class Mem0PgvectorWriter:
         self, native_ids: Iterable[str], purge_history: bool, scopes: Iterable[Mapping[str, str]] = ()
     ) -> EraseResult:
         """Delete the memories, then erase their side copies (and the subject `scopes`' side rows). Running
-        it again is harmless: deleted rows count 0."""
+        it again is harmless: deleted rows count 0.
+
+        Main-store memories are selected by `native_ids` only (planned at dry run); `scopes` select side
+        rows (entities, history) and never widen the main-store delete."""
         ids = sorted({_uuid(i) for i in native_ids})
         scopes = list(scopes)
         self._conninfo()
