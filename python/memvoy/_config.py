@@ -117,13 +117,12 @@ class Routing:
     """Several agent files (DECISIONS 2026-12-16 Identity Q3): each event goes to the producer of the
     file named after its agent (design 9.2 resolution, with `name` as the MEMVOY_AGENT source); a name
     with no file goes to `default` and carries the default's name (as with one file); with no default
-    it is not captured, but reported as a dropped seq (a gap) of the first file's producer. The top-level
-    Settings are the default's (or disabled, "agent_file_no_default")."""
+    it is not captured (counted; how it reaches the platform: memvoy#135). The top-level Settings
+    are the default's (or disabled, "agent_file_no_default")."""
 
     name: str | None  # configure(agent=) or MEMVOY_AGENT: the name of an event no other source names
     agents: Mapping[str, Settings]  # agent name -> that file's settings (enabled, name pinned)
     default: Settings | None  # MEMVOY_AGENT's file
-    # `agents` is in file name order: with no default, the first one's producer reports unrouted events
 
 
 def _default_spill_dir(env: Mapping[str, str]) -> str:
@@ -364,7 +363,7 @@ def _disabled(
     else:
         logger.warning(  # agent file names, never a user id
             "memvoy: several agent files and no MEMVOY_AGENT: events of agents without a file are "
-            "reported as dropped, not captured; set MEMVOY_AGENT to one of: %s",
+            "not captured; set MEMVOY_AGENT to one of: %s",
             ", ".join(routing.agents),
         )
     return Settings(

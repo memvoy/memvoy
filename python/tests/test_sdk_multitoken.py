@@ -202,9 +202,9 @@ def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
     assert NOBODY not in caplog.text
 
 
-def test_an_event_that_is_not_captured_reaches_the_platform_as_a_gap(env, collector, caplog):
-    """Review #134: with no default, an event whose agent has no file takes a dropped seq of the first
-    agent file's producer, so the collector records a gap; nothing of the event is sent."""
+def test_an_event_that_is_not_captured_is_counted_and_nothing_of_it_is_sent(env, collector, caplog):
+    """Review #134 items 1 and 3: with no default, an event whose agent has no file shows in status()
+    and the warnings name the fix. How it reaches the platform is pending (memvoy#135)."""
     two_files(env, collector.url)
     _config.load()
     assert "set MEMVOY_AGENT to one of: support-bot, triage" in caplog.text
@@ -213,15 +213,12 @@ def test_an_event_that_is_not_captured_reaches_the_platform_as_a_gap(env, collec
     with memvoy.agent(NOBODY):
         send(ref=NOBODY)
     assert memvoy.flush(5.0)
-    by_token: dict[str, list[dict]] = {}
-    for b, h in zip(collector.batches, collector.headers, strict=True):
-        by_token.setdefault(h["Authorization"].removeprefix("Bearer "), []).append(b)
-    support = by_token[TOKEN]
-    assert [r for b in support for r in b["batch"].get("dropped", [])] == [[0, 1]]
-    assert all(not b["events"] for b in support)  # only the gap: no event, no name, no hash
-    assert [e["kind"] for b in by_token[TOKEN2] for e in b["events"]] == ["run.start", "memory.read"]
+    tokens = {h["Authorization"] for h in collector.headers}
+    assert tokens == {"Bearer " + TOKEN2}  # no producer was made for the unrouted events
+    assert [e["kind"] for b in collector.batches for e in b["events"]] == ["run.start", "memory.read"]
     status = _producer.status()
-    assert status["unrouted"] == 2 and status["agents"]["support-bot"]["dropped"] == 2
+    assert status["unrouted"] == 2 and set(status["agents"]) == {"triage"}
+    assert sum("set MEMVOY_AGENT to one of" in r.getMessage() for r in caplog.records) == 3
     assert NOBODY not in caplog.text and NOBODY not in str(collector.batches)
 
 

@@ -507,21 +507,6 @@ class Producer:
         if full:
             self._wake.set()
 
-    def drop_one(self) -> None:
-        """Count an event that was never queued here: it takes a seq and is reported in
-        `batch.dropped` like one that found the queue full (an exact gap)."""
-        with self._lock:
-            if self._closing:
-                return
-            seq = self._next_seq
-            self._next_seq = seq + 1
-            dropped = self._caller_dropped
-            if dropped and dropped[-1][1] == seq - 1:
-                dropped[-1][1] = seq
-            else:
-                dropped.append([seq, seq])
-            self.dropped_total += 1
-
     # ---- lifecycle -------------------------------------------------------------------------------
 
     def start(self) -> None:
@@ -1551,24 +1536,20 @@ def shutdown_all(timeout: float | None = None) -> None:
 def status() -> dict[str, object]:
     """For operators: `agents` maps each producer's agent (the agent file's name, or "" for the
     environment's) to its status(); `unrouted` counts events of agents with no agent file when there
-    is no default file (several files, no MEMVOY_AGENT), each reported as a dropped seq (`drop_one`)."""
+    is no default file (several files, no MEMVOY_AGENT): not captured."""
     return {"agents": {key or "": p.status() for key, p in _producers.items()}, "unrouted": unrouted_total}
 
 
 unrouted_total = 0  # events not captured: no agent file for their agent and no default file
 
 
-def drop_unrouted(target: Settings) -> None:
-    """An event that has no producer of its own (several agent files, no default, its agent has none):
-    it is charged as a dropped seq to `target`'s producer (the first agent file by name), so the
-    platform records a gap instead of losing it silently. No name, content or hash is sent.
-    TODO(memvoy#135): report it as a ledgered per-process counter instead of a gap on another agent."""
+def count_unrouted() -> None:
+    """An event that has no producer of its own (several agent files, no default, its agent has none).
+    TODO(memvoy#135): how it reaches the platform is pending Maruf's decision (ledgered counter, a gap
+    on another producer, or refusing at load); counted locally only until then."""
     global unrouted_total
     with _create_lock:
         unrouted_total += 1
-    p = get(target)
-    if p is not None:
-        p.drop_one()
 
 
 def _at_exit() -> None:

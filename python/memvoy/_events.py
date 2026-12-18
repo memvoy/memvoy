@@ -137,8 +137,8 @@ def active(call_agent: str | None = None) -> tuple[Settings, Hasher] | None:
 
     With several agent files (`_config.Routing`) the agent is resolved first, since every file has its
     own hash key: its file's settings, else the default file's; with no default the event is not
-    captured but reported as a dropped seq of the first agent file's producer (`_producer.drop_unrouted`,
-    logged once by source), never sent under another agent's token."""
+    captured (counted in `_producer.status()["unrouted"]`, logged once by source), never sent under
+    another agent's token."""
     settings = _config.current()
     routing = settings.routing
     if routing is not None:
@@ -169,11 +169,11 @@ def _unrouted(source: str, routing: _config.Routing) -> None:
     if first:  # the source only: the name can be a user id or an email; file names are safe
         logger.warning(
             "memvoy: agent name from %s has no agent file and there is no default; its events are "
-            "reported as dropped, not captured; set MEMVOY_AGENT to one of: %s (reported once)",
+            "not captured; set MEMVOY_AGENT to one of: %s (reported once)",
             source,
             ", ".join(routing.agents),
         )
-    _producer.drop_unrouted(next(iter(routing.agents.values())))
+    _producer.count_unrouted()
 
 
 def emit(
