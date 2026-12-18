@@ -317,7 +317,7 @@ class FakeConnector(Connector):
         )
 
     def capabilities(self) -> Capabilities:
-        return Capabilities("none", "stream", False, False, False, False, False, False)
+        return Capabilities("none", "stream", False, False, False, False)
 
     def discover(self) -> list[ScopeInfo]:
         scopes = [scope for _, scope, _ in self.store.rows.values()]
