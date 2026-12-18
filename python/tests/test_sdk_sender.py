@@ -745,9 +745,9 @@ def test_no_token_or_event_values_in_logs(collector, started, caplog):
 
 
 def test_process_producer_is_lazy_and_single(collector, monkeypatch):
-    monkeypatch.setattr(_producer, "_producer", None)
+    monkeypatch.setattr(_producer, "_producers", {})
     disabled = _config.resolve({}, {})
-    assert _producer.get(disabled) is None and _producer._producer is None
+    assert _producer.get(disabled) is None and _producer._producers == {}
     env = {"MEMVOY_ENDPOINT": collector.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
     env["MEMVOY_SPILL_DIR"] = SPILL_DIR
     s = _config.resolve(env, {"flush_ms": 10})
@@ -795,7 +795,7 @@ def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
 
     monkeypatch.setattr(ssl, "create_default_context", ctx)
     monkeypatch.setattr(socket, "gethostname", host)
-    monkeypatch.setattr(_producer, "_producer", None)
+    monkeypatch.setattr(_producer, "_producers", {})
     closed = socket.socket()
     closed.bind(("127.0.0.1", 0))
     port = closed.getsockname()[1]

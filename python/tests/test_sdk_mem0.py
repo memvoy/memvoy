@@ -58,7 +58,7 @@ def producer(monkeypatch):
     _config.load()
     fake = FakeProducer()
     monkeypatch.setattr(_producer, "get", lambda settings: fake)
-    monkeypatch.setattr(_producer, "_producer", fake)
+    monkeypatch.setattr(_producer, "_producers", {None: fake})
     _events._seen_runs.clear()
     yield fake
     _config.reset_for_tests()
@@ -367,7 +367,7 @@ def test_p1_basic_p99_overhead_under_1ms(monkeypatch):
     _config.reset_for_tests()
     settings = _config.load()
     real = _producer.Producer(settings)  # never started: no sender thread, no network
-    monkeypatch.setattr(_producer, "_producer", real)
+    monkeypatch.setattr(_producer, "_producers", {None: real})
     monkeypatch.setattr(mem0.Memory, "add", lambda self, messages, **kw: ADD_RESULT)
     monkeypatch.setattr(mem0.Memory, "search", lambda self, q, **kw: search_result(kw.get("explain", False)))
     m = make(Memory)

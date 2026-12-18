@@ -7,8 +7,10 @@ Agent file (`_agentfile`, identity step 1): when neither MEMVOY_TOKEN nor config
 an agent file is found, the file is one unit: endpoint, token, hash key, TLS CA and agent name all come
 from it, and env or configure() values for those are ignored (one warning naming the settings), so a
 token and a hash key from different places are never mixed. The agent name is pinned: every event
-carries it, whatever memvoy.agent(), a store call or OTel say. A file that exists but is refused
-(permissions, owner, format) disables the SDK; it never falls back to the environment. Tuning settings
+carries it, whatever memvoy.agent(), a store call or OTel say. Several agent files (`Routing`): one
+Settings per file, each a unit like the only one; an event goes to the file of its resolved agent name.
+A file that exists but is refused (permissions, owner, format) disables the SDK, also when other files
+are fine; it never falls back to the environment. Tuning settings
 still come from env/configure(). The file is read when the settings are loaded: a new token needs a
 restart. A malformed tuning value (sizes, timeouts) falls back
 to its default with a warning. Log lines name settings and reason codes only, never values (design 9.7).
@@ -16,12 +18,14 @@ to its default with a warning. Log lines name settings and reason codes only, ne
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import os
 import re
 import threading
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from types import MappingProxyType
 from typing import NoReturn
 from urllib.parse import urlsplit
 
@@ -92,6 +96,7 @@ class Settings:
     agent_pinned: bool  # the agent name comes from an agent file: every event carries it
     access_enforce: bool  # blocking required (agent file "access_enforce" or MEMVOY_ACCESS_ENFORCE)
     store_ref: StoreRefOverride | None  # MEMVOY_STORE_REF, set when agent and connector hosts differ
+    routing: Routing | None = field(default=None, repr=False, compare=False)  # several agent files
     _guard: _NoSerialize = field(default_factory=_NoSerialize, init=False, repr=False, compare=False)
 
     def __reduce__(self) -> NoReturn:
@@ -105,6 +110,18 @@ class Settings:
 
     def __deepcopy__(self, memo: object) -> NoReturn:
         raise TypeError("memvoy Settings hold secrets and cannot be copied or serialized")
+
+
+@dataclass(frozen=True, slots=True)
+class Routing:
+    """Several agent files (DECISIONS 2026-12-16 Identity Q3): each event goes to the producer of the
+    file named after its agent (design 9.2 resolution, with `name` as the MEMVOY_AGENT source); a name
+    with no file goes to `default` and carries the default's name (as with one file); with no default
+    it is not captured. The top-level Settings are the default's (or disabled, "agent_file_no_default")."""
+
+    name: str | None  # configure(agent=) or MEMVOY_AGENT: the name of an event no other source names
+    agents: Mapping[str, Settings]  # agent name -> that file's settings (enabled, name pinned)
+    default: Settings | None  # MEMVOY_AGENT's file
 
 
 def _default_spill_dir(env: Mapping[str, str]) -> str:
@@ -208,37 +225,84 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
     if access_raw is not None and not access_enforce:
         logger.warning("memvoy: ignoring malformed setting %s", "MEMVOY_ACCESS_ENFORCE")
 
-    reason: str | None = None
-    tls_ca_pem: str | None = None
-    pinned = False
     if token is not None and not disabled and _has_agent_file(env):
         # Env wins (decided), but an operator who enrolled and left an old token exported must know.
         logger.warning(
             "memvoy: MEMVOY_TOKEN or configure(token=) is set; ignoring the agent file "
             "(its pinned agent name and access_enforce)"
         )
-    if token is None and not disabled:
-        agent_file, file_reason = _agent_file(env)
-        if file_reason is not None:
-            reason = file_reason
-        elif agent_file is not None:
-            ignored = [v for n, v in _FILE_SETTINGS if get(n, v) not in (None, "")]
-            if agent is not None and agent != agent_file.agent:
-                ignored.append("MEMVOY_AGENT")
-            if ignored:
-                logger.warning("memvoy: agent file in use; ignoring %s", ", ".join(sorted(set(ignored))))
-            endpoint, token, key_raw = agent_file.endpoint, agent_file.token, agent_file.hmac_key
-            old_raw, tls_ca, tls_ca_pem = None, None, agent_file.tls_ca
-            agent, pinned = agent_file.agent, True
-            access_enforce = access_enforce or agent_file.access_enforce
-            logger.info("memvoy: using the agent file of agent %s", agent)
+    common: dict[str, object] = {
+        "auto": auto,
+        "source_metadata_key": str_or_none("source_metadata_key", "MEMVOY_SOURCE_METADATA_KEY"),
+        "spill_dir": str_or_none("spill_dir", "MEMVOY_SPILL_DIR") or _default_spill_dir(env),
+        "handle_sigterm": flag("handle_sigterm", "MEMVOY_HANDLE_SIGTERM"),
+        "store_ref": store_ref,
+        **ints,
+    }
+    if disabled:
+        return _disabled(common, "disabled", access_enforce)
+    try:
+        found = _agentfile.find(env) if token is None else None
+        files = [_agentfile.load(path, pinned_name=found.in_dir) for path in found.paths] if found else []
+    except _agentfile.AgentFileError as exc:  # a file that exists but is refused: never the environment
+        return _disabled(common, str(exc), access_enforce)
+    if found is None or not files:
+        return _settings(
+            common, endpoint, token, key_raw, old_raw, agent, tls_ca, None, False, access_enforce
+        )
+    ignored = [v for n, v in _FILE_SETTINGS if get(n, v) not in (None, "")]
+    if agent is not None and len(files) == 1 and agent != files[0].agent:
+        ignored.append("MEMVOY_AGENT")
+    if ignored:
+        logger.warning("memvoy: agent file in use; ignoring %s", ", ".join(sorted(set(ignored))))
+    by_name: dict[str, Settings] = {}
+    fallback: Settings | None = None
+    for path, f in zip(found.paths, files, strict=True):
+        s = _settings(
+            common, f.endpoint, f.token, f.hmac_key, None, f.agent, None, f.tls_ca, True,
+            access_enforce or f.access_enforce,
+        )  # fmt: skip
+        if not s.enabled:  # every file is strict (P6): one refused, none is used
+            return s
+        by_name[f.agent] = s
+        if path == found.default:
+            fallback = s
+    if len(files) == 1:
+        logger.info("memvoy: using the agent file of agent %s", files[0].agent)
+        return by_name[files[0].agent]
+    routing = Routing(
+        name=agent if agent is not None and _AGENT_NAME.fullmatch(agent) else None,
+        agents=MappingProxyType(by_name),
+        default=fallback,
+    )
+    logger.info(
+        "memvoy: using %d agent files (%s); default agent %s",
+        len(files),
+        ", ".join(by_name),
+        fallback.agent if fallback is not None else "none",
+    )
+    if fallback is not None:
+        return dataclasses.replace(fallback, routing=routing)
+    return _disabled(common, "agent_file_no_default", access_enforce, routing)
+
+
+def _settings(
+    common: Mapping[str, object],
+    endpoint: str | None,
+    token: str | None,
+    key_raw: str | None,
+    old_raw: object,
+    agent: str | None,
+    tls_ca: str | None,
+    tls_ca_pem: str | None,
+    pinned: bool,
+    access_enforce: bool,
+) -> Settings:
+    """Check one identity (endpoint, token, hash keys, agent name) and build its Settings."""
+    reason: str | None = None
     hash_key: HashKey | None = None
     old_keys: tuple[HashKey, ...] = ()
-    if disabled:
-        reason = "disabled"
-    elif reason is not None:
-        pass  # an agent file that exists but is refused
-    elif endpoint is None:
+    if endpoint is None:
         reason = "missing_endpoint"
     elif not _valid_endpoint(endpoint):
         reason = "malformed_endpoint"
@@ -260,34 +324,61 @@ def resolve(env: Mapping[str, str], overrides: Mapping[str, object]) -> Settings
                     raise InvalidHashKeyError("malformed mvk1 key")
                 old_keys = tuple(parse_hash_key(k) for k in old_raw.split(","))
         except InvalidHashKeyError:
-            hash_key, old_keys = None, ()
             reason = "malformed_hmac_key"
-
-    if reason == "disabled":
-        logger.info("memvoy: disabled by MEMVOY_DISABLED; hooks are pass-through")
-    elif reason is not None:
-        logger.warning("memvoy: SDK disabled (%s); hooks are pass-through", reason)
-
-    enabled = reason is None
+    if reason is not None or hash_key is None:
+        return _disabled(common, reason or "malformed_hmac_key", access_enforce, agent=agent, tls_ca=tls_ca)
     return Settings(
-        enabled=enabled,
-        disabled_reason=reason,
-        endpoint=endpoint if enabled else None,
-        token=token if enabled else None,
+        enabled=True,
+        disabled_reason=None,
+        endpoint=endpoint,
+        token=token,
         hash_key=hash_key,
         old_hash_keys=old_keys,
-        hasher=Hasher(hash_key) if enabled and hash_key is not None else None,
-        agent=agent if agent is not None and _AGENT_NAME.fullmatch(agent) else None,
-        auto=auto,
-        source_metadata_key=str_or_none("source_metadata_key", "MEMVOY_SOURCE_METADATA_KEY"),
-        spill_dir=str_or_none("spill_dir", "MEMVOY_SPILL_DIR") or _default_spill_dir(env),
-        handle_sigterm=flag("handle_sigterm", "MEMVOY_HANDLE_SIGTERM"),
+        hasher=Hasher(hash_key),
+        agent=agent,
         tls_ca=tls_ca,
-        tls_ca_pem=tls_ca_pem if enabled else None,
-        agent_pinned=pinned and enabled,
+        tls_ca_pem=tls_ca_pem,
+        agent_pinned=pinned,
         access_enforce=access_enforce,
-        store_ref=store_ref,
-        **ints,
+        **common,  # type: ignore[arg-type]
+    )
+
+
+def _disabled(
+    common: Mapping[str, object],
+    reason: str,
+    access_enforce: bool,
+    routing: Routing | None = None,
+    *,
+    agent: str | None = None,
+    tls_ca: str | None = None,
+) -> Settings:
+    """Pass-through settings, with one log line. With `routing` (several agent files and no default)
+    only events of agents that have a file are captured, each with its file's settings."""
+    if reason == "disabled":
+        logger.info("memvoy: disabled by MEMVOY_DISABLED; hooks are pass-through")
+    elif routing is None:
+        logger.warning("memvoy: SDK disabled (%s); hooks are pass-through", reason)
+    else:
+        logger.warning(
+            "memvoy: several agent files and no MEMVOY_AGENT: events of agents without a file are not "
+            "captured"
+        )
+    return Settings(
+        enabled=False,
+        disabled_reason=reason,
+        endpoint=None,
+        token=None,
+        hash_key=None,
+        old_hash_keys=(),
+        hasher=None,
+        agent=agent if agent is not None and _AGENT_NAME.fullmatch(agent) else None,
+        tls_ca=tls_ca,
+        tls_ca_pem=None,
+        agent_pinned=False,
+        access_enforce=access_enforce,
+        routing=routing,
+        **common,  # type: ignore[arg-type]
     )
 
 
@@ -304,19 +395,7 @@ def _has_agent_file(env: Mapping[str, str]) -> bool:
     try:
         return _agentfile.find(env) is not None
     except _agentfile.AgentFileError:
-        return True  # several files: there is one to ignore
-
-
-def _agent_file(env: Mapping[str, str]) -> tuple[_agentfile.AgentFile | None, str | None]:
-    """(agent file, None), (None, None) when there is none, or (None, reason code) when one is refused."""
-    try:
-        found = _agentfile.find(env)
-        if found is None:
-            return None, None
-        path, in_dir = found
-        return _agentfile.load(path, pinned_name=in_dir), None
-    except _agentfile.AgentFileError as exc:
-        return None, str(exc)
+        return True  # unlistable or too many: there is one to ignore
 
 
 _lock = threading.Lock()
@@ -336,6 +415,11 @@ def current() -> Settings:
     """The current settings; a plain global read after the first call (no lock on the hot path)."""
     s = _current
     return s if s is not None else load()
+
+
+def loaded() -> Settings | None:
+    """The current settings if loaded, without loading them."""
+    return _current
 
 
 def configure(overrides: Mapping[str, object]) -> Settings:

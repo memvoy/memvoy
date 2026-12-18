@@ -494,20 +494,28 @@ class _Rewrite:
         self.written.update(s for s, _ in events)
 
 
-def find_orphan(directory: str, own: str | None, dest: str, held_min_age: float = 0.0) -> SpillFile | None:
+def find_orphan(
+    directory: str,
+    own: str | None,
+    dest: str,
+    held_min_age: float = 0.0,
+    keep: frozenset[str] = frozenset(),
+) -> SpillFile | None:
     """The first spill file in `directory` whose lock can be taken and whose destination is `dest`; a
     held file only once unmodified for `held_min_age` s (it comes back with `held` set).
     Files of another destination are left for a process with that token, unless unmodified for
-    `FOREIGN_TTL_S`: those are deleted. Files of another format version are left alone. Files with an
-    unreadable header, and stale `.spill.tmp` files (a crash between create and rename, header at
-    most), are deleted on the way. Deletions of files that held data give one warning per scan."""
+    `FOREIGN_TTL_S`: those are deleted, except for destinations in `keep` (the other agent files of
+    this process, whose producers adopt them once they start). Files of another format version are left
+    alone. Files with an unreadable header, and stale `.spill.tmp` files (a crash between create and
+    rename, header at most), are deleted on the way. Deletions of files that held data give one
+    warning per scan."""
     try:
         names = sorted(os.listdir(directory))
     except (FileNotFoundError, NotADirectoryError):
         return None
     deleted: dict[str, list[int]] = {}  # reason -> [files, bytes]
     try:
-        return _scan(directory, names, own, dest, deleted, held_min_age)
+        return _scan(directory, names, own, dest, deleted, held_min_age, keep)
     finally:
         for reason, (files, size) in deleted.items():
             logger.warning("memvoy: deleted %d spill file(s), %d bytes: %s", files, size, reason)
@@ -520,6 +528,7 @@ def _scan(
     dest: str,
     deleted: dict[str, list[int]],
     held_min_age: float,
+    keep: frozenset[str],
 ) -> SpillFile | None:
     def count(reason: str, size: int) -> None:
         entry = deleted.setdefault(reason, [0, 0])
@@ -561,8 +570,9 @@ def _scan(
                 found.close(unlink=True)
                 continue
             expired = False
-            with suppress(OSError):
-                expired = time.time() - os.fstat(found.fd).st_mtime > FOREIGN_TTL_S
+            if found.destination not in keep:  # a sibling agent file's: its own producer adopts it
+                with suppress(OSError):
+                    expired = time.time() - os.fstat(found.fd).st_mtime > FOREIGN_TTL_S
             if expired:
                 count("another ingest token, unused for 24 h", found.spilled_bytes)
             found.close(unlink=expired)

@@ -176,12 +176,14 @@ def test_a_symlink_or_another_owner_is_refused(env, tmp_path, monkeypatch):
 
 
 def test_choosing_among_several_files(env):
+    """Several files are all used (test_sdk_multitoken); MEMVOY_AGENT picks the default."""
     write(agents(env), "support-bot.json", doc())
     write(agents(env), "triage.json", doc(agent="triage"))
     write(agents(env), ".hidden.json", doc(agent="x"), mode=0o644)  # skipped
-    assert _config.resolve(env, {}).disabled_reason == "agent_file_ambiguous"
+    assert _config.resolve(env, {}).disabled_reason == "agent_file_no_default"
     s = _config.resolve({**env, "MEMVOY_AGENT": "triage"}, {})
     assert s.enabled and s.agent == "triage" and s.agent_pinned
+    assert s.routing is not None and set(s.routing.agents) == {"support-bot", "triage"}
     s = _config.resolve({**env, "MEMVOY_AGENT": "nobody"}, {})  # no such file: the environment
     assert s.disabled_reason == "missing_endpoint"
 

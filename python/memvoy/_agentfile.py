@@ -6,8 +6,11 @@ briefs/agent-identity-step1-note.md §2 A with the SDK amendments, DECISIONS 202
 
 `memvoy agent enroll` writes it (the server's answer, as is). Where the SDK looks:
 - `MEMVOY_AGENT_FILE`: that file (any name; containers mount it);
-- else `$XDG_CONFIG_HOME/memvoy/agents/` (default `~/.config/memvoy/agents/`): `<MEMVOY_AGENT>.json` when
-  MEMVOY_AGENT is set, else the only `*.json` there. Several and no MEMVOY_AGENT: ambiguous.
+- else every `*.json` in `$XDG_CONFIG_HOME/memvoy/agents/` (default `~/.config/memvoy/agents/`), at most
+  MAX_FILES: one producer per file (DECISIONS 2026-12-16 Identity Q3). The default file, for names
+  without a file of their own, is `<MEMVOY_AGENT>.json` when MEMVOY_AGENT is set, else the only file;
+  several files and no MEMVOY_AGENT: no default. MEMVOY_AGENT naming a file that is not there (or not
+  a valid name) means no agent file: the environment is used.
 No file found: the environment is used as before.
 
 Strict like ssh's keys (P6): a regular file (no symlink), owned by this user, not readable or writable
@@ -31,6 +34,7 @@ from dataclasses import dataclass, field
 AGENT_NAME = re.compile(r"[A-Za-z0-9_][A-Za-z0-9_.:-]{0,127}")  # defs.json agent_name, no leading . or -
 VERSION = 1
 MAX_BYTES = 64 * 1024
+MAX_FILES = 32  # agent files in the directory: one producer (sender thread, spill file) each
 SUFFIX = ".json"
 _REQUIRED = ("v", "agent", "endpoint", "token", "hmac_key")
 _OPTIONAL = ("tls_ca", "access_enforce")
@@ -59,31 +63,39 @@ def agents_dir(env: Mapping[str, str]) -> str:
     return os.path.join(base, "memvoy", "agents")
 
 
-def find(env: Mapping[str, str]) -> tuple[str, bool] | None:
-    """(path, found in the directory) of the agent file to use, or None when there is none. Raises
-    AgentFileError("agent_file_ambiguous") for several files and no MEMVOY_AGENT to choose."""
+@dataclass(frozen=True)
+class Found:
+    paths: tuple[str, ...]  # the files to load, in name order
+    default: str | None  # the path of the default file (one of `paths`), or None
+    in_dir: bool  # found in the directory: each file's name must be `<agent>.json`
+
+
+def find(env: Mapping[str, str]) -> Found | None:
+    """The agent files to use, or None when there is none. Raises AgentFileError("agent_file_unreadable")
+    when the directory cannot be listed, "agent_file_too_many" above MAX_FILES."""
     explicit = env.get("MEMVOY_AGENT_FILE")
     if explicit:
-        return explicit, False
+        return Found((explicit,), explicit, False)
     directory = agents_dir(env)
     wanted = env.get("MEMVOY_AGENT")
-    if wanted:
-        path = os.path.join(directory, wanted + SUFFIX)
-        if AGENT_NAME.fullmatch(wanted) and os.path.lexists(path):
-            return path, True
-        if not AGENT_NAME.fullmatch(wanted):
-            return None
+    if wanted and not AGENT_NAME.fullmatch(wanted):
+        return None
     try:
         names = sorted(n for n in os.listdir(directory) if n.endswith(SUFFIX) and not n.startswith("."))
     except (FileNotFoundError, NotADirectoryError):
         return None
     except OSError as exc:
         raise AgentFileError("agent_file_unreadable") from exc
-    if not names or wanted:  # MEMVOY_AGENT names a file that is not there: use the environment
-        return None
-    if len(names) > 1:
-        raise AgentFileError("agent_file_ambiguous")
-    return os.path.join(directory, names[0]), True
+    if not names or (wanted and wanted + SUFFIX not in names):
+        return None  # none, or MEMVOY_AGENT names a file that is not there: use the environment
+    if len(names) > MAX_FILES:
+        raise AgentFileError("agent_file_too_many")
+    paths = tuple(os.path.join(directory, n) for n in names)
+    if wanted:
+        default: str | None = os.path.join(directory, wanted + SUFFIX)
+    else:
+        default = paths[0] if len(paths) == 1 else None
+    return Found(paths, default, True)
 
 
 def load(path: str, pinned_name: bool) -> AgentFile:

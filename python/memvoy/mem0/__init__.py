@@ -106,6 +106,13 @@ def _inputs(text: _events.TextJobs, messages: object) -> list[dict[str, object]]
     return out
 
 
+def _active(scope_values: dict[str, object]) -> tuple[Settings, Hasher] | None:
+    """The settings and hasher of the call's agent (its file's, with several agent files): resolved once
+    per call, before any hashing."""
+    agent_id = scope_values.get("agent_id")
+    return _events.active(agent_id if isinstance(agent_id, str) else None)
+
+
 def _sources(settings: Settings, hasher: Hasher, metadata: object) -> list[dict[str, object]]:
     sources = _context.resolve_sources(hasher)
     key = settings.source_metadata_key
@@ -127,12 +134,13 @@ def _write(
     prompt: object = None,
     exc: BaseException | None = None,
     text: _events.TextJobs | None = None,
+    current: tuple[Settings, Hasher] | None = None,
 ) -> None:
-    current = _events.active()
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
+    current = current or _active(scope_values)
     if current is None:
         return
     settings, hasher = current
-    scope_values = {k: _entity(v) for k, v in scope_values.items()}
     text = text if text is not None else _events.TextJobs(hasher)
     event: dict[str, object] = {
         "kind": "memory.write",
@@ -201,11 +209,11 @@ def _read(
     top_k: object = None,
     reranked: bool | None = None,
 ) -> None:
-    current = _events.active()
+    scope_values = {k: _entity(v) for k, v in scope_values.items()}
+    current = _active(scope_values)
     if current is None:
         return
     settings, hasher = current
-    scope_values = {k: _entity(v) for k, v in scope_values.items()}
     event: dict[str, object] = {
         "kind": "memory.read",
         "op_id": new_ulid(),
@@ -288,7 +296,8 @@ def _results(result: object) -> object:
 def _after_add(
     m: Any, messages: object, kw: dict[str, Any], result: object, exc: BaseException | None
 ) -> None:
-    current = _events.active()
+    scope_values = {k: _entity(kw[k]) for k in SCOPE_KEYS if kw.get(k) is not None}
+    current = _active(scope_values)
     if current is None:
         return
     text = _events.TextJobs(current[1])
@@ -296,13 +305,14 @@ def _after_add(
     _write(
         m,
         "add",
-        scope_values={k: kw[k] for k in SCOPE_KEYS if kw.get(k) is not None},
+        scope_values=scope_values,
         outputs=outputs,
         inputs_from=messages,
         metadata=kw.get("metadata"),
         prompt=kw.get("prompt"),
         exc=exc,
         text=text,
+        current=current,
     )
 
 
@@ -338,7 +348,7 @@ def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> None:
 
 
 def _after_update(m: Any, memory_id: object, kw: dict[str, Any], exc: BaseException | None) -> None:
-    current = _events.active()
+    current = _events.active()  # no agent argument: the agent comes from the context (design 9.2)
     if current is None:
         return
     text = _events.TextJobs(current[1])
@@ -348,7 +358,10 @@ def _after_update(m: Any, memory_id: object, kw: dict[str, Any], exc: BaseExcept
     if output:
         text.add(kw.get("text") if kw.get("text") is not None else kw.get("data"), output)
     outputs = [output] if output else []
-    _write(m, "update", scope_values={}, outputs=outputs, metadata=kw.get("metadata"), exc=exc, text=text)
+    _write(
+        m, "update", scope_values={}, outputs=outputs, metadata=kw.get("metadata"), exc=exc, text=text,
+        current=current,
+    )  # fmt: skip
 
 
 def _after_delete(m: Any, memory_id: object, exc: BaseException | None) -> None:
@@ -357,14 +370,14 @@ def _after_delete(m: Any, memory_id: object, exc: BaseException | None) -> None:
         return
     pair = _events.native(current[1], memory_id) if exc is None else None  # as in _after_update
     outputs: list[dict[str, object]] = [{"native_id": pair, "event": "DELETE"}] if pair is not None else []
-    _write(m, "delete", scope_values={}, outputs=outputs, exc=exc)
+    _write(m, "delete", scope_values={}, outputs=outputs, exc=exc, current=current)
 
 
 def _search_kwargs(kwargs: dict[str, Any]) -> tuple[dict[str, Any], bool]:
     """Force explain=True so scores are captured (C19), only while capture is on; report whether the
     caller asked for it. Disabled, the call goes to Mem0 untouched."""
     asked = bool(kwargs.get("explain", False))
-    if _events.active() is None:
+    if not _events.capturing():
         return kwargs, True
     return {**kwargs, "explain": True}, asked
 

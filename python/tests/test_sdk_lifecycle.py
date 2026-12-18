@@ -141,7 +141,7 @@ def test_flush_sends_now_and_reports_acceptance(collector, tmp_path):
 
 
 def test_public_flush_and_shutdown_without_a_producer(monkeypatch):
-    monkeypatch.setattr(_producer, "_producer", None)
+    monkeypatch.setattr(_producer, "_producers", {})
     assert memvoy.flush() is True
     memvoy.shutdown()
 
@@ -467,7 +467,7 @@ def test_fork_while_another_thread_holds_the_create_lock(collector, tmp_path):
             time.sleep(2.5)
     threading.Thread(target=hold).start()
     held.wait()
-    _producer._producer = None  # the child's first capture needs the lock
+    _producer._producers = {}  # the child's first capture needs the lock
     if os.fork() == 0:
         capture(1)
         sys.exit(0)
