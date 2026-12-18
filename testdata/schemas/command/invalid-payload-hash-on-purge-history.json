@@ -8,12 +8,10 @@
   "steps": [
     {
       "step": 1,
-      "op": "erase",
+      "op": "purge_history",
       "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "connector_id": "mem0-pg",
-      "native_ids": [
-        "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90"
-      ],
+      "native_ids": [],
       "scopes": [
         {
           "user_id": {
@@ -21,7 +19,8 @@
             "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
           }
         }
-      ]
+      ],
+      "payload_hash": "9c1e5f0c1f3f2b0a4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4"
     }
   ],
   "requested_by": "01JF2Y7A1B2C3D4E5F6G7H8J9K",

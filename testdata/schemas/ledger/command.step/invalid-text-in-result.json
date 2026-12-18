@@ -1,0 +1,10 @@
+{
+  "kind": "command.step",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "step": 1,
+  "op": "restore",
+  "state": "done",
+  "result": {
+    "after_text": "Alice's card is 4111"
+  }
+}

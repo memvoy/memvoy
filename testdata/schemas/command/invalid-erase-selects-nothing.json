@@ -12,8 +12,7 @@
       "store_id": "01JF3Q0A1B2C3D4E5F6G7H8J9K",
       "connector_id": "mem0-pg",
       "native_ids": [],
-      "scopes": [],
-      "purge_history": true
+      "scopes": []
     }
   ],
   "requested_by": "01JF2Y7A1B2C3D4E5F6G7H8J9K",

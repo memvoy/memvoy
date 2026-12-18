@@ -4,5 +4,8 @@
   "step": 1,
   "op": "restore",
   "state": "done",
-  "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K"
+  "memory": "01JF5M0A1B2C3D4E5F6G7H8J9K",
+  "result": {
+    "after_content_hash": "k1:y6BrVzb69n5UsHtWHq6UOV53TFF6fZEKVDaeEmPM-9Q"
+  }
 }

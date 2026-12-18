@@ -18,7 +18,7 @@
         "type": "object",
         "properties": {
           "step": {"$ref": "defs.json#/$defs/uint53", "minimum": 1},
-          "op": {"enum": ["ping", "restore", "erase", "probe", "redact", "merge", "relink"]},
+          "op": {"enum": ["ping", "restore", "erase", "purge_history", "probe", "redact", "merge", "relink"]},
           "store_id": {"$ref": "defs.json#/$defs/ulid"},
           "connector_id": {"type": "string", "pattern": "^[A-Za-z0-9_.-]{1,64}$"},
           "native_id": {"type": "string", "minLength": 1, "maxLength": 1024},
@@ -39,32 +39,26 @@
             "uniqueItems": true
           },
           "scopes": {"type": "array", "items": {"$ref": "defs.json#/$defs/scope", "minProperties": 1}, "maxItems": 64},
-          "purge_history": {"type": "boolean"},
           "payload_hash": {"$ref": "defs.json#/$defs/sha256_hex"}
         },
         "required": ["step", "op"],
         "additionalProperties": false,
-        "$comment": "Per op (design 14.8). restore: one memory and its precondition. erase: delete native_ids (and their side copies) in one store, plus whatever the subject scopes select (each scope a native {v, h} pair per scope field), and purge history rows when purge_history; no content precondition (an erasure runs whatever the store holds, and repeating it is harmless). probe: count what the same inputs would select, read-only. erase and probe need at least one native id or scope. redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex). A field of another op is refused.",
+        "$comment": "Per op (design 14.8). restore: one memory and its precondition. erase: delete native_ids (and their side copies) in one store, plus whatever the subject scopes select (each scope a native {v, h} pair per scope field); no content precondition (an erasure runs whatever the store holds, and repeating it is harmless). purge_history: the same inputs, for the store's history rows (its own step, F16). probe: count what the same inputs would select, read-only. erase, purge_history and probe need at least one native id or scope. redact: the ledger payload memvoy.redact_payload may clear (payload_hash, hex). A field of another op is refused.",
         "allOf": [
           {
             "if": {"properties": {"op": {"const": "restore"}}, "required": ["op"]},
             "then": {
               "required": ["store_id", "connector_id", "native_id", "to_version_ref", "expect"],
-              "not": {"anyOf": [{"required": ["native_ids"]}, {"required": ["scopes"]}, {"required": ["purge_history"]}, {"required": ["payload_hash"]}]}
+              "not": {"anyOf": [{"required": ["native_ids"]}, {"required": ["scopes"]}, {"required": ["payload_hash"]}]}
             }
           },
           {
-            "if": {"properties": {"op": {"enum": ["erase", "probe"]}}, "required": ["op"]},
+            "if": {"properties": {"op": {"enum": ["erase", "purge_history", "probe"]}}, "required": ["op"]},
             "then": {
               "required": ["store_id", "connector_id", "native_ids", "scopes"],
               "not": {"anyOf": [{"required": ["native_id"]}, {"required": ["to_version_ref"]}, {"required": ["expect"]}, {"required": ["payload_hash"]}]},
               "anyOf": [{"properties": {"native_ids": {"minItems": 1}}}, {"properties": {"scopes": {"minItems": 1}}}]
             }
-          },
-          {
-            "if": {"properties": {"op": {"const": "erase"}}, "required": ["op"]},
-            "then": {"required": ["purge_history"]},
-            "else": {"not": {"required": ["purge_history"]}}
           },
           {
             "if": {"properties": {"op": {"const": "redact"}}, "required": ["op"]},

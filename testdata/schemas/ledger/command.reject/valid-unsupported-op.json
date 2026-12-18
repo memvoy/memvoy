@@ -1,0 +1,6 @@
+{
+  "kind": "command.reject",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "executor_id": "dp-01JF2Q0J1B2C3D4E5F6G7H8J9K",
+  "reason": "unsupported_op"
+}

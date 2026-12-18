@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.lease.json",
   "title": "command.lease (design 14.4): written only by the server producer; an executor leased a signed command",
-  "$comment": "attempt counts leases of this command (1 first; a lease that expired returns the command to signed, design 14.7, and the next lease is attempt + 1).",
+  "$comment": "lease_id names this lease (renewals are not ledgered). attempt counts leases of this command: 1 first; a holder that died lets its lease lapse and the next lease is attempt + 1 (design 14.7).",
   "type": "object",
   "properties": {
     "kind": {
@@ -11,9 +11,12 @@
     "command_id": {
       "$ref": "../defs.json#/$defs/ulid"
     },
-    "executor": {
+    "executor_id": {
       "type": "string",
       "pattern": "^dp-[0-9A-HJKMNP-TV-Z]{26}$"
+    },
+    "lease_id": {
+      "$ref": "../defs.json#/$defs/ulid"
     },
     "lease_until": {
       "$ref": "../defs.json#/$defs/timestamp"
@@ -26,7 +29,8 @@
   "required": [
     "kind",
     "command_id",
-    "executor",
+    "executor_id",
+    "lease_id",
     "lease_until",
     "attempt"
   ],

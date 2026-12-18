@@ -176,9 +176,7 @@
   "ledger/audit/invalid-access-rule-delete-label-without-scope.json": {"json_path": "$", "validator": "required"},
   "events/audit/invalid-enrol-code-by-agent.json": {"json_path": "$.actor.type", "validator": "enum"},
   "command/invalid-erase-selects-nothing.json": {"json_path": "$.steps[0]", "validator": "anyOf"},
-  "command/invalid-erase-without-purge-history.json": {"json_path": "$.steps[0]", "validator": "required"},
   "command/invalid-payload-hash-on-restore.json": {"json_path": "$.steps[0]", "validator": "not"},
-  "command/invalid-purge-history-on-probe.json": {"json_path": "$.steps[0]", "validator": "not"},
   "command/invalid-redact-without-payload-hash.json": {"json_path": "$.steps[0]", "validator": "required"},
   "command/invalid-scope-without-hash.json": {"json_path": "$.steps[0].scopes[0].user_id", "validator": "required"},
   "ledger/command.approve/invalid-system-actor.json": {"json_path": "$.actor.type", "validator": "const"},
@@ -186,7 +184,11 @@
   "ledger/command.expire/invalid-from-done.json": {"json_path": "$.state", "validator": "enum"},
   "ledger/command.lease/invalid-attempt-zero.json": {"json_path": "$.attempt", "validator": "minimum"},
   "ledger/command.reject/invalid-unknown-reason.json": {"json_path": "$.reason", "validator": "enum"},
-  "ledger/command.step/invalid-done-with-code.json": {"json_path": "$", "validator": "not"},
   "ledger/command.step/invalid-failed-without-code.json": {"json_path": "$", "validator": "required"},
-  "ledger/command.step/invalid-free-text-code.json": {"json_path": "$.code", "validator": "pattern"}
+  "command/invalid-erase-without-scopes.json": {"json_path": "$.steps[0]", "validator": "required"},
+  "command/invalid-payload-hash-on-purge-history.json": {"json_path": "$.steps[0]", "validator": "not"},
+  "ledger/command.step/invalid-done-with-reason.json": {"json_path": "$", "validator": "not"},
+  "ledger/command.step/invalid-free-text-reason.json": {"json_path": "$.reason", "validator": "enum"},
+  "ledger/command.step/invalid-verified-on-erase.json": {"json_path": "$.result.side_copies[0]", "validator": "not"},
+  "ledger/command.step/invalid-text-in-result.json": {"json_path": "$.result", "validator": "additionalProperties"}
 }

@@ -1,0 +1,18 @@
+{
+  "kind": "command.step",
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "step": 2,
+  "op": "erase",
+  "state": "done",
+  "result": {
+    "deleted": 1,
+    "side_copies": [
+      {
+        "name": "entities",
+        "status": "erased",
+        "rows": 1,
+        "verified": true
+      }
+    ]
+  }
+}

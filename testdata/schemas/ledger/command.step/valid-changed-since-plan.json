@@ -4,5 +4,5 @@
   "step": 1,
   "op": "restore",
   "state": "failed",
-  "code": "changed_since_plan"
+  "reason": "changed_since_plan"
 }

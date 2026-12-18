@@ -3,6 +3,6 @@
   "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
   "step": 1,
   "op": "restore",
-  "state": "done",
-  "code": "changed_since_plan"
+  "state": "failed",
+  "reason": "The row changed since the plan"
 }
