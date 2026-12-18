@@ -165,13 +165,15 @@
       }
     },
     {
-      "$comment": "A subjects-hash call (plan-erasure contract, route 1; PP1b): the data plane is a keyed-hash oracle for an Admin, so every call is ledgered, ok, denied or error, whether or not a plan follows. The actor is the user, role the role they held (admin, or the lower role that was denied), the target the store, subject_scopes the number of scopes asked: required when ok, and absent when the call failed before the scopes were read. Never a subject value or hash. subject_scopes is for this kind only.",
+      "$comment": "A subjects-hash call (plan-erasure contract, route 1; PP1b): the data plane is a keyed-hash oracle for an Admin, so every call is ledgered, ok, denied or error, whether or not a plan follows. The actor is the user, role the role they held (admin, or the lower role that was denied), the target the store (required unless denied: a request naming no valid store is still ledgered as denied, without a target), subject_scopes the number of scopes asked: required when ok, and absent when the call failed before the scopes were read. Never a subject value or hash. subject_scopes is for this kind only.",
       "if": {"properties": {"kind": {"const": "audit.plan_subjects"}}, "required": ["kind"]},
       "then": {
-        "required": ["actor", "role", "target", "result", "request_id"],
+        "required": ["actor", "role", "result", "request_id"],
         "properties": {"actor": {"properties": {"type": {"const": "user"}}}, "target": {"properties": {"type": {"const": "store"}}}},
-        "if": {"properties": {"result": {"const": "ok"}}, "required": ["result"]},
-        "then": {"required": ["subject_scopes"], "properties": {"role": {"const": "admin"}}}
+        "allOf": [
+          {"if": {"properties": {"result": {"const": "ok"}}, "required": ["result"]}, "then": {"required": ["subject_scopes"], "properties": {"role": {"const": "admin"}}}},
+          {"if": {"properties": {"result": {"const": "denied"}}, "required": ["result"]}, "else": {"required": ["target"]}}
+        ]
       },
       "else": {"not": {"required": ["subject_scopes"]}}
     }

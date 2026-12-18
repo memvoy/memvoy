@@ -255,5 +255,9 @@
   "ledger/audit/invalid-plan-subjects-ok-without-count.json": {"json_path": "$", "validator": "required"},
   "ledger/audit/invalid-plan-subjects-ok-operator.json": {"json_path": "$.role", "validator": "const"},
   "ledger/audit/invalid-plan-subjects-21-scopes.json": {"json_path": "$.subject_scopes", "validator": "maximum"},
-  "ledger/audit/invalid-subject-scopes-on-export.json": {"json_path": "$", "validator": "not"}
+  "ledger/audit/invalid-subject-scopes-on-export.json": {"json_path": "$", "validator": "not"},
+  "events/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
+  "events/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-plan-subjects-ok-without-target.json": {"json_path": "$", "validator": "required"},
+  "ledger/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"}
 }
