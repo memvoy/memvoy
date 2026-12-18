@@ -11,6 +11,7 @@ import hashlib
 import subprocess
 import sys
 import uuid
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 import pytest
@@ -30,11 +31,13 @@ class FakeMemory:
 
     def __init__(self) -> None:
         self.rows: dict[str, tuple[str, dict[str, str]]] = {}
+        self.created: dict[str, str] = {}
         self.calls: list[str] = []
 
-    def put(self, text: str, **scope: str) -> str:
+    def put(self, text: str, created_at: datetime | None = None, **scope: str) -> str:
         memory_id = str(uuid.uuid4())
         self.rows[memory_id] = (text, scope)
+        self.created[memory_id] = (created_at or datetime.now(timezone.utc)).isoformat()
         return memory_id
 
     def get(self, memory_id: str) -> dict[str, Any] | None:
@@ -52,7 +55,7 @@ class FakeMemory:
     def get_all(self, *, filters: dict[str, str], top_k: int) -> dict[str, Any]:
         return {
             "results": [
-                {"id": i, "memory": t}
+                {"id": i, "memory": t, "created_at": self.created[i]}
                 for i, (t, s) in self.rows.items()
                 if all(s.get(k) == v for k, v in filters.items())
             ][:top_k]
@@ -85,9 +88,10 @@ class FakeClient(FakeMemory):
         rows = super().get_all(filters=filters, top_k=10**6)["results"]
         return rows[(page - 1) * page_size : page * page_size]
 
-    def add(self, messages: list[dict[str, str]], *, filters: dict[str, str], infer: bool) -> dict[str, Any]:  # type: ignore[override]
+    def add(self, messages: list[dict[str, str]], *, infer: bool, **ids: str) -> dict[str, Any]:  # type: ignore[override]
+        assert set(ids) <= {"user_id", "agent_id", "app_id", "run_id"}  # top level, as POST /v3/memories/add/
         (message,) = messages
-        return super().add(message["content"], infer=infer, **filters)
+        return super().add(message["content"], infer=infer, **ids)
 
 
 def load(source: str) -> dict[str, Any]:
@@ -191,7 +195,31 @@ def test_a_failing_item_is_reported_and_the_rest_still_run(capsys):
     fake.delete = lambda i: (_ for _ in ()).throw(RuntimeError("store down")) if i == first else real(i)  # type: ignore[method-assign]
     assert script["main"](["--apply"], store=adapter) == 1
     out = capsys.readouterr().out
-    assert "item 1 delete: failed: RuntimeError: store down" in out and "item 2 delete: deleted" in out
+    assert "item 1 delete: failed: RuntimeError (run with --debug for the message)" in out
+    assert "item 2 delete: deleted" in out and "store down" not in out  # errors can quote the text
+    fake.rows[second] = ("b", {"user_id": "u"})
+    assert script["main"](["--apply", "--debug"], store=adapter) == 1
+    assert "item 1 delete: failed: RuntimeError: store down" in capsys.readouterr().out
+
+
+def test_an_identical_older_memory_is_not_taken_for_the_recreate(capsys):
+    fake = FakeMemory()
+    exported = datetime.now(timezone.utc)
+    older = fake.put("same text", created_at=exported - timedelta(days=3), user_id="alice")
+    item = {
+        "n": 1,
+        "op": "recreate",
+        "native_id": str(uuid.uuid4()),
+        "text": "same text",
+        "scope": {"user_id": "alice"},
+    }
+    script = load(mem0_pgvector.script("python", PLAN, [item], exported_at=exported))
+    assert script["main"](["--apply"], store=script["OssStore"](fake)) == 1
+    out = capsys.readouterr().out
+    assert f"item 1 recreate: skipped: an identical memory already exists in this scope ({older})" in out
+    assert fake.calls == []  # the Admin decides
+    with pytest.raises(ValueError, match="timezone"):
+        mem0_pgvector.script("python", PLAN, [item], exported_at=datetime(2026, 12, 18))  # noqa: DTZ001
 
 
 def test_the_script_runs_standalone_and_needs_a_config_for_oss(tmp_path):

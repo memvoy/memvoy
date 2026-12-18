@@ -14,13 +14,23 @@ plan expects (Mem0's own `hash` field is the md5 of the text), else the item is 
 says why. update: `update(id, text)`; recreate: `add(text, infer=False)` under the old owner scope, unless
 the old id is back or the scope already holds that exact text (a re-run is harmless); delete:
 `delete(id)`. It is a dry run unless run with `--apply`. It prints one line per item (number, op,
-outcome, never the text) and exits 1 when any item was skipped or failed.
+outcome, never the text; a failure by its error class only, its message with `--debug`) and exits 1
+when any item was skipped or failed.
+
+A recreate counts as already applied only for a memory with the same text in the scope that was created
+after the export (`EXPORTED_AT`); an identical memory that is older is reported and left to the Admin,
+because Memvoy proves a recreate by a memory first seen after approval.
+
+The precondition check and the write are two calls (Mem0 has no conditional update), so an agent write
+that lands between them is not detected by the script. Memvoy's verify reads the result afterwards and
+reports such an item as changed_since_plan.
 """
 
 from __future__ import annotations
 
 import pprint
 from collections.abc import Mapping, Sequence
+from datetime import datetime, timezone
 
 OPS = ("update", "recreate", "delete")
 SCOPE_KEYS = {
@@ -47,6 +57,7 @@ import sys
 
 PLAN_ID = {plan_id_literal}
 STORE = {store_literal}
+EXPORTED_AT = {exported_at_literal}
 ITEMS = {items_literal}
 '''
 
@@ -67,6 +78,20 @@ def _text(row):
         return None
     text = row.get("memory", row.get("data"))
     return text if isinstance(text, str) else None
+
+
+def _after_export(row):
+    """Whether the row was created after this script was exported (unknown: no)."""
+    from datetime import datetime, timezone
+
+    created = row.get("created_at") if isinstance(row, dict) else None
+    try:
+        at = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+    except ValueError:
+        return False
+    if at.tzinfo is None:
+        at = at.replace(tzinfo=timezone.utc)
+    return at > datetime.fromisoformat(EXPORTED_AT)
 
 
 def _rows(found):
@@ -93,7 +118,7 @@ class OssStore:
         want = md5(text)
         for row in _rows(self.m.get_all(filters=dict(scope), top_k=100000)):
             if _text(row) is not None and md5(_text(row)) == want:
-                return row.get("id")
+                return row
         return None
 
     def add(self, text, scope):
@@ -130,13 +155,15 @@ class HostedStore:
             rows = _rows(self.c.get_all(filters=dict(scope), page=page, page_size=self.PAGE))
             for row in rows:
                 if _text(row) is not None and md5(_text(row)) == want:
-                    return row.get("id")
+                    return row
             if len(rows) < self.PAGE:
                 return None
             page += 1
 
     def add(self, text, scope):
-        out = _rows(self.c.add([{"role": "user", "content": text}], filters=dict(scope), infer=False))
+        # The v3 add route takes the owner ids at the top level (Mem0 API reference, POST /v3/memories/add/);
+        # with infer=False it stores the text as-is, synchronously.
+        out = _rows(self.c.add([{"role": "user", "content": text}], infer=False, **scope))
         return out[0].get("id") if out and isinstance(out[0], dict) else None
 
 
@@ -173,7 +200,9 @@ def run(item, store, apply):
             return "skipped: the old memory is back", False
         found = store.find(item["text"], item["scope"])
         if found is not None:
-            return f"already applied (as {found})", True
+            if _after_export(found):
+                return f"already applied (as {found.get('id')})", True
+            return f"skipped: an identical memory already exists in this scope ({found.get('id')})", False
         if not apply:
             return "would recreate", True
         new_id = store.add(item["text"], item["scope"])
@@ -204,6 +233,7 @@ def run(item, store, apply):
 def main(argv=None, store=None):
     parser = argparse.ArgumentParser(description=f"Apply Memvoy plan {PLAN_ID} to {STORE}.")
     parser.add_argument("--apply", action="store_true", help="apply the plan (default: dry run)")
+    parser.add_argument("--debug", action="store_true", help="print error messages (may quote text)")
     if STORE != "mem0_platform":
         parser.add_argument("--config", help="your agent's Mem0 config, JSON or YAML")
     args = parser.parse_args(argv)
@@ -213,8 +243,9 @@ def main(argv=None, store=None):
     for item in ITEMS:
         try:
             outcome, good = run(item, store, args.apply)
-        except Exception as exc:
-            outcome, good = f"failed: {type(exc).__name__}: {exc}", False
+        except Exception as exc:  # the class only: store errors can quote the text being written
+            detail = f": {exc}" if args.debug else " (run with --debug for the message)"
+            outcome, good = f"failed: {type(exc).__name__}{detail}", False
         ok = ok and good
         print(f"item {item['n']} {item['op']}: {outcome}")
     if not args.apply:
@@ -271,8 +302,14 @@ def _checked(store: str, items: Sequence[Mapping[str, object]]) -> list[dict[str
     return sorted(out, key=lambda r: r["n"])  # type: ignore[arg-type, return-value]
 
 
-def script(store: str, plan_id: str, items: Sequence[Mapping[str, object]]) -> str:
-    """The Python script for `store` ("mem0_pgvector" or "mem0_platform")."""
+def script(
+    store: str, plan_id: str, items: Sequence[Mapping[str, object]], exported_at: datetime | None = None
+) -> str:
+    """The Python script for `store` ("mem0_pgvector" or "mem0_platform"). `exported_at` (default now)
+    is written into the script: a recreate's identical memory counts as applied only if created after."""
+    at = exported_at or datetime.now(timezone.utc)
+    if at.tzinfo is None:
+        raise ValueError("exported_at must be timezone-aware")
     if store not in SCOPE_KEYS:
         raise ValueError("format_not_supported")
     if not isinstance(plan_id, str) or not plan_id.isalnum():
@@ -286,6 +323,7 @@ def script(store: str, plan_id: str, items: Sequence[Mapping[str, object]]) -> s
         usage=_USAGE[store].format(filename=filename),
         plan_id_literal=repr(plan_id),
         store_literal=repr(store),
+        exported_at_literal=repr(at.astimezone(timezone.utc).isoformat()),
         items_literal=pprint.pformat(rows, width=100, sort_dicts=False),
     )
     return header + _RUNTIME

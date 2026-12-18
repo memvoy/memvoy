@@ -15,6 +15,7 @@ clauses, so a verify after the customer runs them reads clean:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from datetime import datetime
 
 from memvoy_connectors.mem0_probe import (
     IN_SUBJECT,
@@ -51,12 +52,14 @@ def messages_deletes(subject: Sequence[Mapping[str, str]]) -> list[tuple[str, li
     return [(f"DELETE FROM messages WHERE {where}", params) for where, params in messages_selections(subject)]
 
 
-def script(fmt: str, plan_id: str, items: Sequence[Mapping[str, object]]) -> str:
+def script(
+    fmt: str, plan_id: str, items: Sequence[Mapping[str, object]], exported_at: datetime | None = None
+) -> str:
     """The customer's script for a rollback of this store (`memvoy_export._mem0_script`). fmt "python"
     only; anything else raises ValueError("format_not_supported")."""
     if fmt != "python":
         raise ValueError("format_not_supported")
-    return _mem0_script.script("mem0_pgvector", plan_id, items)
+    return _mem0_script.script("mem0_pgvector", plan_id, items, exported_at)
 
 
 __all__ = ["ENTITY_DELETE", "ENTITY_UNLINK", "history_deletes", "messages_deletes", "script"]

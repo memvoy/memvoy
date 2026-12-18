@@ -58,6 +58,7 @@ EXPORT_IMPORTS_ALLOWED = {
     "collections.abc",
     "typing",
     "pprint",
+    "datetime",
     "memvoy_connectors.mem0_probe",
     "memvoy_export",
 }
