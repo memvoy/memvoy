@@ -55,13 +55,14 @@ from __future__ import annotations
 import os
 import sqlite3
 import uuid
-from collections.abc import Callable, Generator, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from memvoy import _storeref
 
+from . import mem0_probe as probe_mod
 from . import mem0_side as side_mod
 from . import register
 from .contract import (
@@ -177,15 +178,45 @@ class Mem0PgvectorConnector(Connector):
     def side_copies(self) -> Sequence[SideCopy]:
         """Mem0 2.x keeps memory text outside the collection: entity names in `<collection>_entities`,
         old and new text in the history file's `history` table, and the conversation in its `messages`
-        table. Reconcile reads all three (history and messages when the history file is readable).
-        `memvoy_writers.mem0_side` (G3) can erase and re-check all three, but none is marked checked
-        until memvoy-executor calls it (G3b), so a deletion receipt never claims more than was checked."""
+        table. Reconcile reads all three (history and messages when the history file is readable), and
+        `probe` counts what is left of some memories and subjects in each, read-only (plan and prove).
+        None is marked checked until the verify job (PP4) runs the probe, so a deletion receipt never
+        claims more than was checked."""
         history = self._history_mode() == "full"
         return (
             SideCopy("entities", readable=True, checked=False),
             SideCopy("history", readable=history, checked=False),
             SideCopy("messages", readable=history, checked=False),
         )
+
+    def probe(
+        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]] = ()
+    ) -> dict[str, probe_mod.SideProbe]:
+        """What is left of `memory_ids` (collection UUIDs, side prefixes stripped) and of the subject
+        `scopes` in each side copy (`memvoy_connectors.mem0_probe`), read-only. The memories themselves
+        are read with `get_many`. Bad inputs raise; a side copy that cannot be read is its error class."""
+        ids, subject = probe_mod.memory_ids(memory_ids), probe_mod.subject_scopes(scopes)
+        path = self._history_path()
+        return {
+            side_mod.ENTITIES: probe_mod.guard(side_mod.ENTITIES, lambda: self._probe_entities(ids, subject)),
+            side_mod.HISTORY: probe_mod.guard(
+                side_mod.HISTORY, lambda: probe_mod.probe_file(path, side_mod.HISTORY, ids, subject)
+            ),
+            side_mod.MESSAGES: probe_mod.guard(
+                side_mod.MESSAGES, lambda: probe_mod.probe_file(path, side_mod.MESSAGES, ids, subject)
+            ),
+        }
+
+    def _probe_entities(self, ids: list[str], subject: list[dict[str, str]]) -> probe_mod.SideProbe:
+        collection = _storeref.collection_name(self.config, "pgvector")
+        try:
+            conn = self._connection()
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                return probe_mod.probe_entities(cur, collection, ids, subject)
+        except Exception:
+            self.close()  # a broken connection is replaced on the next call
+            raise
 
     # ---- database ------------------------------------------------------------------------------
 

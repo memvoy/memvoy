@@ -3,8 +3,9 @@
 A connector reads one store with read-only credentials and returns built observations; it never emits
 and keeps no state. The data-plane host runs every call with a timeout, emits the observations through
 its `Emitter`, and persists cursors and known ids only after the collector accepted them, so a hung call
-that is abandoned can never reach the ledger or the state file. Writers (`ConnectorWriter`, restore and
-erase) live in memvoy-executor and are not part of this package (Feature 2).
+that is abandoned can never reach the ledger or the state file. Memvoy never writes to a store
+(DECISIONS 2026-12-18): a rollback or erasure is exported for the customer to run (`memvoy_export`) and
+proven by reading (`get`, and probes such as `mem0_probe`). tests/test_no_writes.py checks it.
 """
 
 from __future__ import annotations

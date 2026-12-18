@@ -1,0 +1,200 @@
+"""Read-only probes of Mem0's side copies in the history file, and the export statements that remove what
+they count (plan and prove S2; Mem0 gaps G3).
+
+No database needed: the history file is a real Mem0 2.2.1 SQLite file. The entity table's probe runs
+against Postgres in test_connectors_mem0_pgvector.py. The export statements are run here by the test
+itself, standing in for the customer's script: Memvoy never runs them.
+"""
+
+from __future__ import annotations
+
+import os
+import sqlite3
+import uuid
+from collections.abc import Iterator, Mapping, Sequence
+from typing import Any
+
+import pytest
+
+from memvoy_connectors import mem0_probe as p
+from memvoy_connectors.testkit import CANARY
+from memvoy_export import mem0_pgvector as export
+
+mem0_main = pytest.importorskip("mem0.memory.main")
+from mem0.memory.storage import SQLiteManager  # type: ignore[import-untyped]  # noqa: E402
+
+MINE, OTHER, ACTED, FOREIGN, BOTS = (str(uuid.uuid4()) for _ in range(5))
+ALICE = [{"user_id": "alice"}]
+
+
+@pytest.fixture
+def history(tmp_path) -> Iterator[tuple[str, SQLiteManager]]:
+    path = str(tmp_path / "history.db")
+    db = SQLiteManager(path)
+    try:
+        yield path, db
+    finally:
+        db.close()
+
+
+def scope(**filters: str) -> str:
+    return str(mem0_main._build_session_scope(filters))
+
+
+def fill(db: SQLiteManager) -> None:
+    db.add_history(MINE, None, f"{CANARY} added", "ADD")
+    db.add_history(MINE, f"{CANARY} added", None, "DELETE", is_deleted=1)  # Mem0's delete keeps the text
+    db.add_history(OTHER, None, f"{CANARY} other", "ADD")
+    db.add_history(ACTED, None, f"{CANARY} said by alice", "ADD", actor_id="alice")  # attributed_to her
+    db.add_history(FOREIGN, None, f"{CANARY} another collection", "ADD")  # a shared history file
+    db.add_history(BOTS, None, f"{CANARY} said by the bot", "ADD", actor_id="bot")  # another user's row
+    for filters in (
+        {"user_id": "alice"},
+        {"user_id": "alice", "agent_id": "bot", "run_id": "r1"},
+        {"user_id": "a&b=c%d", "agent_id": "x"},
+        {"user_id": "malice"},  # ends like alice: not hers
+        {"agent_id": "user_id=alice"},  # a value that looks like her item, escaped by Mem0
+        {"user_id": "alice-2"},
+        {"agent_id": "bot"},
+    ):
+        db.save_messages([{"role": "user", "content": f"{CANARY} hi"}], scope(**filters))
+
+
+def rows(path: str, table: str) -> list[tuple[Any, ...]]:
+    with sqlite3.connect(path) as conn:
+        key = "memory_id" if table == "history" else "session_scope"
+        return conn.execute(f"SELECT {key} FROM {table} ORDER BY {key}").fetchall()
+
+
+def probe(
+    path: str | None, ids: Sequence[str], subject: Sequence[Mapping[str, str]]
+) -> dict[str, p.SideProbe]:
+    i, s = p.memory_ids(ids), p.subject_scopes(subject)
+    return {
+        side: p.guard(side, lambda side=side: p.probe_file(path, side, i, s))
+        for side in ("history", "messages")
+    }
+
+
+def customer_runs(path: str, ids: Sequence[str], subject: Sequence[Mapping[str, str]]) -> None:
+    """What the customer's export script does to the history file (S3 wraps these statements)."""
+    i, s = p.memory_ids(ids), p.subject_scopes(subject)
+    with sqlite3.connect(path) as conn:
+        for statement, params in export.history_deletes(i, s) + export.messages_deletes(s):
+            conn.execute(statement, params)
+
+
+def test_the_probe_counts_exactly_what_the_export_removes(history):
+    path, db = history
+    fill(db)
+    subject = [{"user_id": "alice", "agent_id": "bot"}, {"user_id": "a&b=c%d"}]
+    mtime = os.stat(path).st_mtime_ns
+    before = probe(path, [MINE, OTHER.upper()], subject)
+    assert before["history"] == p.SideProbe("history", "remaining", 4)  # MINE x2, OTHER, ACTED
+    assert before["messages"] == p.SideProbe("messages", "remaining", 2)  # alice+bot+r1, a&b=c%d+x
+    assert os.stat(path).st_mtime_ns == mtime  # the probe opens the file read-only
+    customer_runs(path, [MINE, OTHER.upper()], subject)
+    # only user_id values match actor_id: the bot's row for another user stays
+    assert sorted(rows(path, "history")) == sorted([(FOREIGN,), (BOTS,)])
+    assert sorted(r[0] for r in rows(path, "messages")) == sorted(
+        [
+            scope(user_id="alice"),
+            scope(user_id="malice"),
+            scope(agent_id="user_id=alice"),
+            scope(user_id="alice-2"),
+            scope(agent_id="bot"),
+        ]
+    )
+    after = probe(path, [MINE, OTHER], subject)
+    assert {s: r.status for s, r in after.items()} == {"history": "clean", "messages": "clean"}
+    assert CANARY not in repr(before) + repr(after) and MINE not in repr(before)
+
+
+@pytest.mark.parametrize(
+    ("subject", "selected"),
+    [
+        ([{"agent_id": "bot", "run_id": "r1"}], 1),  # every key must match: not the agent-only scope
+        ([{"agent_id": "bot"}], 2),  # both of the agent's sessions
+        ([{"run_id": "r1"}, {"user_id": "malice"}], 2),
+        ([{"agent_id": "user_id=alice"}], 1),  # an escaped look-alike value is still a whole item
+        ([{"user_id": "bot"}], 0),  # a value under another key
+    ],
+)
+def test_a_scope_matches_messages_carrying_all_its_keys(history, subject, selected):
+    path, db = history
+    fill(db)
+    assert probe(path, [], subject)["messages"].rows == selected
+    customer_runs(path, [], subject)
+    assert len(rows(path, "messages")) == 7 - selected
+
+
+def test_without_a_subject_scope_messages_are_not_checkable(history):
+    path, db = history
+    fill(db)
+    got = probe(path, [MINE], [])
+    assert got["messages"].status == "not_checkable" and got["history"].rows == 2
+    assert export.messages_deletes([]) == []  # and nothing to export
+
+
+def test_unverifiable_history_files_are_never_clean(tmp_path):
+    assert {r.status for r in probe(None, [MINE], ALICE).values()} == {"unconfigured"}
+    missing = probe(str(tmp_path / "gone.db"), [MINE], ALICE)
+    assert missing["history"] == p.SideProbe("history", "error", error_class="SideStoreMissing")
+    empty = tmp_path / "empty.db"
+    empty.write_bytes(b"")
+    assert probe(str(empty), [MINE], ALICE)["messages"].status == "absent"
+    odd = tmp_path / "odd.db"
+    with sqlite3.connect(odd) as conn:
+        conn.execute("CREATE TABLE history (id TEXT, body TEXT)")
+    assert probe(str(odd), [MINE], ALICE)["history"].error_class == "SideSchemaUnknown"
+    old = tmp_path / "old.db"  # the pinned columns but no actor_id: subject rows cannot be selected
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE history (id, memory_id, old_memory, new_memory, created_at, updated_at)")
+    assert probe(str(old), [MINE], ALICE)["history"].error_class == "SideSchemaUnknown"
+    assert probe(str(old), [MINE], [])["history"].status == "clean"
+
+
+def test_a_read_only_history_file_is_probed(history):
+    path, db = history
+    fill(db)
+    db.close()
+    os.chmod(path, 0o444)  # as on the data plane's read-only mount
+    assert probe(path, [MINE], ALICE)["history"] == p.SideProbe("history", "remaining", 3)
+
+
+@pytest.mark.parametrize("bad", ["entity:" + MINE, "history:1", "not-a-uuid", "", 7])
+def test_memory_ids_must_be_plain_uuids(bad):
+    with pytest.raises(ValueError, match="UUIDs"):
+        p.memory_ids([bad])  # type: ignore[list-item]
+
+
+@pytest.mark.parametrize("bad", [{}, {"user_id": ""}, {"actor_id": "alice"}, {"user_id": 7}, "alice"])
+def test_scopes_must_be_non_empty_dicts_over_mem0_keys(bad):
+    with pytest.raises(ValueError, match="scopes"):
+        p.subject_scopes([bad])  # type: ignore[list-item]
+
+
+def test_the_connectors_probe_without_writing(tmp_path, history):
+    from test_sdk_mem0 import HASHER
+
+    import memvoy_connectors
+
+    path, db = history
+    fill(db)
+    pg = memvoy_connectors.load("mem0_pgvector")(
+        {"host": "db.invalid", "collection_name": "memories", "history_db_path": path},
+        {"conninfo": "x"},
+        HASHER,
+    )
+    pg._probe_entities = lambda ids, subject: p.SideProbe("entities", "clean")  # type: ignore[method-assign]
+    got = pg.probe([MINE], ALICE)
+    assert {s: r.status for s, r in got.items()} == {
+        "entities": "clean",
+        "history": "remaining",
+        "messages": "remaining",
+    }
+    with pytest.raises(ValueError, match="scopes"):
+        pg.probe([MINE], [{}])
+    hosted = memvoy_connectors.load("mem0_platform")({"project_id": "p"}, {"api_key": "x"}, HASHER)
+    assert {r.status for r in hosted.probe([MINE], ALICE).values()} == {"not_checkable"}
+    assert not any(c.checked for c in hosted.side_copies())

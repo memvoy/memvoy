@@ -693,7 +693,7 @@ def test_no_entity_table_is_silent_until_entities_were_seen(harness):
     assert done.event["error_class"] == "SideStoreMissing" and done.event["absent"] == 0
 
 
-# ---- erasing the entity table (Mem0 gaps G3, memvoy-executor only) ------------------------------------
+# ---- probing the side copies read-only (plan and prove S2; Mem0 gaps G3) ------------------------------
 
 
 def entity_links(harness: PgHarness) -> dict[str, object]:
@@ -703,13 +703,32 @@ def entity_links(harness: PgHarness) -> dict[str, object]:
     return {p["data"]: p.get("linked_memory_ids") for (p,) in rows}
 
 
-def side_writer(harness: PgHarness, conninfo: str = DSN) -> Any:
-    from memvoy_writers.mem0_side import Mem0SideWriter
+def customer_runs(harness: PgHarness, ids: list[str], scopes: list[dict[str, str]]) -> None:
+    """The export's entity statements, run as the customer would (here with the admin role): Memvoy never
+    runs them."""
+    from psycopg import sql
+    from psycopg.types.json import Jsonb
 
-    return Mem0SideWriter(dict(harness.address), {"conninfo": conninfo})
+    from memvoy_export.mem0_pgvector import ENTITY_DELETE, ENTITY_UNLINK
+
+    params = {"ids": [i.lower() for i in ids], "scopes": [Jsonb(s) for s in scopes]}
+    table = sql.Identifier(f"{harness.table}_entities")
+    with psycopg.connect(DSN) as conn:
+        for statement in (ENTITY_DELETE, ENTITY_UNLINK):
+            conn.execute(sql.SQL(statement).format(table=table), params)
 
 
-def test_side_writer_drops_links_as_mem0_does(harness):
+def test_the_read_only_role_cannot_write(harness):
+    with psycopg.connect(DSN) as conn:
+        (can,) = conn.execute(
+            "SELECT has_table_privilege(%s, %s, 'INSERT, UPDATE, DELETE, TRUNCATE')", [RO_USER, harness.table]
+        ).fetchone()  # type: ignore[misc]
+    assert can is False  # the connector contract tests and the probes all run as this role
+    with pytest.raises((psycopg.errors.ReadOnlySqlTransaction, psycopg.errors.InsufficientPrivilege)):
+        harness.write_with_read_credentials()
+
+
+def test_the_entity_probe_counts_what_mem0s_delete_leaves_and_the_export_removes(harness):
     m1, m2 = str(uuid.uuid4()), str(uuid.uuid4())  # linked ids only: the collection rows do not matter
     entity_table(harness)
     alpha = {"user_id": "alpha"}
@@ -724,228 +743,36 @@ def test_side_writer_drops_links_as_mem0_does(harness):
     expected = entity_links(harness)
     assert sorted(expected) == [f"{t} {CANARY}" for t in ("Bob", "Cy", "Di")]
     seed()
-    w = side_writer(harness)
-    got = w.erase([m1.upper()], [], purge_history=True)
-    assert got["entities"].status == "erased" and got["entities"].rows == 2  # Ada deleted, Bob updated
-    assert got["history"].status == "unconfigured" and CANARY not in repr(got)
-    assert entity_links(harness) == expected
-    assert w.probe([m1], [])["entities"].status == "clean"
-    assert w.erase([m1], [], purge_history=True)["entities"].rows == 0  # resumable
+    c = harness.connector()  # the read-only role
+    got = c.probe([m1.upper()], [])
+    assert got["entities"].status == "remaining" and got["entities"].rows == 2  # Ada, Bob
+    assert got["history"].status == "clean"  # linked ids only: Mem0 wrote no history for them
+    assert got["messages"].status == "not_checkable"  # no subject scope
+    assert CANARY not in repr(got)
+    customer_runs(harness, [m1], [])
+    assert entity_links(harness) == expected  # the export applies Mem0's own rule
+    assert c.probe([m1], [])["entities"].status == "clean"
     add_entity(harness, "Eve", [m2.upper(), m1], alpha)  # case does not hide a link
-    assert w.probe([m2], [])["entities"].rows == 3
-    w.erase([m2], [], purge_history=True)
+    assert c.probe([m2], [])["entities"].rows == 3
+    customer_runs(harness, [m2], [])
     assert entity_links(harness) == {f"Di {CANARY}": [], "Eve": [m1]}
-    w.close()
 
 
 ALPHA = [{"user_id": "alpha"}]
 
 
-def test_side_writer_erases_a_subjects_entities_and_refuses_the_read_only_role(harness):
+def test_the_entity_probe_selects_a_subjects_entities(harness):
+    c = harness.connector()
+    assert c.probe([], ALPHA)["entities"].status == "absent"  # Mem0 made no entity table yet
     entity_table(harness)
     mine = add_entity(harness, "Mine", [], {"user_id": "alpha", "agent_id": "bot"})
     add_entity(harness, "Theirs", [str(uuid.uuid4())], {"user_id": "beta"})
-    from memvoy_writers.mem0_side import ReadOnlyCredential
-
-    with pytest.raises(ReadOnlyCredential):
-        side_writer(harness, harness.ro_dsn).erase([], ALPHA, purge_history=True)
-    assert len(entity_links(harness)) == 2  # the read-only role wrote nothing
-    w = side_writer(harness)
-    assert w.probe([], [{"user_id": "alpha", "agent_id": "other"}])["entities"].status == "clean"
-    assert w.probe([], [{"user_id": "alpha", "agent_id": "bot"}])["entities"].rows == 1
-    assert w.probe([], ALPHA)["entities"].rows == 1
-    assert w.erase([], ALPHA, purge_history=True)["entities"].rows == 1
+    assert c.probe([], [{"user_id": "alpha", "agent_id": "other"}])["entities"].status == "clean"
+    assert c.probe([], [{"user_id": "alpha", "agent_id": "bot"}])["entities"].rows == 1
+    assert c.probe([], ALPHA)["entities"].rows == 1
+    customer_runs(harness, [], ALPHA)
     assert list(entity_links(harness)) == ["Theirs"] and mine
-    assert w.probe([], ALPHA)["entities"].status == "clean"
+    assert c.probe([], ALPHA)["entities"].status == "clean"
+    missing = harness.connector(collection_name="no_such_collection").probe([], ALPHA)
+    assert missing["entities"].error_class == "SideStoreMissing"  # never "absent" (verified)
     harness.admin("DROP TABLE {table}_entities")
-    assert w.probe([], ALPHA)["entities"].status == "absent"  # Mem0 makes it on first use
-    harness.admin("CREATE TABLE {table}_entities (id uuid PRIMARY KEY, body text)")
-    assert w.erase([], ALPHA, purge_history=True)["entities"].error_class == "SideSchemaUnknown"
-    wrong = side_writer(harness)
-    wrong.config["collection_name"] = "no_such_collection"
-    assert wrong.probe([], ALPHA)["entities"].error_class == "SideStoreMissing"  # never "absent"
-    w.close()
-    wrong.close()
-
-
-# ---- executor main-store writer (W1) ---------------------------------------------------------------
-
-
-def main_writer(harness: PgHarness, conninfo: str = DSN) -> Any:
-    from memvoy_writers.mem0_pgvector import Mem0PgvectorWriter
-
-    config = dict(harness.address, history_db_path=harness.history)
-    return Mem0PgvectorWriter(config, {"conninfo": conninfo}, HASHER, embedder=FakeEmbedder())
-
-
-def history_rows(harness: PgHarness, native_id: str) -> list[tuple[Any, ...]]:
-    import sqlite3
-
-    conn = sqlite3.connect(harness.history)
-    try:
-        return conn.execute(
-            "SELECT id, old_memory, new_memory, event, actor_id, role FROM history WHERE memory_id = ? "
-            "ORDER BY rowid",
-            (native_id,),
-        ).fetchall()
-    finally:
-        conn.close()
-
-
-def stored(harness: PgHarness, native_id: str) -> tuple[dict[str, Any], str] | None:
-    with psycopg.connect(DSN) as conn:
-        row = conn.execute(
-            f"SELECT payload, vector::text FROM {harness.table} WHERE id = %s", [native_id]
-        ).fetchone()
-    return (row[0], row[1]) if row is not None else None
-
-
-def scope_entities(harness: PgHarness, user: str, native_id: str) -> list[tuple[str, list[str]]]:
-    """(entity text, links with native_id shown as "M") of one user's entities."""
-    with psycopg.connect(DSN) as conn:
-        rows = conn.execute(
-            f"SELECT payload FROM {harness.table}_entities WHERE payload->>'user_id' = %s", [user]
-        ).fetchall()
-    return sorted(
-        (p["data"], sorted("M" if m == native_id else "other" for m in p["linked_memory_ids"]))
-        for (p,) in rows
-    )
-
-
-def fake_entities(text: str) -> list[tuple[str, str]]:
-    return (
-        [("PERSON", "Ada"), ("CITY", "Paris")] if "tea" in text else [("PERSON", "Bob"), ("CITY", "paris ")]
-    )
-
-
-def test_restore_writes_what_mem0s_update_writes(harness, monkeypatch):
-    import mem0.utils.entity_extraction
-
-    for module in (mem0.memory.main, mem0.utils.entity_extraction):
-        monkeypatch.setattr(module, "extract_entities", fake_entities)
-    monkeypatch.setattr(
-        mem0.memory.main,
-        "extract_entities_batch",
-        lambda texts, batch_size=32: [fake_entities(t) for t in texts],
-    )
-    entity_table(harness)
-    old, new = f"{CANARY} likes tea", f"{CANARY} likes coffee"
-    a, b = harness.write(old, {"user_id": "alpha"}), harness.write(old, {"user_id": "beta"})
-    others = [
-        harness.write(f"{CANARY} drinks tea", {"user_id": u}) for u in ("alpha", "beta")
-    ]  # shared entities
-    for native_id in (a, b):
-        harness.update(native_id, new)
-    harness.memory.update(a, old)  # the reference: what Mem0 2.2.1 writes
-    w = main_writer(harness)
-    ref = next(r[0] for r in history_rows(harness, b) if r[3] == "ADD")
-    result = w.restore(b, ref, HASHER.content(new), HASHER.content(old))
-    assert result.status == "restored" and result.history == "written" and CANARY not in repr(result)
-    (pa, va), (pb, vb) = stored(harness, a), stored(harness, b)  # type: ignore[misc]
-    skip = {"user_id", "created_at", "updated_at"}
-    assert {k: v for k, v in pa.items() if k not in skip} == {k: v for k, v in pb.items() if k not in skip}
-    assert va == vb and pb["data"] == old and pb["created_at"] < pb["updated_at"]
-    assert scope_entities(harness, "alpha", a) == scope_entities(harness, "beta", b) != []
-    assert [r[1:] for r in history_rows(harness, a)] == [r[1:] for r in history_rows(harness, b)]
-    assert all(stored(harness, o) is not None for o in others)
-    # A resumed step writes nothing; a newer write by the agent is never overwritten.
-    assert w.restore(b, ref, HASHER.content(new)).status == "already"
-    assert len(history_rows(harness, b)) == 3
-    harness.update(b, new)
-    harness.update(b, f"{CANARY} newer")
-    assert w.restore(b, ref, HASHER.content(new)).status == "changed_since_plan"
-    assert stored(harness, b)[0]["data"] == f"{CANARY} newer"  # type: ignore[index]
-    harness.delete(b)
-    assert w.restore(b, ref, HASHER.content(new)).status == "absent"
-    assert w.current_hash(b) == "absent" and w.current_hash(a) == HASHER.content(old)
-    w.close()
-
-
-def test_restore_and_erase_refuse_the_read_only_role(harness):
-    from memvoy_writers.mem0_side import ReadOnlyCredential
-
-    old = f"{CANARY} likes tea"
-    a = harness.write(old, {"user_id": "alpha"})
-    harness.update(a, f"{CANARY} likes coffee")
-    ref = history_rows(harness, a)[0][0]
-    ro = main_writer(harness, harness.ro_dsn)
-    with pytest.raises(ReadOnlyCredential):
-        ro.restore(a, ref, HASHER.content(f"{CANARY} likes coffee"))
-    with pytest.raises(ReadOnlyCredential):
-        ro.erase([a], purge_history=True)
-    assert stored(harness, a)[0]["data"] == f"{CANARY} likes coffee"  # type: ignore[index]
-    ro.close()
-
-
-def test_erase_deletes_the_rows_and_their_side_copies(harness):
-    a, b = (
-        harness.write(f"{CANARY} one", {"user_id": "alpha"}),
-        harness.write(f"{CANARY} two", {"user_id": "alpha"}),
-    )
-    w = main_writer(harness)
-    before = w.probe([a])
-    assert (before.main.status, before.main.rows, before.sides["history"].status) == (
-        "remaining",
-        1,
-        "remaining",
-    )
-    result = w.erase([a.upper()], purge_history=True)
-    assert (result.main.status, result.main.rows) == ("erased", 1) and result.sides[
-        "history"
-    ].status == "erased"
-    assert result.sides["entities"].status in ("absent", "erased") and CANARY not in repr(result)
-    after = w.probe([a])
-    assert (after.main.status, after.sides["history"].status) == ("clean", "clean")
-    assert w.erase([a], purge_history=True).main.rows == 0  # resumable
-    assert stored(harness, a) is None and stored(harness, b) is not None and history_rows(harness, b)
-    w.close()
-
-
-class _RacingCursor:
-    """A cursor that lets a live agent write between `_link`'s entity read and its update."""
-
-    def __init__(self, cur: Any, meanwhile: Any) -> None:
-        self._cur, self._meanwhile = cur, meanwhile
-
-    def __getattr__(self, name: str) -> Any:
-        return getattr(self._cur, name)
-
-    def fetchall(self) -> Any:
-        rows = self._cur.fetchall()
-        if self._meanwhile is not None:
-            self._meanwhile()
-            self._meanwhile = None
-        return rows
-
-
-@pytest.mark.parametrize("race", ["link", "delete"])
-def test_restore_links_survive_a_concurrent_agent_write(harness, race):
-    from psycopg import sql
-
-    from memvoy_writers.mem0_pgvector import Mem0PgvectorWriter
-
-    entity_table(harness)
-    alpha = {"user_id": "alpha"}
-    mine, theirs = str(uuid.uuid4()), str(uuid.uuid4())
-    add_entity(harness, "Ada", [], alpha)
-
-    def meanwhile() -> None:
-        if race == "link":
-            harness.admin(
-                "UPDATE {table}_entities SET payload = jsonb_set(payload, '{linked_memory_ids}', "
-                "payload->'linked_memory_ids' || to_jsonb(%s::text))",
-                [theirs],
-            )
-        else:
-            harness.admin("DELETE FROM {table}_entities")
-
-    table = sql.SQL(f"{harness.table}_entities")
-    with psycopg.connect(DSN) as conn, conn.cursor() as cur:
-        Mem0PgvectorWriter._link(
-            _RacingCursor(cur, meanwhile),
-            table,
-            mine,
-            alpha,
-            [("PERSON", "Ada", FakeEmbedder().embed("Ada"))],
-        )
-    assert entity_links(harness) == {"Ada": [theirs, mine] if race == "link" else [mine]}
