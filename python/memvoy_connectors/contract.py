@@ -37,6 +37,10 @@ class Capabilities:
     restore: bool  # restore() supported (F5)
     erase: bool  # erase() supported (F16)
     multi_get: bool  # get_many() batching for the Content API
+    # Whether the read credential could write to the store, though Memvoy never writes with it (the
+    # platform shows a standing notice with the one-line fix). None = not known yet or not checkable:
+    # left out of the manifest.
+    credential_can_write: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -324,7 +328,7 @@ class Connector(ABC):
             out["store_lib"] = self.store_lib
         if self.backend is not None:
             out["backend"] = self.backend
-        out["capabilities"] = asdict(self.capabilities())
+        out["capabilities"] = {k: v for k, v in asdict(self.capabilities()).items() if v is not None}
         copies = self.side_copies()
         if copies is not None:
             out["side_copies"] = [asdict(c) for c in copies]

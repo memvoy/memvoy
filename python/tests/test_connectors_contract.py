@@ -165,6 +165,8 @@ def test_mem0_connectors_declare_side_copies(tmp_path):
         return {s.name: s.readable for s in c.side_copies()}  # type: ignore[attr-defined]
 
     assert readable(hosted) == {"entities": False, "history": True, "messages": False}
+    assert hosted.manifest()["capabilities"]["credential_can_write"] is True  # type: ignore[index]
+    assert "credential_can_write" not in pg.manifest()["capabilities"]  # type: ignore[operator]  # not connected
     assert readable(pg) == {"entities": True, "history": False, "messages": False}  # no history file
     history = tmp_path / "history.db"
     history.write_bytes(b"")

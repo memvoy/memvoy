@@ -311,6 +311,29 @@ def test_init_does_no_io_and_session_is_read_only(harness):
     assert c.manifest()["backend"] == "pgvector" and c.capabilities().change_detection == "poll_updated_at"
 
 
+def test_the_manifest_says_whether_the_credential_could_write(harness):
+    c = harness.connector()
+    assert "credential_can_write" not in c.manifest()["capabilities"]  # type: ignore[operator]  # no I/O yet
+    c._query("SELECT 1")
+    assert c.capabilities().credential_can_write is False  # the SELECT-only role
+    check(c.manifest(), "connector-manifest")
+    entity_table(harness)
+    harness.admin(f"GRANT DELETE ON {harness.table}_entities TO {RO_USER}")  # the entity table counts too
+    again = harness.connector()
+    again._query("SELECT 1")
+    assert again.capabilities().credential_can_write is True
+    superuser = memvoy_connectors.load("mem0_pgvector")(harness.address, {"conninfo": DSN}, HASHER)
+    try:
+        superuser._query("SELECT 1")
+        assert superuser.manifest()["capabilities"]["credential_can_write"] is True  # type: ignore[index]
+        check(superuser.manifest(), "connector-manifest")
+    finally:
+        superuser.close()
+    missing = harness.connector(collection_name="no_such_collection")
+    missing._query("SELECT 1")
+    assert missing.capabilities().credential_can_write is None  # unknown, never "cannot write"
+
+
 def stamp(harness: PgHarness, native_id: str, ts: str) -> None:
     harness.admin(
         "UPDATE {table} SET payload = jsonb_set(payload, '{updated_at}', to_jsonb(%s::text)) WHERE id = %s",

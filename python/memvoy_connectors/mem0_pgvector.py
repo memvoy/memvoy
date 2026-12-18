@@ -149,6 +149,7 @@ class Mem0PgvectorConnector(Connector):
     limits = {"poll_interval_s": 60, "reconcile_interval_s": 300, "max_rows_per_s": 2000}
 
     _conn: psycopg.Connection[Any] | None = None
+    _can_write: bool | None = None  # checked on each new connection; None until then or on a check error
     _side_builders: dict[str, Builder] | None = None
     _entity_digests: dict[str, int] | None = None  # entity id -> payload digest of the last pass
     _messages_sent: frozenset[str] = frozenset()  # id hashes of messages sent and still there
@@ -173,6 +174,7 @@ class Mem0PgvectorConnector(Connector):
             restore=False,
             erase=False,
             multi_get=True,
+            credential_can_write=self._can_write,
         )
 
     def side_copies(self) -> Sequence[SideCopy]:
@@ -236,8 +238,29 @@ class Mem0PgvectorConnector(Connector):
                 conninfo, connect_timeout=CONNECT_TIMEOUT_S, application_name="memvoy-connector"
             )
             conn.read_only = True  # every query runs in BEGIN READ ONLY (works behind PgBouncer too)
+            self._can_write = self._check_can_write(conn)
             self._conn = conn
         return self._conn
+
+    def _check_can_write(self, conn: psycopg.Connection[Any]) -> bool | None:
+        """Whether the role could write the collection or its entity table (INSERT, UPDATE, DELETE or
+        TRUNCATE privilege), read in a read-only transaction. None when the collection is not found or
+        the check fails: unknown, never "cannot write"."""
+        collection = _storeref.collection_name(self.config, "pgvector")
+        try:
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                cur.execute(
+                    "SELECT count(*), COALESCE(bool_or(has_table_privilege(t.oid, "
+                    "'INSERT, UPDATE, DELETE, TRUNCATE')), false) "
+                    "FROM pg_class m JOIN pg_class t ON t.relnamespace = m.relnamespace "
+                    "AND t.relname IN (%s, %s) WHERE m.oid = to_regclass(quote_ident(%s))",
+                    [collection, collection + side_mod.ENTITY_SUFFIX, collection],
+                )
+                row = cur.fetchone()
+        except Exception:  # noqa: BLE001 - unknown; the next query reports a broken connection
+            return None
+        return bool(row[1]) if row is not None and row[0] else None
 
     def _lag(self) -> int:
         lag = self.config.get("poll_lag_s", POLL_LAG_S)
