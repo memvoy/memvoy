@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.done.json",
+  "title": "command.done (design 14.4): written only by the server producer; every step of a command is done",
+  "$comment": "The command's receipt (design 14.8: F16's is this entry). steps: how many; already: how many were found already done on a resume.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.done"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "steps": {
+      "$ref": "../defs.json#/$defs/uint53",
+      "minimum": 1
+    },
+    "already": {
+      "$ref": "../defs.json#/$defs/uint53"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "steps",
+    "already"
+  ],
+  "additionalProperties": false
+}

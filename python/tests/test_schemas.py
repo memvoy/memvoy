@@ -435,6 +435,8 @@ def test_schema_version_only_on_batch():
 SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
 SERVER_KINDS += ["ledger.archive"]
 SERVER_KINDS += ["finding.raise", "finding.retract", "finding.resolve"]
+COMMAND_STATES = ("create", "approve", "sign", "lease", "step", "done", "fail", "reject", "cancel", "expire")
+SERVER_KINDS += [f"command.{k}" for k in COMMAND_STATES]  # design 14.4
 SERVER_KINDS += ["audit"]  # every audit.* kind, written only by the server producer
 
 

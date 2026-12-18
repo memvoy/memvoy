@@ -345,8 +345,8 @@ func TestKinds(t *testing.T) {
 	if len(wireAudit) < 14 || !slices.Equal(wireAudit, ledAudit) {
 		t.Errorf("audit kinds: wire %v, ledgered %v", wireAudit, ledAudit)
 	}
-	if n := len(led) - len(ledAudit); n != 20 {
-		t.Errorf("%d ledgered kinds besides audit.*, want 20", n)
+	if n := len(led) - len(ledAudit); n != 30 {
+		t.Errorf("%d ledgered kinds besides audit.*, want 30", n)
 	}
 	// v2 changes memory.read only: the same kinds in every form.
 	for _, f := range []Form{Wire, Ledgered, Batch} {

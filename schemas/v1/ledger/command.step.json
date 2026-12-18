@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v1/ledger/command.step.json",
+  "title": "command.step (design 14.4): written only by the server producer; the executor reported one step",
+  "$comment": "Idempotent per (command_id, step): a repeat report is not ledgered again (design 14.7). done with already: the target already held expect.after_content_hash (resume after a crash), nothing written. failed needs a reason (changed_since_plan: the precondition did not hold, design 14.5) and may name the error_class; the command then fails. memory: the Memvoy memory the step targeted, when there is one. result, by op (command-channel contract): restore after_content_hash; erase and purge_history deleted and side_copies; probe found, side_copies (verified only here: a copy is verified only by the same run's probe) and checked; ping, redact, merge and relink none. A result field of another op is refused. Never ids or text.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.step"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "step": {
+      "$ref": "../defs.json#/$defs/uint53",
+      "minimum": 1
+    },
+    "op": {
+      "enum": [
+        "ping",
+        "restore",
+        "erase",
+        "purge_history",
+        "probe",
+        "redact",
+        "merge",
+        "relink"
+      ]
+    },
+    "state": {
+      "enum": [
+        "done",
+        "failed"
+      ]
+    },
+    "already": {
+      "type": "boolean"
+    },
+    "reason": {
+      "enum": [
+        "changed_since_plan",
+        "unsupported",
+        "store_error",
+        "no_write_credential"
+      ]
+    },
+    "error_class": {
+      "$ref": "../defs.json#/$defs/class_name"
+    },
+    "memory": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "result": {
+      "type": "object",
+      "properties": {
+        "after_content_hash": {
+          "$ref": "../defs.json#/$defs/keyed_hash"
+        },
+        "deleted": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "found": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "checked": {
+          "type": "array",
+          "items": {
+            "$ref": "../defs.json#/$defs/store_kind"
+          },
+          "maxItems": 16,
+          "uniqueItems": true
+        },
+        "side_copies": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "type": "object",
+            "properties": {
+              "name": {
+                "$ref": "../defs.json#/$defs/key_name"
+              },
+              "status": {
+                "enum": [
+                  "erased",
+                  "kept",
+                  "clean",
+                  "remaining",
+                  "absent",
+                  "unconfigured",
+                  "error"
+                ]
+              },
+              "rows": {
+                "$ref": "../defs.json#/$defs/uint53"
+              },
+              "verified": {
+                "type": "boolean"
+              },
+              "error_class": {
+                "$ref": "../defs.json#/$defs/class_name"
+              }
+            },
+            "required": [
+              "name",
+              "status"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "step",
+    "op",
+    "state"
+  ],
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "state": {
+            "const": "failed"
+          }
+        },
+        "required": [
+          "state"
+        ]
+      },
+      "then": {
+        "required": [
+          "reason"
+        ],
+        "not": {
+          "required": [
+            "already"
+          ]
+        }
+      },
+      "else": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "reason"
+              ]
+            },
+            {
+              "required": [
+                "error_class"
+              ]
+            }
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "const": "probe"
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "else": {
+        "properties": {
+          "result": {
+            "properties": {
+              "side_copies": {
+                "items": {
+                  "not": {
+                    "required": [
+                      "verified"
+                    ]
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "enum": [
+              "restore"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "deleted"
+                  ]
+                },
+                {
+                  "required": [
+                    "found"
+                  ]
+                },
+                {
+                  "required": [
+                    "checked"
+                  ]
+                },
+                {
+                  "required": [
+                    "side_copies"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "enum": [
+              "erase",
+              "purge_history"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "after_content_hash"
+                  ]
+                },
+                {
+                  "required": [
+                    "found"
+                  ]
+                },
+                {
+                  "required": [
+                    "checked"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "enum": [
+              "probe"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "after_content_hash"
+                  ]
+                },
+                {
+                  "required": [
+                    "deleted"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "op": {
+            "enum": [
+              "ping",
+              "redact",
+              "merge",
+              "relink"
+            ]
+          }
+        },
+        "required": [
+          "op"
+        ]
+      },
+      "then": {
+        "properties": {
+          "result": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "after_content_hash"
+                  ]
+                },
+                {
+                  "required": [
+                    "deleted"
+                  ]
+                },
+                {
+                  "required": [
+                    "found"
+                  ]
+                },
+                {
+                  "required": [
+                    "checked"
+                  ]
+                },
+                {
+                  "required": [
+                    "side_copies"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      }
+    }
+  ]
+}

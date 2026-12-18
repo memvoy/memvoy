@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/command.sign.json",
+  "title": "command.sign (design 14.4): written only by the server producer; the control plane signed an approved command",
+  "$comment": "command_sha256: SHA-256 (hex) of the exact signed bytes: JCS(command) as the signer produced it, stored as the command row's bytea and leased as is (command-channel contract). Never recompute it from the body jsonb. The ledger so pins what was signed without holding it. key_name: the command key that signed.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "command.sign"
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "key_name": {
+      "$ref": "../defs.json#/$defs/key_name"
+    },
+    "command_sha256": {
+      "$ref": "../defs.json#/$defs/sha256_hex"
+    },
+    "not_after": {
+      "$ref": "../defs.json#/$defs/timestamp"
+    }
+  },
+  "required": [
+    "kind",
+    "command_id",
+    "key_name",
+    "command_sha256",
+    "not_after"
+  ],
+  "additionalProperties": false
+}
