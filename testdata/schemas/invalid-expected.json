@@ -212,5 +212,6 @@
   "ledger/plan.verify/invalid-deleted-with-remaining.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "not"},
   "ledger/plan.verify/invalid-deleted-with-error.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "not"},
   "ledger/plan.verify/invalid-clean-with-rows.json": {"json_path": "$.items[0].side_copies[0].rows", "validator": "const"},
-  "ledger/plan.verify/invalid-restored-as-on-pending.json": {"json_path": "$.items[0]", "validator": "not"}
+  "ledger/plan.verify/invalid-restored-as-on-pending.json": {"json_path": "$.items[0]", "validator": "not"},
+  "ledger/plan.verify/invalid-remaining-verified.json": {"json_path": "$.items[0].side_copies[0].status", "validator": "enum"}
 }

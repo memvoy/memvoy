@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/plan.verify.json",
   "title": "plan.verify (plan and prove, DECISIONS 2026-12-18 ask 5dde7e4f A): written only by the server producer; one read-only verify run over a plan's items",
-  "$comment": "Per item n, from the data plane's re-read: restored, deleted_verified, still_present, changed_since_plan, not_checkable, or pending (not applied yet). restored_as: a restored item that came back under a new id (recreate), its new Memvoy memory; only with restored. The receipt never overclaims: a side copy is verified only when this run's probe read it (clean, absent or remaining); not_checkable, unconfigured and error are never verified; clean and absent have no rows; a deleted_verified item has no side copy remaining or in error (not_checkable is a residual). side_copies: that run's probe of each Mem0 side copy; verified is true only when this probe checked it (a copy is verified only by the same run's probe). A run may span several entries with the same run. Never ids or text.",
+  "$comment": "Per item n, from the data plane's re-read: restored, deleted_verified, still_present, changed_since_plan, not_checkable, or pending (not applied yet). restored_as: a restored item that came back under a new id (recreate), its new Memvoy memory; only with restored. The receipt never overclaims: a side copy is verified only when this run's probe found it clean or absent (as memvoy_connectors mem0_probe VERIFIED); remaining, not_checkable, unconfigured and error are never verified; clean and absent have no rows; a deleted_verified item has no side copy remaining or in error (not_checkable is a residual). side_copies: that run's probe of each Mem0 side copy; verified is true only when this probe checked it (a copy is verified only by the same run's probe). A run may span several entries with the same run. Never ids or text.",
   "type": "object",
   "properties": {
     "kind": {
@@ -88,8 +88,7 @@
                       "status": {
                         "enum": [
                           "clean",
-                          "absent",
-                          "remaining"
+                          "absent"
                         ]
                       }
                     }
