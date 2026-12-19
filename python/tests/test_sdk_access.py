@@ -3,10 +3,13 @@ specs/f2-enforce-server.md, f2-minimal-setup-server.md §3, briefs/f2-enforce-mo
 
 from __future__ import annotations
 
+import asyncio
+import inspect
 import json
 import os
 import stat
 import time
+import types
 
 import mem0
 import pytest
@@ -17,7 +20,8 @@ from test_sdk_sender import Collector, eventually
 from test_sdk_sender import make as make_producer
 
 from memvoy import _access
-from memvoy.mem0 import Memory
+from memvoy._errors import AddGuardError
+from memvoy.mem0 import AsyncMemory, Memory
 
 ULID_A = "01JF6P0A1B2C3D4E5F6G7H8J9K"
 ULID_B = "01JF6P0B1B2C3D4E5F6G7H8J9K"
@@ -385,4 +389,143 @@ def test_an_unrouted_read_is_dropped_while_blocking_is_required(collector, tmp_p
         assert _producer.unrouted_total == 1
     finally:
         _producer.shutdown_all(2.0)
+        _config.reset_for_tests()
+
+
+# ---- Mem0's own search inside add (Mem0 2.0-2.2.1's real add; fails loudly if that flow changes) -------
+
+PRIVATE_TEXT = "PRIVATE-billing-refund-note"
+
+
+class Store:
+    """A vector store: Mem0's add searches it (Phase 1) and shows each payload's data to the LLM."""
+
+    def __init__(self) -> None:
+        self.searches: list[dict] = []
+        self.rows = [(MEM_ID, PRIVATE_TEXT, USER), ("m-2", "likes green tea", USER)]
+
+    def search(self, query, vectors, top_k=5, filters=None):
+        self.searches.append({"top_k": top_k, "filters": filters})
+        return [types.SimpleNamespace(id=i, score=0.9, payload={"data": d, "user_id": u, "hash": f"h-{i}"})
+                for i, d, u in self.rows]  # fmt: skip
+
+
+class Llm:
+    def __init__(self) -> None:
+        self.prompts: list[str] = []
+
+    def generate_response(self, messages, response_format=None):
+        self.prompts.append(messages[-1]["content"])
+        return '{"memory": []}'  # nothing extracted: Mem0 returns before writing
+
+
+class Db:
+    def get_last_messages(self, scope, limit=10):
+        return []
+
+    def save_messages(self, messages, scope):
+        pass
+
+
+def real_add_memory(cls, store=None):
+    m = make(cls)
+    m.vector_store, m.llm, m.db = store or Store(), Llm(), Db()
+    m.embedding_model = types.SimpleNamespace(embed=lambda text, action=None: [0.1, 0.2, 0.3])
+    return m
+
+
+def run_add(m, cls):
+    call = m.add("I asked about a refund", user_id=USER, agent_id="support")
+    return asyncio.run(call) if cls is AsyncMemory else call
+
+
+@pytest.mark.parametrize("cls", [Memory, AsyncMemory])
+def test_mem0_add_still_searches_the_store_and_prompts_with_its_payload_data(_mem0_producer, cls):  # noqa: F811
+    """The hook's premise (Mem0 2.0-2.2.1 `_add_to_vector_store`): one vector_store.search with add's
+    scope, each result's payload["data"] in the extraction prompt, and only ADD events returned. If this
+    fails, Mem0 changed its add flow: the guard on add's own search must be revisited."""
+    m = real_add_memory(cls)
+    assert run_add(m, cls) == {"results": []}
+    assert m.vector_store.searches == [{"top_k": 10, "filters": {"user_id": USER, "agent_id": "support"}}]
+    (prompt,) = m.llm.prompts
+    assert PRIVATE_TEXT in prompt and "likes green tea" in prompt
+    source = inspect.getsource(getattr(mem0, cls.__name__)._add_to_vector_store)
+    assert '"event": "ADD"' in source and '"UPDATE"' not in source and '"DELETE"' not in source
+
+
+@pytest.mark.parametrize("cls", [Memory, AsyncMemory])
+@pytest.mark.parametrize("mode", ["detect", "enforce"])
+def test_add_hides_a_blocked_memory_from_mem0s_prompt_only_in_enforce(_mem0_producer, cls, mode):  # noqa: F811
+    fake = _mem0_producer
+    guard_with(fake, doc(private(ULID_A, mode, "billing", [MEM_ID])))
+    m = real_add_memory(cls)
+    run_add(m, cls)
+    (prompt,) = m.llm.prompts
+    assert (PRIVATE_TEXT in prompt) is (mode == "detect") and "likes green tea" in prompt
+    (read,) = [e for e in fake.events if e["kind"] == "memory.read"]
+    valid(fake.events)
+    assert read["reader"] == "memory_manager" and read["op"] == "search" and read["top_k"] == 10
+    assert read["scope"]["agent_id"]["v"] == "support" and read["scope"]["user_id"]["v"] == USER
+    assert [r["native_id"]["v"] for r in read["results"]] == [MEM_ID, "m-2"]
+    assert [r.get("blocked") for r in read["results"]] == [
+        {"rule_id": ULID_A, "mode": mode, "cause": "rule"}, None]  # fmt: skip
+    assert m.vector_store.search(None, None, filters={})[0].id == MEM_ID  # outside add: untouched
+
+
+def test_add_shows_mem0_no_memory_of_another_user_in_enforce(_mem0_producer):  # noqa: F811
+    guard_with(_mem0_producer, doc(install="enforce"))
+    m = real_add_memory(Memory)
+    m.vector_store.rows[1] = ("m-2", "likes green tea", OTHER_USER)  # a store that ignored the filter
+    m.add("hi", user_id=USER, agent_id="support")
+    assert "likes green tea" not in m.llm.prompts[0] and PRIVATE_TEXT in m.llm.prompts[0]
+
+
+def test_a_guard_failure_inside_add_shows_mem0_no_memory_while_enforcing(_mem0_producer, monkeypatch):  # noqa: F811
+    guard_with(_mem0_producer, doc(install="enforce"))
+    monkeypatch.setattr(_access.Index, "check", lambda *a: 1 / 0)
+    monkeypatch.setattr("memvoy._producer.producers", lambda: [_mem0_producer])
+    m = real_add_memory(Memory)
+    m.add("hi", user_id=USER, agent_id="support")
+    assert PRIVATE_TEXT not in m.llm.prompts[0] and "likes green tea" not in m.llm.prompts[0]
+    guard_with(_mem0_producer, doc(install="detect"))
+    m.add("hi", user_id=USER, agent_id="support")
+    assert PRIVATE_TEXT in m.llm.prompts[1]  # detect: unchanged
+
+
+class FrozenStore(Store):
+    """A store whose `search` cannot be replaced on the instance."""
+
+    def __setattr__(self, name, value):
+        if name == "search":
+            raise AttributeError(name)
+        super().__setattr__(name, value)
+
+
+@pytest.mark.parametrize("mode", ["detect", "enforce"])
+def test_a_store_that_cannot_be_guarded_refuses_add_only_while_enforcing(_mem0_producer, monkeypatch, mode):  # noqa: F811
+    guard_with(_mem0_producer, doc(install=mode))
+    monkeypatch.setattr("memvoy._producer.producers", lambda: [_mem0_producer])
+    m = real_add_memory(Memory, FrozenStore())
+    if mode == "enforce":
+        with pytest.raises(AddGuardError):
+            m.add("hi", user_id=USER, agent_id="support")
+        assert m.vector_store.searches == [] and m.llm.prompts == []  # refused before Mem0 ran
+    else:
+        m.add("hi", user_id=USER, agent_id="support")
+        assert PRIVATE_TEXT in m.llm.prompts[0]
+
+
+def test_with_capture_off_add_leaves_the_store_untouched(monkeypatch):
+    for k in list(os.environ):
+        if k.startswith("MEMVOY_"):
+            monkeypatch.delenv(k)
+    from memvoy import _config
+
+    _config.reset_for_tests()
+    _config.load()
+    try:
+        m = real_add_memory(Memory)
+        m.add("hi", user_id=USER, agent_id="support")
+        assert "search" not in vars(m.vector_store) and PRIVATE_TEXT in m.llm.prompts[0]
+    finally:
         _config.reset_for_tests()

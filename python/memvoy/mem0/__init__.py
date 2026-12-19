@@ -2,7 +2,8 @@
 
 Both subclass Mem0's own classes, so `Memory.from_config(...)` and `isinstance(m, mem0.Memory)` keep
 working. Every override calls the store first, untouched, then records a metadata-only event on a
-best-effort basis and returns the store's own result object. A store exception is recorded by class
+best-effort basis and returns the store's own result object. Reads and Mem0's own search inside add
+are guarded (F2): results with an enforce verdict are left out. A store exception is recorded by class
 name and re-raised unchanged. Reads that fail are not recorded (memory.read has no error status).
 `history()` is not captured (administrative read).
 
@@ -13,6 +14,7 @@ it; a schema v2 candidate).
 from __future__ import annotations
 
 import contextlib
+import contextvars
 import importlib.metadata
 from typing import Any
 
@@ -20,7 +22,7 @@ import mem0  # type: ignore[import-untyped]  # Mem0 ships no type information
 
 from .. import _access, _config, _context, _events, _producer, _storeref
 from .._config import Settings
-from .._errors import HashInputError
+from .._errors import AddGuardError, HashInputError
 from .._keys import Hasher
 from .._ulid import new_ulid
 
@@ -211,6 +213,7 @@ def _read(
     top_k: object = None,
     reranked: bool | None = None,
     read_user: object = None,
+    reader: str = "agent",
 ) -> set[int] | frozenset[int] | None:
     """Record the read and guard it (F2, `_access`): returns the indexes of `results` the agent must not
     get (an enforce verdict), or None when capture is off. `read_user`: the read's user_id filter."""
@@ -227,7 +230,7 @@ def _read(
         "store": _store(memory, settings, hasher),
         "op": op,
         "scope": _events.scope(hasher, scope_values),
-        "reader": "agent",
+        "reader": reader,
     }
     if isinstance(query, str):
         event["query_hash"] = hasher.query(query)
@@ -383,6 +386,79 @@ def _results(result: object) -> object:
     return result.get("results") if isinstance(result, dict) else None
 
 
+# ---- Mem0's own search inside add (F2) -----------------------------------------------------------
+#
+# Mem0 2.0-2.2.1 `_add_to_vector_store` (infer=True) runs `self.vector_store.search(query=, vectors=,
+# top_k=10, filters=<add's user/agent/run>)` and puts each result's `payload["data"]` in the extraction
+# prompt. That is a read by the memory manager: the guard checks it like any read and leaves out the
+# results with an enforce verdict before the LLM sees them. Mem0 also takes its exact-duplicate hashes
+# from these results, so a new memory with a blocked memory's text is stored again, in the add's scope.
+# tests/test_sdk_access.py runs Mem0's real add and fails if this flow changes.
+
+_ADDING: contextvars.ContextVar[Any] = contextvars.ContextVar("memvoy_mem0_add", default=None)
+SEARCH_ARGS = ("query", "vectors", "top_k", "filters")  # VectorStoreBase.search
+
+
+def _add_search(
+    m: Any, args: tuple[Any, ...], kwargs: dict[str, Any], items: list[Any]
+) -> set[int] | frozenset[int] | None:
+    named = dict(zip(SEARCH_ARGS, args, strict=False), **kwargs)
+    filters = named.get("filters")
+    rows: list[dict[str, object]] = []
+    for item in items:  # OutputData(id, score, payload)
+        payload = getattr(item, "payload", None)
+        payload = payload if isinstance(payload, dict) else {}
+        rows.append({"id": getattr(item, "id", None), "user_id": payload.get("user_id"),
+                     "memory": payload.get("data"), "score": getattr(item, "score", None)})  # fmt: skip
+    return _read(
+        m,
+        "search",
+        scope_values=_filter_scope(filters),
+        results=rows,
+        query=named.get("query"),
+        filters=filters,
+        top_k=named.get("top_k"),
+        read_user=_filter_scope(filters).get("user_id"),
+        reader="memory_manager",
+    )
+
+
+def _guard_store(store: Any) -> None:
+    """Wrap `store.search` on the instance (its class stays: Mem0 checks `type(vector_store)`). The wrapper
+    guards only a search made inside this SDK's add on the Memory that owns `store` (`_ADDING`)."""
+    search = store.search
+    if getattr(search, "_memvoy_add_guard", False):
+        return
+
+    def guarded(*args: Any, **kwargs: Any) -> Any:
+        results = search(*args, **kwargs)
+        m = _ADDING.get()
+        if m is None or getattr(m, "vector_store", None) is not store:
+            return results
+        ok, items = _events.attempt(list, results)
+        drop = _guarded(_add_search, m, args, kwargs, items) if ok else (ALL if _enforcing() else None)
+        if not drop:
+            return results
+        return [] if drop is ALL else [item for i, item in enumerate(items) if i not in drop]
+
+    guarded._memvoy_add_guard = True  # type: ignore[attr-defined]
+    store.search = guarded
+
+
+def _adding(m: Any) -> contextvars.Token[Any] | None:
+    """Before add: guard the Memory's vector store search for this call. While capture is off, add goes
+    to Mem0 untouched. If the store cannot be wrapped while blocking enforces, the add is refused before
+    Mem0 runs (fail closed: its prompt would show memories the guard cannot check)."""
+    if not _events.capturing():
+        return None
+    ok, _ = _events.attempt(_guard_store, getattr(m, "vector_store", None))
+    if not ok and _enforcing():
+        raise AddGuardError(
+            "memvoy: Mem0's vector store cannot be guarded; add refused while blocking enforces"
+        )
+    return _ADDING.set(m)
+
+
 # ---- capture per method (shared by sync and async) ---------------------------------------------
 
 
@@ -493,11 +569,15 @@ class Memory(mem0.Memory):  # type: ignore[misc]  # Mem0 ships no type informati
     """`mem0.Memory` that records metadata-only memory events (design 9.3)."""
 
     def add(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _adding(self)
         try:
             result = super().add(messages, *args, **kwargs)
         except Exception as exc:
             _events.safe(_after_add, self, messages, kwargs, None, exc)
             raise
+        finally:
+            if token is not None:
+                _ADDING.reset(token)
         _events.safe(_after_add, self, messages, kwargs, result, None)
         return result
 
@@ -562,11 +642,15 @@ class AsyncMemory(mem0.AsyncMemory):  # type: ignore[misc]  # Mem0 ships no type
     """`mem0.AsyncMemory` with the same capture; capture runs synchronously after the await."""
 
     async def add(self, messages: Any, *args: Any, **kwargs: Any) -> Any:
+        token = _adding(self)
         try:
             result = await super().add(messages, *args, **kwargs)
         except Exception as exc:
             _events.safe(_after_add, self, messages, kwargs, None, exc)
             raise
+        finally:
+            if token is not None:
+                _ADDING.reset(token)
         _events.safe(_after_add, self, messages, kwargs, result, None)
         return result
 
