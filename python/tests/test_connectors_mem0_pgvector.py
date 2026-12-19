@@ -817,6 +817,31 @@ def test_the_entity_probe_selects_a_subjects_entities(harness):
     harness.admin("DROP TABLE {table}_entities")
 
 
+def test_entity_values_list_what_the_probe_selects(harness):
+    """PP4b: the distinct scope values of the entity rows, read-only; a value listed resolves a hashed
+    subject, and the probe with it counts the same rows as with the typed subject."""
+    c = harness.connector()
+    assert c.subject_values(["entities"])["entities"].status == "absent"  # no entity table yet
+    entity_table(harness)
+    add_entity(harness, f"Mine {CANARY}", [], {"user_id": "alpha", "agent_id": "bot"})
+    add_entity(harness, "Theirs", [], {"user_id": "beta", "run_id": "r9"})
+    got = c.subject_values(["entities"])["entities"]
+    assert got.status == "ok" and got.rows == 2
+    assert got.values == {
+        "user_id": frozenset({"alpha", "beta"}),
+        "agent_id": frozenset({"bot"}),
+        "run_id": frozenset({"r9"}),
+    }
+    assert "alpha" not in repr(got) and CANARY not in repr(got)  # values never in a repr
+    resolved = [{"user_id": "alpha", "agent_id": "bot"}]
+    assert c.probe([], resolved, ["entities"]) == {"entities": c.probe([], resolved)["entities"]}
+    assert c.subject_values(["entities"], max_rows=1)["entities"].status == "scan_incomplete"
+    assert c.subject_values(["entities"], max_values=3)["entities"].status == "scan_incomplete"
+    missing = harness.connector(collection_name="no_such_collection").subject_values(["entities"])
+    assert missing["entities"].error_class == "SideStoreMissing"  # never "absent"
+    harness.admin("DROP TABLE {table}_entities")
+
+
 # ---- the customer's rollback script against a real Mem0 (plan and prove S3) --------------------------
 
 

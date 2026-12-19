@@ -23,8 +23,8 @@ from __future__ import annotations
 
 import sqlite3
 import uuid
-from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping, Sequence
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -203,6 +203,135 @@ def probe_file(path: str | None, side: str, ids: list[str], subject: list[dict[s
     return SideProbe(side, "remaining" if left else "clean", len(left))
 
 
+# ---- subject values (plan and prove PP4b: verify by hashed subject scope) ------------------------------
+#
+# Verify holds only an erasure's keyed hashes, never the subjects. The data plane (which holds the hash
+# key) lists the distinct scope values a side copy holds, keeps those whose hash is one of the plan's, and
+# probes with them as above. So what verify counts stays exactly what the export removes. A value is
+# taken as the selection compares it: entities `payload->>key` (what `payload @>` tests), history
+# `actor_id` (user_id only, as `history_selections`), messages each `key=value` item of the session scope,
+# unescaped (what `_scope_match` re-escapes).
+
+ValuesStatus = Literal["ok", "absent", "unconfigured", "not_checkable", "scan_incomplete", "error"]
+MAX_ROWS = 1_000_000  # rows of one side copy scanned for its values, at most
+MAX_VALUES = 100_000  # distinct values of one side copy, at most
+SIDE_KEYS: Mapping[str, tuple[str, ...]] = {  # the scope keys each side's selection reads
+    ENTITIES: SCOPE_KEYS,
+    HISTORY: ("user_id",),
+    MESSAGES: SCOPE_KEYS,
+}
+
+
+@dataclass(frozen=True)
+class SideValues:
+    """The distinct subject-scope values one side copy holds, per key. ok: the whole side copy was read,
+    so a value not listed is in no row; absent / unconfigured / not_checkable as for SideProbe;
+    scan_incomplete: past MAX_ROWS or MAX_VALUES (never an absence); error: the class only. `values` are
+    plaintext: never log or return them. `rows` is the side copy's row count (no value)."""
+
+    side: str
+    status: ValuesStatus
+    values: Mapping[str, frozenset[str]] = field(default_factory=dict, repr=False)
+    rows: int = 0
+    error_class: str | None = None
+
+
+def _values(side: str, pairs: Iterable[tuple[object, object]], rows: int, max_values: int) -> SideValues:
+    out: dict[str, set[str]] = {}
+    n = 0
+    for key, value in pairs:
+        if not isinstance(key, str) or key not in SIDE_KEYS[side] or not isinstance(value, str) or not value:
+            continue
+        bucket = out.setdefault(key, set())
+        if value not in bucket:
+            bucket.add(value)
+            n += 1
+            if n > max_values:
+                return SideValues(side, "scan_incomplete", rows=rows)
+    return SideValues(side, "ok", {k: frozenset(v) for k, v in out.items()}, rows=rows)
+
+
+def entity_values(
+    cur: Any, collection: str, max_rows: int = MAX_ROWS, max_values: int = MAX_VALUES
+) -> SideValues:
+    """The entity rows' distinct user_id/agent_id/run_id values, on a read-only cursor."""
+    from psycopg import sql
+
+    table = entity_table(cur, collection)
+    if table is None:
+        return SideValues(ENTITIES, "absent")
+    cur.execute(sql.SQL("SELECT count(*) FROM {table}").format(table=table))
+    rows = int(cur.fetchone()[0])
+    if rows > max_rows:
+        return SideValues(ENTITIES, "scan_incomplete", rows=rows)
+    lateral = ", ".join(f"('{k}', payload->>'{k}')" for k in SCOPE_KEYS)
+    cur.execute(
+        sql.SQL(
+            "SELECT DISTINCT x.k, x.v FROM {table}, LATERAL (VALUES " + lateral + ") AS x(k, v) "
+            "WHERE x.v IS NOT NULL LIMIT %(limit)s"
+        ).format(table=table),
+        {"limit": max_values + 1},
+    )
+    return _values(ENTITIES, cur.fetchall(), rows, max_values)
+
+
+def _scope_items(text: object) -> Iterator[tuple[str, str]]:
+    """A session scope's key=value items, unescaped. Lenient (unlike parse_session_scope): every item
+    `_scope_match` could find in it, so a scope Mem0 would not write is never skipped."""
+    if not isinstance(text, str):
+        return
+    for item in text.split("&"):
+        key, sep, value = item.partition("=")
+        if sep and value:
+            yield key, side_mod._unescape(value)
+
+
+def file_values(
+    path: str | None, side: str, max_rows: int = MAX_ROWS, max_values: int = MAX_VALUES
+) -> SideValues:
+    """The `history` (actor_id, as user_id) or `messages` (session scope items) distinct values, with
+    the file opened read-only."""
+    if side not in (HISTORY, MESSAGES):
+        raise ValueError("file_values reads history or messages")
+    if path is None:
+        return SideValues(side, "unconfigured")
+    if not Path(path).is_file():
+        raise side_mod.SideStoreMissing()  # as for probe_file: a missing mount is never an absence
+    if not side_mod.HistoryFile(path).has(side):
+        return SideValues(side, "absent")
+    conn = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=HISTORY_TIMEOUT_S)
+    try:
+        rows = int(conn.execute(f"SELECT count(*) FROM {side}").fetchone()[0])
+        if rows > max_rows:
+            return SideValues(side, "scan_incomplete", rows=rows)
+        if side == HISTORY:
+            if "actor_id" not in {r[1] for r in conn.execute("PRAGMA table_info(history)")}:
+                raise side_mod.SideSchemaUnknown()
+            cur = conn.execute(
+                "SELECT DISTINCT actor_id FROM history WHERE actor_id IS NOT NULL LIMIT ?", [max_values + 1]
+            )
+            return _values(side, (("user_id", r[0]) for r in cur), rows, max_values)
+        # Distinct scopes first (bounded), then their items.
+        scopes = conn.execute(
+            "SELECT DISTINCT session_scope FROM messages WHERE session_scope IS NOT NULL LIMIT ?",
+            [max_values + 1],
+        ).fetchall()
+        if len(scopes) > max_values:
+            return SideValues(side, "scan_incomplete", rows=rows)
+        return _values(side, (kv for (text,) in scopes for kv in _scope_items(text)), rows, max_values)
+    finally:
+        conn.close()
+
+
+def guard_values(side: str, run: Any) -> SideValues:
+    """One side copy's values; a failure is that copy's error class, never a message."""
+    try:
+        result: SideValues = run()
+        return result
+    except Exception as exc:  # noqa: BLE001 - per side copy
+        return SideValues(side, "error", error_class=type(exc).__name__)
+
+
 def guard(side: str, run: Any) -> SideProbe:
     """One side copy's probe; a failure is that copy's error class, never a message."""
     try:
@@ -212,12 +341,30 @@ def guard(side: str, run: Any) -> SideProbe:
         return SideProbe(side, "error", error_class=type(exc).__name__)
 
 
+def side_names(sides: Iterable[str] | None) -> list[str]:
+    """The side copies asked for, in SIDES order (None: all). An unknown name raises."""
+    if sides is None:
+        return list(SIDES)
+    wanted = set(sides)
+    if not wanted <= set(SIDES):
+        raise ValueError("sides must be among entities, history, messages")
+    return [side for side in SIDES if side in wanted]
+
+
 def not_checkable(sides: Iterable[str] = SIDES) -> dict[str, SideProbe]:
     return {side: SideProbe(side, "not_checkable") for side in sides}
 
 
 __all__ = [
     "ENTITY_WHERE",
+    "MAX_ROWS",
+    "MAX_VALUES",
+    "SIDE_KEYS",
+    "SideValues",
+    "entity_values",
+    "file_values",
+    "guard_values",
+    "side_names",
     "VERIFIED",
     "SideProbe",
     "Status",

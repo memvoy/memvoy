@@ -200,6 +200,106 @@ def test_the_connectors_probe_without_writing(tmp_path, history):
     assert not any(c.checked for c in hosted.side_copies())
 
 
+# ---- subject values: verify by hashed subject scope (plan and prove PP4b) ------------------------------
+
+
+def values(path: str | None, **bounds: int) -> dict[str, p.SideValues]:
+    return {
+        side: p.guard_values(side, lambda side=side: p.file_values(path, side, **bounds))
+        for side in ("history", "messages")
+    }
+
+
+def test_file_values_list_every_value_the_selections_compare(history):
+    path, db = history
+    fill(db)
+    mtime = os.stat(path).st_mtime_ns
+    got = values(path)
+    assert got["history"] == p.SideValues("history", "ok", {"user_id": frozenset({"alice", "bot"})}, rows=6)
+    assert got["messages"].status == "ok" and got["messages"].rows == 7
+    assert got["messages"].values == {  # unescaped, as _scope_match re-escapes them
+        "user_id": frozenset({"alice", "a&b=c%d", "malice", "alice-2"}),
+        "agent_id": frozenset({"bot", "x", "user_id=alice"}),
+        "run_id": frozenset({"r1"}),
+    }
+    assert os.stat(path).st_mtime_ns == mtime  # read-only
+    assert "alice" not in repr(got) and CANARY not in repr(got)
+
+
+def test_resolved_values_probe_exactly_like_the_typed_subject(history):
+    """A subject rebuilt from the listed values selects the same rows as the subject typed."""
+    path, db = history
+    fill(db)
+    got = values(path)
+    typed = [{"user_id": "alice", "agent_id": "bot"}, {"user_id": "a&b=c%d"}]
+    for side in ("history", "messages"):
+        keys = p.SIDE_KEYS[side]
+        listed = got[side].values
+        resolved = [
+            {k: v for k, v in scope.items() if k in keys}
+            for scope in typed
+            if any(k in keys for k in scope)
+            and all(scope[k] in listed.get(k, ()) for k in scope if k in keys)
+        ]
+        assert probe(path, [], resolved)[side] == probe(path, [], typed)[side], side
+    customer_runs(path, [], typed)
+    after = values(path)
+    assert after["history"].values == {"user_id": frozenset({"bot"})}  # her actor rows are gone; bot's stay
+    assert "a&b=c%d" not in after["messages"].values["user_id"]  # its scope is gone: resolves to nothing
+
+
+def test_file_values_bounds_never_read_as_an_absence(tmp_path, history):
+    path, db = history
+    fill(db)
+    assert {s: v.status for s, v in values(path, max_rows=5).items()} == {
+        "history": "scan_incomplete",
+        "messages": "scan_incomplete",
+    }
+    assert values(path, max_rows=5)["history"].rows == 6
+    assert {s: v.status for s, v in values(path, max_values=2).items()} == {
+        "history": "ok",  # alice, bot
+        "messages": "scan_incomplete",
+    }
+    assert {s: v.status for s, v in values(None).items()} == {
+        "history": "unconfigured",
+        "messages": "unconfigured",
+    }
+    missing = values(str(tmp_path / "gone.db"))
+    assert {v.error_class for v in missing.values()} == {"SideStoreMissing"}
+    old = str(tmp_path / "old.db")
+    with sqlite3.connect(old) as conn:
+        conn.execute("CREATE TABLE history (id TEXT, memory_id TEXT)")  # no actor_id, no messages
+    got = values(old)
+    assert got["history"].error_class == "SideSchemaUnknown" and got["messages"].status == "absent"
+    with pytest.raises(ValueError):
+        p.file_values(path, "entities")
+
+
+def test_the_connectors_list_values_and_probe_per_side(history):
+    from test_sdk_mem0 import HASHER
+
+    import memvoy_connectors
+
+    path, db = history
+    fill(db)
+    pg = memvoy_connectors.load("mem0_pgvector")(
+        {"host": "db.invalid", "collection_name": "memories", "history_db_path": path},
+        {"conninfo": "x"},
+        HASHER,
+    )
+    got = pg.subject_values(["messages", "history"])
+    assert list(got) == ["history", "messages"] and got["history"].values["user_id"] == {"alice", "bot"}
+    assert pg.subject_values(["entities"])["entities"].status == "error"  # db.invalid: the class only
+    assert list(pg.probe([MINE], ALICE, ["messages"])) == ["messages"]
+    with pytest.raises(ValueError, match="sides"):
+        pg.probe([MINE], ALICE, ["side"])
+    with pytest.raises(ValueError, match="sides"):
+        pg.subject_values(["side"])
+    hosted = memvoy_connectors.load("mem0_platform")({"project_id": "p"}, {"api_key": "x"}, HASHER)
+    assert {v.status for v in hosted.subject_values().values()} == {"not_checkable"}
+    assert list(hosted.probe([MINE], ALICE, ["history"])) == ["history"]
+
+
 # ---- the customer's erasure script on a real history file (plan and prove S3) --------------------------
 
 
