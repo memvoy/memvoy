@@ -264,15 +264,21 @@ def entity_values(
     rows = int(cur.fetchone()[0])
     if rows > max_rows:
         return SideValues(ENTITIES, "scan_incomplete", rows=rows)
-    lateral = ", ".join(f"('{k}', payload->>'{k}')" for k in SCOPE_KEYS)
+    # Only JSON strings: `payload @>` compares the scope's string values, so a number (123) is never
+    # selected by the probe or removed by the export, and listing it as "123" would resolve a subject
+    # that then probes clean while the row stays.
+    lateral = ", ".join(f"('{k}', payload->'{k}')" for k in SCOPE_KEYS)
     cur.execute(
         sql.SQL(
-            "SELECT DISTINCT x.k, x.v FROM {table}, LATERAL (VALUES " + lateral + ") AS x(k, v) "
-            "WHERE x.v IS NOT NULL LIMIT %(limit)s"
+            "SELECT DISTINCT x.k, x.j #>> '{{}}' FROM {table}, LATERAL (VALUES " + lateral + ") AS x(k, j) "
+            "WHERE jsonb_typeof(x.j) = 'string' AND x.j #>> '{{}}' <> '' LIMIT %(limit)s"
         ).format(table=table),
         {"limit": max_values + 1},
     )
-    return _values(ENTITIES, cur.fetchall(), rows, max_values)
+    fetched = cur.fetchall()
+    if len(fetched) > max_values:  # cut short by the LIMIT: values past it were never read
+        return SideValues(ENTITIES, "scan_incomplete", rows=rows)
+    return _values(ENTITIES, fetched, rows, max_values)
 
 
 def _scope_items(text: object) -> Iterator[tuple[str, str]]:
@@ -283,7 +289,7 @@ def _scope_items(text: object) -> Iterator[tuple[str, str]]:
     for item in text.split("&"):
         key, sep, value = item.partition("=")
         if sep and value:
-            yield key, side_mod._unescape(value)
+            yield key, side_mod.unescape(value)
 
 
 def file_values(
@@ -307,10 +313,12 @@ def file_values(
         if side == HISTORY:
             if "actor_id" not in {r[1] for r in conn.execute("PRAGMA table_info(history)")}:
                 raise side_mod.SideSchemaUnknown()
-            cur = conn.execute(
+            actors = conn.execute(
                 "SELECT DISTINCT actor_id FROM history WHERE actor_id IS NOT NULL LIMIT ?", [max_values + 1]
-            )
-            return _values(side, (("user_id", r[0]) for r in cur), rows, max_values)
+            ).fetchall()
+            if len(actors) > max_values:  # cut short by the LIMIT, before any value is filtered out
+                return SideValues(side, "scan_incomplete", rows=rows)
+            return _values(side, (("user_id", r[0]) for r in actors), rows, max_values)
         # Distinct scopes first (bounded), then their items.
         scopes = conn.execute(
             "SELECT DISTINCT session_scope FROM messages WHERE session_scope IS NOT NULL LIMIT ?",

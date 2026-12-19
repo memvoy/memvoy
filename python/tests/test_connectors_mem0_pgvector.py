@@ -835,8 +835,11 @@ def test_entity_values_list_what_the_probe_selects(harness):
     assert "alpha" not in repr(got) and CANARY not in repr(got)  # values never in a repr
     resolved = [{"user_id": "alpha", "agent_id": "bot"}]
     assert c.probe([], resolved, ["entities"]) == {"entities": c.probe([], resolved)["entities"]}
+    # Only JSON strings are listed: a number is never selected by payload @> {"user_id": "7"}.
+    add_entity(harness, "Numbered", [], {"user_id": 7})  # type: ignore[dict-item]
+    assert c.subject_values(["entities"])["entities"].values["user_id"] == {"alpha", "beta"}
     assert c.subject_values(["entities"], max_rows=1)["entities"].status == "scan_incomplete"
-    assert c.subject_values(["entities"], max_values=3)["entities"].status == "scan_incomplete"
+    assert c.subject_values(["entities"], max_values=3)["entities"].status == "scan_incomplete"  # 4 values
     missing = harness.connector(collection_name="no_such_collection").subject_values(["entities"])
     assert missing["entities"].error_class == "SideStoreMissing"  # never "absent"
     harness.admin("DROP TABLE {table}_entities")

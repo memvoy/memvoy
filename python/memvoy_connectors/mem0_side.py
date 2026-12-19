@@ -70,7 +70,9 @@ def strip(side: str, value: str) -> str | None:
     return value[len(prefix) :] if value.startswith(prefix) and len(value) > len(prefix) else None
 
 
-def _unescape(text: str) -> str:
+def unescape(text: str) -> str:
+    """The inverse of Mem0's session-scope value escaping (`%`, `&`, `=`), which `mem0_probe` re-applies
+    to select a scope: the probe, the export and verify's subject values depend on it exactly."""
     return text.replace("%3D", "=").replace("%26", "&").replace("%25", "%")
 
 
@@ -84,7 +86,7 @@ def parse_session_scope(text: object) -> dict[str, str] | None:
         key, sep, value = item.partition("=")
         if not sep or key not in SCOPE_KEYS or key in out or not value:
             return None
-        out[key] = _unescape(value)
+        out[key] = unescape(value)
     return out
 
 

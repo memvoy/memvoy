@@ -266,6 +266,12 @@ def test_file_values_bounds_never_read_as_an_absence(tmp_path, history):
     }
     missing = values(str(tmp_path / "gone.db"))
     assert {v.error_class for v in missing.values()} == {"SideStoreMissing"}
+    # A LIMIT that cut the fetch short is scan_incomplete before any value is filtered out (an empty
+    # actor_id here): never "ok" with values past the LIMIT unread.
+    with sqlite3.connect(path) as conn:
+        conn.execute("UPDATE history SET actor_id = '' WHERE memory_id = ?", [FOREIGN])
+    assert values(path, max_values=2)["history"].status == "scan_incomplete"  # '', alice, bot
+    assert values(path, max_values=3)["history"].values == {"user_id": frozenset({"alice", "bot"})}
     old = str(tmp_path / "old.db")
     with sqlite3.connect(old) as conn:
         conn.execute("CREATE TABLE history (id TEXT, memory_id TEXT)")  # no actor_id, no messages
