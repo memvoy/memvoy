@@ -344,6 +344,7 @@ class _Batch:
     isolating: bool = False  # an empty batch was accepted: a 400 without event_seq means one event
     iso: _Iso | None = None  # the isolation this batch is a piece of (shared by all its pieces)
     pair: list[bool] | None = None  # shared by the two halves of a split: [a half was refused]
+    count_only: bool = False  # nothing assigned yet: only `batch.unrouted`, no seq fields (memvoy#141)
 
 
 @dataclass(eq=False)
@@ -442,6 +443,7 @@ class Producer:
         self._scans = 0  # orphan scans done; with _scan_found, tells replay_orphans() when none is left
         self._scan_found = False
         self._probe = False  # a retryable failure happened: try again once the backoff ends
+        self._report_due = False  # send a batch now: the first unrouted event of the process
         self.dropped_total = 0
         self.last_status: int | None = None
         self.last_error_class: str | None = None
@@ -672,7 +674,7 @@ class Producer:
             logger.info("memvoy: process was frozen; reconnecting")
             if self._transport is not None:
                 self._transport.close()  # the collector has long dropped the idle connection
-            self._send(_Batch([]))  # heartbeat at once (design 9.8 serverless)
+            self._heartbeat()  # at once (design 9.8 serverless)
             return
         self._last_tick = now_wall
         if self._retry and time.monotonic() >= self._next_attempt:
@@ -698,9 +700,9 @@ class Producer:
             if now >= self._next_attempt and not self._retry and self._queue_empty():
                 self._replay(now)  # replay shares the line with steady live traffic (design 8.6)
         elif not self._replay(now):
-            idle = now - self._last_send >= self._heartbeat_s
+            idle = now - self._last_send >= self._heartbeat_s or self._report_due
             if idle or (self._dropped_ranges and (self._attempt == 0 or self._probe or self._hurry)):
-                self._send(_Batch([]))
+                self._heartbeat()
 
     def _drain(self) -> None:
         """At exit: send the queue until the budget ends, then spill the rest. close(final_seq) goes
@@ -732,6 +734,8 @@ class Producer:
         if final_seq >= 0 and not unsent and len(self._dropped_ranges) <= MAX_DROPPED_RANGES:
             if self._next_attempt <= now < deadline:
                 self._send(_Batch([], close=True), deadline)  # also reports the drops not yet acked
+        elif final_seq < 0 and self.kind == "sdk" and unrouted_total > 0 and now < deadline:
+            self._send(_Batch([], count_only=True), deadline)  # the final count: nothing to close
         if self._dropped_ranges:
             # Drops no accepted batch carried: a drops-only frame keeps them for the next process,
             # which reports them under this producer id (else they would be holes with no reason).
@@ -1015,6 +1019,19 @@ class Producer:
         """The envelope for `batch`, carrying `events` (its events as sent: optional fields the
         collector lacks left out) or else its own."""
         events = batch.events if events is None else events
+        if batch.count_only:
+            return orjson.dumps(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "producer": self._header(),
+                    "batch": {
+                        "sent_at": _utc_now(self._clock),
+                        "priority": "live",
+                        "unrouted": unrouted_total,
+                    },
+                    "events": [],
+                }
+            )
         seqs = [s for s, _ in events]
         if batch.orphan_dropped is not None:  # a dead producer's file: its own identity and bookkeeping
             source = batch.source
@@ -1053,11 +1070,33 @@ class Producer:
         assert head.endswith(b"[]}")
         return head[:-3] + b"[" + b",".join(e for _, e in events) + b"]}"
 
+    def _heartbeat(self) -> None:
+        """An empty batch: the producer is alive, the drops not yet acknowledged, `batch.unrouted`. With
+        no seq assigned yet there is nothing to report but unrouted events: a count-only batch, or
+        nothing (a batch must not claim a seq it never assigned)."""
+        self._report_due = False
+        with self._lock:
+            assigned = self._next_seq > 0
+        if assigned:
+            self._send(_Batch([]))
+        elif self.kind == "sdk" and unrouted_total > 0:
+            self._send(_Batch([], count_only=True))
+        else:
+            self._last_send = time.monotonic()
+
+    def report_soon(self) -> None:
+        """Send a batch at the next sender step (one carrying `batch.unrouted`)."""
+        self._report_due = True
+        self._wake.set()
+
     def _send(self, batch: _Batch, until: float | None = None) -> None:
         self._last_send = time.monotonic()
         self._probe = False
         if self._transport is None:
             self._transport = HttpTransport(self._settings, user_agent=self._sdk)
+        if batch.count_only:
+            self._send_count(batch, until)
+            return
         try:
             if time.monotonic() >= self._caps_due:
                 self._fetch_capabilities(self._transport, until)
@@ -1093,6 +1132,31 @@ class Producer:
                     "per-agent token; events are kept in the spill file and retried"
                 )
             self._retry_later(batch, parse_retry_after(resp.retry_after), quiet=unverified)
+
+    def _send_count(self, batch: _Batch, until: float | None) -> None:
+        """A count-only batch is a snapshot (the count is cumulative, the next one supersedes it): never
+        spilled, retried or held. A collector older than memvoy#141 refuses it (400): the count then
+        stays local (`status()["unrouted"]`), logged once; any other failure waits for the next one."""
+        transport = self._transport
+        assert transport is not None
+        try:
+            if time.monotonic() >= self._caps_due:
+                self._fetch_capabilities(transport, until)
+            resp = transport.post(self._compressor.compress(self._body(batch)), until)
+        except (OSError, http.client.HTTPException) as exc:
+            self.last_status, self.last_error_class = None, type(exc).__name__
+            return
+        self.last_status = resp.status
+        if resp.status == 400:  # a collector older than memvoy#141; other statuses: the next one resends
+            self._log_once(
+                "count_only",
+                "memvoy: the collector does not take the count of uncaptured events; it is kept in "
+                "status() only",
+            )
+        elif resp.status != 202:
+            logger.debug(
+                "memvoy: count of uncaptured events not taken (status %d); sent again later", resp.status
+            )
 
     def _refused(self, batch: _Batch, body: bytes, until: float | None) -> None:
         """A 400. Never discarded (briefs/sdk-capabilities.md): a collector older than this SDK, or a
@@ -1547,15 +1611,21 @@ def status() -> dict[str, object]:
 unrouted_total = 0  # events not captured: no agent file for their agent and no default file
 
 
-def count_unrouted() -> None:
+def count_unrouted(reporter: Settings) -> None:
     """An event that has no producer of its own (several agent files, no default, its agent has none):
     not captured, but counted. Every SDK batch of this process carries the cumulative count as
     `batch.unrouted` (ledgered on producer.batch; the platform raises a config notice; DECISIONS
-    2026-12-19, ask d35863bb A). A process none of whose events is captured has no producer to carry
-    it: a producer with no seq assigned cannot send a valid batch (seq fields are uint53)."""
+    2026-12-19, asks d35863bb A and 5d6ff746 A). `reporter`'s producer (the first agent file by name)
+    is started, so the count is reported even when nothing of the process is captured: while it has
+    assigned no seq, its heartbeats and its last batch at exit are count-only (memvoy#141), never an
+    event and never a seq. The first unrouted event is reported at once, later ones with the next batch."""
     global unrouted_total
     with _create_lock:
         unrouted_total += 1
+        first = unrouted_total == 1
+    p = get(reporter)
+    if first and p is not None:
+        p.report_soon()
 
 
 def _at_exit() -> None:

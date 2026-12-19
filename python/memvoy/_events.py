@@ -173,7 +173,7 @@ def _unrouted(source: str, routing: _config.Routing) -> None:
             source,
             ", ".join(routing.agents),
         )
-    _producer.count_unrouted()
+    _producer.count_unrouted(next(iter(routing.agents.values())))
 
 
 def emit(

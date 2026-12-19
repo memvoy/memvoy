@@ -183,8 +183,8 @@ def test_routing_picks_the_file_of_the_resolved_name(env, monkeypatch):
     assert _producer.unrouted_total == 0
 
 
-def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
-    two_files(env)
+def test_without_a_default_a_name_with_no_file_is_not_captured(env, collector, caplog):
+    two_files(env, collector.url)  # the first file's producer starts to report the count
     _config.load()
     assert _events.active() is None  # "unknown": no file
     with memvoy.agent(NOBODY):
@@ -202,6 +202,19 @@ def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
     assert NOBODY not in caplog.text
 
 
+def envelope(b: dict) -> dict:
+    """A received batch as sent, its events left out (the test events are not schema-complete)."""
+    return {**{k: v for k, v in b.items() if k != "_status"}, "events": []}
+
+
+def batches_of(collector: Collector, token: str) -> list[dict]:
+    return [
+        b
+        for b, h in zip(collector.batches, collector.headers, strict=True)
+        if h["Authorization"] == "Bearer " + token
+    ]
+
+
 def test_an_event_that_is_not_captured_is_counted_on_every_batch(env, collector, caplog):
     """Review #134 and ask d35863bb A: with no default, an event whose agent has no file is not captured
     but counted; every SDK batch of the process carries the cumulative count (`batch.unrouted`)."""
@@ -214,17 +227,97 @@ def test_an_event_that_is_not_captured_is_counted_on_every_batch(env, collector,
     with memvoy.agent(NOBODY):
         send(ref=NOBODY)
     memvoy.shutdown(5.0)
-    tokens = {h["Authorization"] for h in collector.headers}
-    assert tokens == {"Bearer " + TOKEN2}  # no producer for the unrouted events, nothing of them sent
-    assert [e["kind"] for b in collector.batches for e in b["events"]] == ["run.start", "memory.read"]
+    triage = batches_of(collector, TOKEN2)
+    assert [e["kind"] for b in triage for e in b["events"]] == ["run.start", "memory.read"]
     for b in collector.batches:
-        BATCH.validate({**{k: v for k, v in b.items() if k != "_status"}, "events": []})  # envelope: #140
-    counts = [b["batch"]["unrouted"] for b in collector.batches]
-    assert counts[0] == 0 and counts[-1] == 2 and "close" in collector.batches[-1]  # cumulative
+        BATCH.validate(envelope(b))
+    counts = [b["batch"]["unrouted"] for b in triage]
+    assert counts[0] == 0 and counts[-1] == 2 and "close" in triage[-1]  # cumulative
     status = _producer.status()
-    assert status["unrouted"] == 2 and set(status["agents"]) == {"triage"}
+    assert status["unrouted"] == 2 and set(status["agents"]) == {"support-bot", "triage"}
     assert sum("set MEMVOY_AGENT to one of" in r.getMessage() for r in caplog.records) == 3
     assert NOBODY not in caplog.text and NOBODY not in str(collector.batches)
+
+
+def test_with_nothing_captured_the_first_files_producer_sends_count_only_batches(env, collector, tmp_path):
+    """Ask 5d6ff746 A, memvoy#141: every call of the process unrouted. The first agent file's producer
+    reports the count at once and at exit in batches with no seq fields, no events, no dropped and no
+    close: it never claims a seq, so the platform records no gap."""
+    two_files(env, collector.url)
+    _config.load()
+    send()
+    collector.wait_for(lambda bs: len(bs) >= 1)  # the first unrouted event is reported at once
+    with memvoy.agent(NOBODY):
+        send(ref=NOBODY)
+        send(ref=NOBODY)
+    memvoy.shutdown(5.0)
+    assert {h["Authorization"] for h in collector.headers} == {"Bearer " + TOKEN}
+    for b in collector.batches:
+        BATCH.validate(envelope(b))
+        assert b["events"] == [] and "close" not in b and b["producer"]["agent"] == "support-bot"
+        assert set(b["batch"]) == {"sent_at", "priority", "unrouted"}
+    assert collector.batches[0]["batch"]["unrouted"] == 1 and collector.batches[-1]["batch"]["unrouted"] == 3
+    assert not list(Path(env["MEMVOY_SPILL_DIR"]).glob("*.spill"))
+    assert NOBODY not in str(collector.batches)
+
+
+def test_the_reporter_sends_normal_batches_once_its_own_agent_is_captured(env, collector):
+    two_files(env, collector.url)
+    _config.load()
+    send()  # unrouted: support-bot's producer starts as the reporter
+    collector.wait_for(lambda bs: len(bs) >= 1)
+    send("support-bot")
+    memvoy.shutdown(5.0)
+    last = collector.batches[-1]
+    BATCH.validate(envelope(last))
+    assert last["batch"]["highest_seq_assigned"] == 1 and last["close"] == {"final_seq": 1}
+    assert last["batch"]["unrouted"] == 1
+    kinds = [e["kind"] for b in collector.batches for e in b["events"]]
+    assert kinds == ["run.start", "memory.read"]
+
+
+def test_a_collector_older_than_count_only_batches_keeps_the_count_local(env, collector, caplog):
+    two_files(env, collector.url)
+    _config.load()
+    collector.refuse = lambda batch: (400, {}, b'{"error":"schema_invalid"}')
+    send()
+    collector.wait_for(lambda bs: len(bs) >= 1)
+    send()
+    memvoy.shutdown(5.0)
+    assert len(collector.batches) == 2  # at once and at exit: not retried, spilled or held
+    assert not list(Path(env["MEMVOY_SPILL_DIR"]).glob("*.spill"))
+    status = _producer.status()
+    assert status["unrouted"] == 2 and status["agents"]["support-bot"]["held"] == 0
+    assert sum("does not take the count" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_busy_collector_does_not_say_the_count_is_kept_local(env, collector, caplog):
+    two_files(env, collector.url)
+    _config.load()
+    collector.refuse = lambda batch: (503, {"Retry-After": "0"}, b"")
+    send()
+    collector.wait_for(lambda bs: len(bs) >= 1)
+    memvoy.shutdown(5.0)
+    assert not list(Path(env["MEMVOY_SPILL_DIR"]).glob("*.spill"))  # a snapshot: the next one resends
+    assert "does not take the count" not in caplog.text
+
+
+def test_a_producer_with_nothing_assigned_and_nothing_unrouted_sends_no_heartbeat(
+    collector, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(_producer, "unrouted_total", 0)
+    env = {"MEMVOY_ENDPOINT": collector.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = str(tmp_path)
+    p = _producer.Producer(_config.resolve(env, {"flush_ms": 10}), heartbeat_s=0.05)
+    p.start()
+    try:
+        time.sleep(0.4)
+        assert collector.batches == []  # a batch must not claim a seq it never assigned
+        monkeypatch.setattr(_producer, "unrouted_total", 3)
+        collector.wait_for(lambda bs: len(bs) >= 1)
+        assert set(collector.batches[0]["batch"]) == {"sent_at", "priority", "unrouted"}
+    finally:
+        p.stop()
 
 
 def test_every_sdk_batch_says_unrouted_and_connector_batches_never_do(collector, tmp_path):
