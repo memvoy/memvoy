@@ -137,8 +137,8 @@ def active(call_agent: str | None = None) -> tuple[Settings, Hasher] | None:
 
     With several agent files (`_config.Routing`) the agent is resolved first, since every file has its
     own hash key: its file's settings, else the default file's; with no default the event is not
-    captured (counted in `_producer.status()["unrouted"]`, logged once by source), never sent under
-    another agent's token."""
+    captured: counted (`_producer.status()["unrouted"]`, and `batch.unrouted` on every SDK batch) and
+    logged once by source, never sent under another agent's token."""
     settings = _config.current()
     routing = settings.routing
     if routing is not None:

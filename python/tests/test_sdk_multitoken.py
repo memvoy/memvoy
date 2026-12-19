@@ -202,24 +202,45 @@ def test_without_a_default_a_name_with_no_file_is_not_captured(env, caplog):
     assert NOBODY not in caplog.text
 
 
-def test_an_event_that_is_not_captured_is_counted_and_nothing_of_it_is_sent(env, collector, caplog):
-    """Review #134 items 1 and 3: with no default, an event whose agent has no file shows in status()
-    and the warnings name the fix. How it reaches the platform is pending (memvoy#135)."""
+def test_an_event_that_is_not_captured_is_counted_on_every_batch(env, collector, caplog):
+    """Review #134 and ask d35863bb A: with no default, an event whose agent has no file is not captured
+    but counted; every SDK batch of the process carries the cumulative count (`batch.unrouted`)."""
     two_files(env, collector.url)
     _config.load()
     assert "set MEMVOY_AGENT to one of: support-bot, triage" in caplog.text
     send("triage")
+    assert memvoy.flush(5.0)
     send()  # "unknown": no file
     with memvoy.agent(NOBODY):
         send(ref=NOBODY)
-    assert memvoy.flush(5.0)
+    memvoy.shutdown(5.0)
     tokens = {h["Authorization"] for h in collector.headers}
-    assert tokens == {"Bearer " + TOKEN2}  # no producer was made for the unrouted events
+    assert tokens == {"Bearer " + TOKEN2}  # no producer for the unrouted events, nothing of them sent
     assert [e["kind"] for b in collector.batches for e in b["events"]] == ["run.start", "memory.read"]
+    counts = [b["batch"]["unrouted"] for b in collector.batches]
+    assert counts[0] == 0 and counts[-1] == 2 and "close" in collector.batches[-1]  # cumulative
     status = _producer.status()
     assert status["unrouted"] == 2 and set(status["agents"]) == {"triage"}
     assert sum("set MEMVOY_AGENT to one of" in r.getMessage() for r in caplog.records) == 3
     assert NOBODY not in caplog.text and NOBODY not in str(collector.batches)
+
+
+def test_every_sdk_batch_says_unrouted_and_connector_batches_never_do(collector, tmp_path):
+    env = {"MEMVOY_ENDPOINT": collector.url, "MEMVOY_TOKEN": TOKEN, "MEMVOY_HMAC_KEY": KEY}
+    env["MEMVOY_SPILL_DIR"] = str(tmp_path)
+    s = _config.resolve(env, {"flush_ms": 10})
+    for kind in ("sdk", "connector"):
+        p = _producer.Producer(s, kind=kind)
+        p.start()
+        try:
+            p.capture({"kind": "run.start", "ts": "2026-12-12T15:02:11.204113Z", "agent": "a",
+                       "run": {"ref": "r", "link_source": "explicit"}, "framework": "none"})  # fmt: skip
+            assert p.flush(5.0)
+        finally:
+            p.stop()
+    sdk, connector = collector.batches[0], collector.batches[-1]
+    assert sdk["producer"]["kind"] == "sdk" and sdk["batch"]["unrouted"] == 0  # 0 is said, not left out
+    assert connector["producer"]["kind"] == "connector" and "unrouted" not in connector["batch"]
 
 
 def test_configure_agent_routes_events_with_no_other_name(env):

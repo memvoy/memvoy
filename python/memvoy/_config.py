@@ -117,7 +117,7 @@ class Routing:
     """Several agent files (DECISIONS 2026-12-16 Identity Q3): each event goes to the producer of the
     file named after its agent (design 9.2 resolution, with `name` as the MEMVOY_AGENT source); a name
     with no file goes to `default` and carries the default's name (as with one file); with no default
-    it is not captured (counted; how it reaches the platform: memvoy#135). The top-level Settings
+    it is not captured but counted (`batch.unrouted`, memvoy#135). The top-level Settings
     are the default's (or disabled, "agent_file_no_default")."""
 
     name: str | None  # configure(agent=) or MEMVOY_AGENT: the name of an event no other source names

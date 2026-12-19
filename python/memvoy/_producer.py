@@ -43,7 +43,9 @@ priority `spill`, then orphan spill files of dead processes are uploaded under t
 
 Several agent files (DECISIONS 2026-12-16 Identity Q3): one producer per file in use, each with its own
 token, hash key, sender thread and spill files, made on the first event of its agent (`get`). Exit,
-SIGTERM and `memvoy.flush()` cover all of them within one budget; status by agent: `status()`.
+SIGTERM and `memvoy.flush()` cover all of them within one budget; status by agent: `status()`. Events
+not captured because their agent has no file and there is no default: `batch.unrouted` on every SDK
+batch (the process's cumulative count; see `count_unrouted`).
 
 Fork, exit and serverless (design 9.8): a forked child drops every inherited producer and makes its own
 on its first event (new producer id, empty queue, new sender thread); the parent keeps its events. At exit
@@ -1042,6 +1044,8 @@ class Producer:
                 "priority": batch.priority,
             },
         }
+        if self.kind == "sdk" and batch.orphan_dropped is None:  # this process's count, own batches only
+            envelope["batch"]["unrouted"] = unrouted_total  # type: ignore[index]
         if batch.close:
             envelope["close"] = {"final_seq": highest}
         envelope["events"] = []  # last, so the pre-serialized events are spliced in at the end
@@ -1536,7 +1540,7 @@ def shutdown_all(timeout: float | None = None) -> None:
 def status() -> dict[str, object]:
     """For operators: `agents` maps each producer's agent (the agent file's name, or "" for the
     environment's) to its status(); `unrouted` counts events of agents with no agent file when there
-    is no default file (several files, no MEMVOY_AGENT): not captured."""
+    is no default file (several files, no MEMVOY_AGENT): not captured, but reported (`count_unrouted`)."""
     return {"agents": {key or "": p.status() for key, p in _producers.items()}, "unrouted": unrouted_total}
 
 
@@ -1544,9 +1548,11 @@ unrouted_total = 0  # events not captured: no agent file for their agent and no 
 
 
 def count_unrouted() -> None:
-    """An event that has no producer of its own (several agent files, no default, its agent has none).
-    TODO(memvoy#135): how it reaches the platform is pending Maruf's decision (ledgered counter, a gap
-    on another producer, or refusing at load); counted locally only until then."""
+    """An event that has no producer of its own (several agent files, no default, its agent has none):
+    not captured, but counted. Every SDK batch of this process carries the cumulative count as
+    `batch.unrouted` (ledgered on producer.batch; the platform raises a config notice; DECISIONS
+    2026-12-19, ask d35863bb A). A process none of whose events is captured has no producer to carry
+    it: a producer with no seq assigned cannot send a valid batch (seq fields are uint53)."""
     global unrouted_total
     with _create_lock:
         unrouted_total += 1
