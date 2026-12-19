@@ -14,7 +14,7 @@ from pathlib import Path
 
 import pytest
 from test_sdk_agentfile import KEY, TOKEN, agents, doc, write
-from test_sdk_sender import Collector
+from test_sdk_sender import BATCH, Collector
 
 import memvoy
 from memvoy import _agentfile, _config, _context, _events, _producer, _spill
@@ -217,6 +217,8 @@ def test_an_event_that_is_not_captured_is_counted_on_every_batch(env, collector,
     tokens = {h["Authorization"] for h in collector.headers}
     assert tokens == {"Bearer " + TOKEN2}  # no producer for the unrouted events, nothing of them sent
     assert [e["kind"] for b in collector.batches for e in b["events"]] == ["run.start", "memory.read"]
+    for b in collector.batches:
+        BATCH.validate({**{k: v for k, v in b.items() if k != "_status"}, "events": []})  # envelope: #140
     counts = [b["batch"]["unrouted"] for b in collector.batches]
     assert counts[0] == 0 and counts[-1] == 2 and "close" in collector.batches[-1]  # cumulative
     status = _producer.status()
