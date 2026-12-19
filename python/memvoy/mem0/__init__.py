@@ -24,7 +24,8 @@ from .._errors import HashInputError
 from .._keys import Hasher
 from .._ulid import new_ulid
 
-MAX_RESULTS = 1000
+MAX_RESULTS = 1000  # schemas/v1/events/memory.read.json results maxItems: one page of a read
+MAX_READ_PAGES = 100  # a read past 100,000 results: the rest is counted (total_results), its pages missing
 MAX_INPUTS = 1000
 ROLES = frozenset({"user", "assistant", "system", "tool"})
 EVENTS = frozenset({"ADD", "UPDATE", "DELETE", "NONE"})
@@ -231,18 +232,19 @@ def _read(
         event["top_k"] = top_k
     if reranked is not None:
         event["reranked"] = reranked
-    out: list[dict[str, object]] = []
-    for rank, item in enumerate((results if isinstance(results, list) else [])[:MAX_RESULTS], start=1):
-        if not isinstance(item, dict) or not isinstance(item.get("memory"), str):
+    items = results if isinstance(results, list) else []
+    recorded: list[tuple[dict[str, object], object]] = []  # (result entry, its text)
+    past = 0  # results past the last page that can be sent: counted, not recorded
+    for i, item in enumerate(items):
+        if not isinstance(item, dict):
             continue
+        if len(recorded) == MAX_RESULTS * MAX_READ_PAGES:
+            past = sum(1 for x in items[i:] if isinstance(x, dict) and _events.native_value(x.get("id")))
+            break
         native_id = _events.native(hasher, item.get("id"))
         if native_id is None:
             continue
-        entry: dict[str, object] = {
-            "native_id": native_id,
-            "content_hash": hasher.content(item["memory"]),
-            "rank": rank,
-        }
+        entry: dict[str, object] = {"native_id": native_id, "rank": i + 1}
         score = _score(item.get("score"))
         if score is not None:
             entry["score"] = score
@@ -257,16 +259,28 @@ def _read(
             details["rerank"] = rerank
         if details:
             entry["score_details"] = details
-        out.append(entry)
-    event["results"] = out
+        recorded.append((entry, item.get("memory")))
+    # Results past MAX_READ_PAGES pages count in total_results but are not sent: their pages are missing,
+    # a gap in that read, never a smaller read (specs/m02-ledger-formats.md §10).
+    total = len(recorded) + past
+    pages = max(1, -(-total // MAX_RESULTS))
     agent_id = scope_values.get("agent_id")
-    _events.emit(
-        settings,
-        event,
-        call_agent=agent_id if isinstance(agent_id, str) else None,
-        framework_ref=scope_values.get("run_id"),
-        framework="mem0" if scope_values.get("run_id") is not None else "none",
-    )
+    for index in range(min(pages, MAX_READ_PAGES)):
+        page = recorded[index * MAX_RESULTS : (index + 1) * MAX_RESULTS]
+        text = _events.TextJobs(hasher)  # content hashes on the sender thread (design 9.9)
+        for entry, memory in page:
+            text.add(memory, entry, fps=False)  # no text: no content_hash (v2; v1 leaves the result out)
+        body = dict(event, results=[entry for entry, _ in page], total_results=total)
+        if pages > 1:
+            body["page"] = {"index": index, "count": pages}
+        _events.emit(
+            settings,
+            body,
+            call_agent=agent_id if isinstance(agent_id, str) else None,
+            framework_ref=scope_values.get("run_id"),
+            framework="mem0" if scope_values.get("run_id") is not None else "none",
+            text=text,
+        )
 
 
 def _filter_scope(filters: object) -> dict[str, object]:

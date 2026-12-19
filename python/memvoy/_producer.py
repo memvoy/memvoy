@@ -82,7 +82,7 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
-from . import _capabilities, _config, _context, _text
+from . import _capabilities, _config, _context, _schema_fields, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
 from ._spill import MB, SeqSet, SpillFile, destination, encode_frame, find_orphan
@@ -96,7 +96,7 @@ logger = logging.getLogger(__name__)
 # by a thread that does not exist in it, and the child's own sender then hangs at its first connect.
 # It is the only module the sender path imports lazily (checked for http, https, spill and replay).
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = _schema_fields.SCHEMA_VERSION  # what events are built for; sent as v1 when needed
 HEARTBEAT_S = 30.0
 CONNECT_TIMEOUT_S = 2.0
 IO_TIMEOUT_S = 5.0
@@ -455,6 +455,9 @@ class Producer:
         self._held_round = False
         self._held_logged: set[str] = set()
         self._omitter = _capabilities.Omitter()
+        # Until the collector says it accepts v2 (capabilities), batches go out as v1 (`choose`).
+        self._schema_version = 1
+        self._omitter.plan = _capabilities.V1
         self._caps_due = 0.0  # time.monotonic() of the next capabilities fetch (0: before the next send)
         self._caps_at = -CAPS_FRESH_S  # time.monotonic() of the last fetch that got an answer
         self._caps_logged: set[str] = set()
@@ -1022,7 +1025,7 @@ class Producer:
         if batch.count_only:
             return orjson.dumps(
                 {
-                    "schema_version": SCHEMA_VERSION,
+                    "schema_version": self._schema_version,
                     "producer": self._header(),
                     "batch": {
                         "sent_at": _utc_now(self._clock),
@@ -1050,7 +1053,7 @@ class Producer:
             producer = self._header()
             batch.reported = dropped = [list(r) for r in self._dropped_ranges[:MAX_DROPPED_RANGES]]
         envelope = {
-            "schema_version": SCHEMA_VERSION,
+            "schema_version": self._schema_version,
             "producer": producer,
             "batch": {
                 "seq_from": min(seqs) if seqs else highest,
@@ -1165,9 +1168,13 @@ class Producer:
         stop the line). Any other code refuses every batch alike: kept and retried with backoff."""
         code = error_code(body)
         if code == "unsupported_schema_version":
-            logger.warning("memvoy: collector does not accept schema version %d", SCHEMA_VERSION)
+            logger.warning("memvoy: collector does not accept schema version %d", self._schema_version)
             self._caps_due = 0.0
-            self._retry_later(batch, None, delay=self._schema_retry_s)
+            if self._schema_version != 1:  # e.g. a collector rolled back: v1 at once, as to an unknown one
+                self._schema_version, self._omitter.plan = 1, _capabilities.V1
+                self._retry_later(batch, None)
+            else:
+                self._retry_later(batch, None, delay=self._schema_retry_s)
             return
         self.last_reject = code if code in REJECT_CODES else "unknown"
         if code in EVENT_CODES and batch.events:
@@ -1359,8 +1366,8 @@ class Producer:
             self._caps_due = now + _capabilities.REFRESH_S
             return
         self._caps_etag = None
-        if resp.status == 404:
-            self._set_plan(_capabilities.EMPTY)
+        if resp.status == 404:  # older than the endpoint, so older than v2
+            self._set_version(_capabilities.choose(None))
             self._caps_due = now + _capabilities.REFRESH_S
             return
         if resp.status == 200:
@@ -1369,12 +1376,7 @@ class Producer:
             except _capabilities.CapabilitiesError:
                 versions = None
             if versions is not None:
-                kinds = versions.get(SCHEMA_VERSION)
-                if SCHEMA_VERSION not in versions:  # its batches get unsupported_schema_version, hourly
-                    self._log_once(
-                        "version", "memvoy: collector does not accept schema version %d", SCHEMA_VERSION
-                    )
-                self._set_plan(_capabilities.EMPTY if kinds is None else _capabilities.plan(kinds))
+                self._set_version(_capabilities.choose(versions))
                 etag = resp.etag
                 self._caps_etag = etag if etag is not None and _ETAG.fullmatch(etag) else None
                 self._caps_due = now + _capabilities.REFRESH_S
@@ -1383,6 +1385,15 @@ class Producer:
             "fetch", "memvoy: collector capabilities unavailable (status %d); retrying", resp.status
         )
         self._caps_due = now + _capabilities.RETRY_S
+
+    def _set_version(self, chosen: tuple[int, _capabilities.Plan] | None) -> None:
+        if chosen is None:  # neither v1 nor v2: its batches get unsupported_schema_version, hourly
+            self._log_once(
+                "version", "memvoy: collector accepts neither schema version 1 nor %d", SCHEMA_VERSION
+            )
+            chosen = (SCHEMA_VERSION, _capabilities.EMPTY)
+        self._schema_version = chosen[0]
+        self._set_plan(chosen[1])
 
     def _set_plan(self, plan: _capabilities.Plan) -> None:
         self._omitter.plan = plan
