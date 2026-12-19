@@ -37,7 +37,12 @@
         "priority": {"enum": ["live", "spill"]},
         "unrouted": {"description": "The process's cumulative count of calls the SDK could not capture because no agent file matched and no default agent was set (several agent files, no MEMVOY_AGENT; DECISIONS 2026-12-19 ask d35863bb A). Every live sdk producer of the process sends the same count; absent means an SDK that does not report it (unknown), not 0. The platform raises a config notice when it is above 0 (set a default agent).", "$ref": "defs.json#/$defs/uint53"}
       },
-      "required": ["seq_from", "seq_to", "highest_seq_assigned", "sent_at", "priority"]
+      "required": ["sent_at", "priority"],
+      "dependentRequired": {
+        "seq_from": ["seq_to", "highest_seq_assigned"],
+        "seq_to": ["seq_from", "highest_seq_assigned"],
+        "highest_seq_assigned": ["seq_from", "seq_to"]
+      }
     },
     "events": {"type": "array", "maxItems": 500, "items": {"$ref": "#/$defs/wire_event"}},
     "close": {
@@ -50,6 +55,18 @@
   "required": ["schema_version", "producer", "batch", "events"],
   "$comment": "Envelope objects are open (design 5.14 rule 2) so newer SDKs can add fields, but the collector rebuilds the envelope from the fields named here before anything is persisted or ledgered; unknown envelope fields are dropped, never stored.",
   "allOf": [
+    {
+      "$comment": "Nothing assigned yet (memvoy#135 A): an SDK producer that has assigned no seq may still report unrouted, the process's count of calls not captured (every call of the process unrouted: several agent files, no default agent). Its batch omits seq_from, seq_to and highest_seq_assigned together and carries unrouted >= 1, no events, no dropped and no close. Every other batch carries all three.",
+      "if": {"properties": {"batch": {"not": {"required": ["highest_seq_assigned"]}}}, "required": ["batch"]},
+      "then": {
+        "properties": {
+          "producer": {"properties": {"kind": {"const": "sdk"}}},
+          "events": {"maxItems": 0},
+          "batch": {"required": ["unrouted"], "properties": {"unrouted": {"minimum": 1}}, "not": {"required": ["dropped"]}}
+        },
+        "not": {"required": ["close"]}
+      }
+    },
     {
       "if": {
         "properties": {"producer": {"properties": {"kind": {"const": "sdk"}}, "required": ["kind"]}},
