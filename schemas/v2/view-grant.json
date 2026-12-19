@@ -41,7 +41,25 @@
             "plan_id": {"$ref": "defs.json#/$defs/ulid"},
             "run": {"$ref": "defs.json#/$defs/ulid"},
             "store_id": {"$ref": "defs.json#/$defs/ulid"},
-            "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"}
+            "items_sha256": {"$ref": "defs.json#/$defs/sha256_hex"},
+            "subject_hashes": {
+              "description": "Present if and only if the request's items include any purge_side (per batch, as for plan_export; memvoy-data enforces it: 400 bad_request): plan.create's subject_hashes exactly. memvoy-data resolves them to the store's own scope values: per side copy, it hashes the distinct candidate values with Hasher.native under each kid the grant names, and resolves the projection of each scope onto the keys that side's selection reads (entities and messages: the whole scope; history: user_id alone, as actor_id, so a scope without user_id drops out of history). It then runs the same selections the export uses (mem0_probe entity_where, history_selections, messages_selections) with the resolved values, so verify counts exactly what the script removes. Bounded per side copy and request (plan-verify-subjects contract): past a bound the side is error scan_incomplete, never clean. A key a side copy has no filter for (app_id on a self-hosted store) is refused (400 bad_request), never projected away as clean. No plaintext leaves memvoy-data; the jobs role may hold it.",
+              "type": "array",
+              "minItems": 1,
+              "maxItems": 20,
+              "uniqueItems": true,
+              "items": {
+                "type": "object",
+                "properties": {
+                  "user_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "agent_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "run_id": {"$ref": "defs.json#/$defs/keyed_hash"},
+                  "app_id": {"$ref": "defs.json#/$defs/keyed_hash"}
+                },
+                "minProperties": 1,
+                "additionalProperties": false
+              }
+            }
           },
           "required": ["plan_id", "run", "store_id", "items_sha256"],
           "additionalProperties": false
