@@ -34,10 +34,28 @@
     "token_id": {"anyOf": [{"$ref": "../defs.json#/$defs/ulid"}, {"const": "server"}]},
     "unrouted": {"description": "From the batch envelope's batch.unrouted, sdk producers only: The process's cumulative count of calls the SDK could not capture because no agent file matched and no default agent was set (several agent files, no MEMVOY_AGENT; DECISIONS 2026-12-19 ask d35863bb A). Every live sdk producer of the process sends the same count; absent means an SDK that does not report it (unknown), not 0. The platform raises a config notice when it is above 0 (set a default agent).", "$ref": "../defs.json#/$defs/uint53"}
   },
-  "required": ["kind", "producer_ulid", "producer", "seq_from", "seq_to", "highest_seq_assigned", "count",
-               "duplicates", "dropped", "sent_at", "received_at", "token_id"],
+  "required": ["kind", "producer_ulid", "producer", "count", "duplicates", "dropped", "sent_at", "received_at", "token_id"],
+  "dependentRequired": {
+    "seq_from": ["seq_to", "highest_seq_assigned"],
+    "seq_to": ["seq_from", "highest_seq_assigned"],
+    "highest_seq_assigned": ["seq_from", "seq_to"]
+  },
   "additionalProperties": false,
   "allOf": [
+    {
+      "$comment": "Nothing assigned yet (memvoy#135 A): the ledgered batch of an SDK producer that has assigned no seq, kept only for its unrouted count. It omits seq_from, seq_to and highest_seq_assigned together (highest assigned: none), with count 0, duplicates 0, dropped [] and unrouted >= 1. Every other batch carries all three.",
+      "if": {"not": {"required": ["highest_seq_assigned"]}},
+      "then": {
+        "required": ["unrouted"],
+        "properties": {
+          "producer": {"properties": {"kind": {"const": "sdk"}}},
+          "count": {"const": 0},
+          "duplicates": {"const": 0},
+          "dropped": {"maxItems": 0},
+          "unrouted": {"minimum": 1}
+        }
+      }
+    },
     {
       "if": {"properties": {"producer": {"properties": {"kind": {"enum": ["connector", "server"]}}, "required": ["kind"]}}, "required": ["producer"]},
       "then": {"not": {"required": ["unrouted"]}}

@@ -266,5 +266,15 @@
   "batch/invalid-unrouted-negative.json": {"json_path": "$.batch.unrouted", "validator": "minimum"},
   "batch/invalid-connector-unrouted.json": {"json_path": "$.batch", "validator": "not"},
   "ledger/producer.batch/invalid-server-unrouted.json": {"json_path": "$", "validator": "not"},
-  "ledger/producer.batch/invalid-unrouted-string.json": {"json_path": "$.unrouted", "validator": "type"}
+  "ledger/producer.batch/invalid-unrouted-string.json": {"json_path": "$.unrouted", "validator": "type"},
+  "batch/invalid-nothing-assigned-without-unrouted.json": {"json_path": "$.batch", "validator": "required"},
+  "batch/invalid-nothing-assigned-unrouted-zero.json": {"json_path": "$.batch.unrouted", "validator": "minimum"},
+  "batch/invalid-nothing-assigned-with-events.json": {"json_path": "$.events", "validator": "maxItems"},
+  "batch/invalid-nothing-assigned-with-dropped.json": {"json_path": "$.batch", "validator": "not"},
+  "batch/invalid-nothing-assigned-with-close.json": {"json_path": "$", "validator": "not"},
+  "batch/invalid-seq-from-alone.json": {"json_path": "$.batch", "validator": "dependentRequired"},
+  "batch/invalid-connector-nothing-assigned.json": {"json_path": "$.producer.kind", "validator": "const"},
+  "ledger/producer.batch/invalid-nothing-assigned-count.json": {"json_path": "$.count", "validator": "const"},
+  "ledger/producer.batch/invalid-nothing-assigned-without-unrouted.json": {"json_path": "$", "validator": "required"},
+  "ledger/producer.batch/invalid-seq-to-alone.json": {"json_path": "$", "validator": "dependentRequired"}
 }

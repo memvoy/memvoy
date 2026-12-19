@@ -1,0 +1,16 @@
+{
+  "schema_version": 1,
+  "producer": {
+    "id": "01JF3Q8M2N4P6R8T0V2X4Z6B8E",
+    "kind": "connector",
+    "sdk": "memvoy-connectors/1.0.0",
+    "host_hash": "k1:oPp67RH4RvdbET5Y1SLr9le-MUaaEk-e4ukQmGdACr8",
+    "started_at": "2026-12-12T15:00:00Z",
+    "max_buffer_events": 5000
+  },
+  "batch": {
+    "sent_at": "2026-12-13T03:00:01Z",
+    "priority": "live"
+  },
+  "events": []
+}
