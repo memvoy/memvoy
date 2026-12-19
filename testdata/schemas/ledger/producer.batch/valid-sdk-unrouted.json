@@ -1,0 +1,24 @@
+{
+  "kind": "producer.batch",
+  "producer_ulid": "01JF3Q8M2N4P6R8T0V2X4Z6B8D",
+  "producer": {
+    "id": "01JF3Q8M2N4P6R8T0V2X4Z6B8D",
+    "kind": "sdk",
+    "agent": "support",
+    "agent_source": "token",
+    "sdk": "memvoy-python/1.0.0",
+    "host_hash": "k1:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA",
+    "started_at": "2026-12-12T15:00:00.000000Z",
+    "max_buffer_events": 10000
+  },
+  "seq_from": 17,
+  "seq_to": 19,
+  "highest_seq_assigned": 19,
+  "count": 3,
+  "duplicates": 0,
+  "dropped": [],
+  "sent_at": "2026-12-12T15:02:14.120000Z",
+  "received_at": "2026-12-12T15:02:14.131250Z",
+  "token_id": "01JF2ZK0A1B2C3D4E5F6G7H8J9",
+  "unrouted": 3
+}

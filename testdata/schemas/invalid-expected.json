@@ -262,5 +262,9 @@
   "ledger/audit/invalid-plan-subjects-error-without-target.json": {"json_path": "$", "validator": "required"},
   "view-grant/invalid-plan-verify-flat-subject.json": {"json_path": "$.target", "validator": "oneOf"},
   "view-grant/invalid-plan-verify-empty-scope.json": {"json_path": "$.target", "validator": "oneOf"},
-  "view-grant/invalid-plan-verify-subject-value.json": {"json_path": "$.target", "validator": "oneOf"}
+  "view-grant/invalid-plan-verify-subject-value.json": {"json_path": "$.target", "validator": "oneOf"},
+  "batch/invalid-unrouted-negative.json": {"json_path": "$.batch.unrouted", "validator": "minimum"},
+  "batch/invalid-connector-unrouted.json": {"json_path": "$.batch", "validator": "not"},
+  "ledger/producer.batch/invalid-server-unrouted.json": {"json_path": "$", "validator": "not"},
+  "ledger/producer.batch/invalid-unrouted-string.json": {"json_path": "$.unrouted", "validator": "type"}
 }

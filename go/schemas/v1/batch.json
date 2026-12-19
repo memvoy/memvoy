@@ -34,7 +34,8 @@
         "highest_seq_assigned": {"$ref": "defs.json#/$defs/seq"},
         "dropped": {"$ref": "defs.json#/$defs/seq_ranges"},
         "sent_at": {"$ref": "defs.json#/$defs/timestamp"},
-        "priority": {"enum": ["live", "spill"]}
+        "priority": {"enum": ["live", "spill"]},
+        "unrouted": {"description": "The process's cumulative count of calls the SDK could not capture because no agent file matched and no default agent was set (several agent files, no MEMVOY_AGENT; DECISIONS 2026-12-19 ask d35863bb A). Every live sdk producer of the process sends the same count; absent means an SDK that does not report it (unknown), not 0. The platform raises a config notice when it is above 0 (set a default agent).", "$ref": "defs.json#/$defs/uint53"}
       },
       "required": ["seq_from", "seq_to", "highest_seq_assigned", "sent_at", "priority"]
     },
@@ -79,7 +80,8 @@
               "if": {"properties": {"kind": {"const": "gap"}}, "required": ["kind"]},
               "then": {"properties": {"source": {"const": "connector"}}}
             }
-          }
+          },
+          "batch": {"$comment": "unrouted is an SDK's count; a connector never sends it.", "not": {"required": ["unrouted"]}}
         }
       }
     }

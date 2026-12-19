@@ -1,0 +1,134 @@
+{
+  "schema_version": 1,
+  "producer": {
+    "id": "01JF3Q8M2N4P6R8T0V2X4Z6B8E",
+    "kind": "connector",
+    "sdk": "memvoy-connectors/1.0.0",
+    "host_hash": "k1:oPp67RH4RvdbET5Y1SLr9le-MUaaEk-e4ukQmGdACr8",
+    "started_at": "2026-12-12T15:00:00Z",
+    "max_buffer_events": 5000
+  },
+  "batch": {
+    "seq_from": 900,
+    "seq_to": 960,
+    "highest_seq_assigned": 960,
+    "sent_at": "2026-12-13T03:00:01Z",
+    "priority": "live",
+    "unrouted": 1
+  },
+  "events": [
+    {
+      "seq": 900,
+      "kind": "store.observed",
+      "ts": "2026-12-12T15:03:00.000000Z",
+      "store": {
+        "kind": "mem0",
+        "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "scope": {
+        "user_id": {
+          "v": "engineering",
+          "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
+        }
+      },
+      "est_count": 1200,
+      "manifest": {
+        "kind": "mem0",
+        "connector_version": "1.0.0",
+        "store_lib": "mem0ai>=2,<3",
+        "backend": "pgvector",
+        "capabilities": {
+          "history": "partial",
+          "change_detection": "poll_updated_at",
+          "read_events": false,
+          "history_purge": true,
+          "native_versions": false,
+          "multi_get": true
+        },
+        "credentials": {
+          "read": "postgres role with SELECT only, default_transaction_read_only on"
+        },
+        "limits": {
+          "poll_interval_s": 60,
+          "reconcile_interval_s": 86400,
+          "max_rows_per_s": 2000
+        }
+      }
+    },
+    {
+      "seq": 902,
+      "kind": "version.observed",
+      "ts": "2026-12-12T15:03:05.000000Z",
+      "store": {
+        "kind": "mem0",
+        "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "scope": {
+        "user_id": {
+          "v": "engineering",
+          "h": "k1:W7sxjm3k6_vwt57Xa7i_YjCmRXtx27K16u-O_3XZVF4"
+        }
+      },
+      "native_id": {
+        "v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
+        "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"
+      },
+      "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+      "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+      ],
+      "native_version_ref": null,
+      "store_ts": "2026-12-12T15:02:13.540000Z",
+      "store_author": null,
+      "observation": "poll",
+      "precision": "exact",
+      "history": "partial"
+    },
+    {
+      "seq": 950,
+      "kind": "record.absent",
+      "ts": "2026-12-13T02:00:00.000000Z",
+      "store": {
+        "kind": "mem0",
+        "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "scope": {
+        "user_id": {
+          "v": "jane",
+          "h": "k1:7xxKwOhB4KzKggk5V8SXuRXYbEhsyUSUace70vAs6hQ"
+        }
+      },
+      "native_id": {
+        "v": "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90",
+        "h": "k1:FtHPseROs_3097cttJ9cB9_bYQ8G0Xa4UsorfYMAdSE"
+      },
+      "observation": "reconcile",
+      "store_ts": null
+    },
+    {
+      "seq": 951,
+      "kind": "reconcile.done",
+      "ts": "2026-12-13T02:10:00.000000Z",
+      "store": {
+        "kind": "mem0",
+        "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "started_at": "2026-12-13T02:00:00Z",
+      "ended_at": "2026-12-13T02:09:58.120000Z",
+      "seen": 1200,
+      "absent": 2,
+      "status": "ok"
+    },
+    {
+      "seq": 960,
+      "kind": "gap",
+      "ts": "2026-12-13T03:00:00.000000Z",
+      "source": "connector",
+      "reason": "poll_window",
+      "count_exact": null,
+      "count_max": 40,
+      "time_from": "2026-12-13T01:00:00Z",
+      "time_to": "2026-12-13T01:05:00Z"
+    }
+  ]
+}
