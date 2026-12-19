@@ -31,11 +31,18 @@
     "dropped": {"$ref": "../defs.json#/$defs/seq_ranges"},
     "sent_at": {"$ref": "../defs.json#/$defs/timestamp"},
     "received_at": {"$ref": "../defs.json#/$defs/timestamp"},
-    "token_id": {"anyOf": [{"$ref": "../defs.json#/$defs/ulid"}, {"const": "server"}]}
+    "token_id": {"anyOf": [{"$ref": "../defs.json#/$defs/ulid"}, {"const": "server"}]},
+    "unrouted": {"description": "From the batch envelope's batch.unrouted, sdk producers only: The process's cumulative count of calls the SDK could not capture because no agent file matched and no default agent was set (several agent files, no MEMVOY_AGENT; DECISIONS 2026-12-19 ask d35863bb A). Every live sdk producer of the process sends the same count; absent means an SDK that does not report it (unknown), not 0. The platform raises a config notice when it is above 0 (set a default agent).", "$ref": "../defs.json#/$defs/uint53"}
   },
   "required": ["kind", "producer_ulid", "producer", "seq_from", "seq_to", "highest_seq_assigned", "count",
                "duplicates", "dropped", "sent_at", "received_at", "token_id"],
   "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {"properties": {"producer": {"properties": {"kind": {"enum": ["connector", "server"]}}, "required": ["kind"]}}, "required": ["producer"]},
+      "then": {"not": {"required": ["unrouted"]}}
+    }
+  ],
   "if": {"properties": {"producer": {"properties": {"kind": {"const": "server"}}, "required": ["kind"]}}, "required": ["producer"]},
   "then": {
     "$comment": "The server producer (serverproducer in memvoy-platform): no host, no buffer, no agent, never a drop.",
