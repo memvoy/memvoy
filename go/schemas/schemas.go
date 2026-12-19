@@ -197,7 +197,7 @@ func collect(e *jsonschema.ValidationError, doc any, out map[Issue]bool) {
 		collect(c, doc, out)
 	}
 	switch e.ErrorKind.(type) {
-	case *kind.AnyOf, *kind.OneOf:
+	case *kind.AnyOf, *kind.OneOf, *kind.Contains: // "some branch or item must match": the node too
 	default:
 		if len(e.Causes) > 0 {
 			return
