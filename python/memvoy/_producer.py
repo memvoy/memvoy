@@ -1136,7 +1136,7 @@ class Producer:
     def _send_count(self, batch: _Batch, until: float | None) -> None:
         """A count-only batch is a snapshot (the count is cumulative, the next one supersedes it): never
         spilled, retried or held. A collector older than memvoy#141 refuses it (400): the count then
-        stays local (`status()["unrouted"]`), logged once."""
+        stays local (`status()["unrouted"]`), logged once; any other failure waits for the next one."""
         transport = self._transport
         assert transport is not None
         try:
@@ -1147,12 +1147,15 @@ class Producer:
             self.last_status, self.last_error_class = None, type(exc).__name__
             return
         self.last_status = resp.status
-        if resp.status != 202:
+        if resp.status == 400:  # a collector older than memvoy#141; other statuses: the next one resends
             self._log_once(
                 "count_only",
-                "memvoy: the collector did not take the count of uncaptured events (status %d); it is kept "
-                "in status() only",
-                resp.status,
+                "memvoy: the collector does not take the count of uncaptured events; it is kept in "
+                "status() only",
+            )
+        elif resp.status != 202:
+            logger.debug(
+                "memvoy: count of uncaptured events not taken (status %d); sent again later", resp.status
             )
 
     def _refused(self, batch: _Batch, body: bytes, until: float | None) -> None:

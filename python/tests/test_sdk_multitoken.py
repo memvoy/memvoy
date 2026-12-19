@@ -288,7 +288,18 @@ def test_a_collector_older_than_count_only_batches_keeps_the_count_local(env, co
     assert not list(Path(env["MEMVOY_SPILL_DIR"]).glob("*.spill"))
     status = _producer.status()
     assert status["unrouted"] == 2 and status["agents"]["support-bot"]["held"] == 0
-    assert sum("did not take the count" in r.getMessage() for r in caplog.records) == 1
+    assert sum("does not take the count" in r.getMessage() for r in caplog.records) == 1
+
+
+def test_a_busy_collector_does_not_say_the_count_is_kept_local(env, collector, caplog):
+    two_files(env, collector.url)
+    _config.load()
+    collector.refuse = lambda batch: (503, {"Retry-After": "0"}, b"")
+    send()
+    collector.wait_for(lambda bs: len(bs) >= 1)
+    memvoy.shutdown(5.0)
+    assert not list(Path(env["MEMVOY_SPILL_DIR"]).glob("*.spill"))  # a snapshot: the next one resends
+    assert "does not take the count" not in caplog.text
 
 
 def test_a_producer_with_nothing_assigned_and_nothing_unrouted_sends_no_heartbeat(
