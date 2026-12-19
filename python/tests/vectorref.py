@@ -1520,6 +1520,7 @@ def gen_plan_hash() -> dict:
     fixtures = ROOT / "testdata/schemas/ledger/plan.create"
     one = json.loads((fixtures / "valid-rollback-to-time.json").read_text())
     noticed = json.loads((fixtures / "valid-erasure-with-notices.json").read_text())
+    everyone = json.loads((fixtures / "valid-erasure-without-user.json").read_text())
     first = json.loads((fixtures / "valid-erasure.json").read_text())
     first.update(
         chunk={"i": 1, "of": 2}, refused=[{"memory": "01JF5M4A1B2C3D4E5F6G7H8J9K", "reason": "erased"}]
@@ -1545,6 +1546,7 @@ def gen_plan_hash() -> dict:
         ("two chunks, erasure, ledgered out of order", [second, first]),
         ("two chunks, the second only refused (items [])", [head, tail]),
         ("one chunk, erasure with notices", [noticed]),
+        ("one chunk, erasure of an agent for every user (subject_without_user)", [everyone]),
     ):
         body, h = plan_hash(entries)
         for e in entries:
