@@ -311,3 +311,78 @@ def test_without_rules_reads_are_unchanged(fake, monkeypatch):
     got = make(Memory).search("tea", filters={"user_id": USER})  # FakeProducer.access is None
     assert len(got["results"]) == 2
     assert all("blocked" not in r for e in fake.events if e["kind"] == "memory.read" for r in e["results"])
+
+
+# ---- review #144 ---------------------------------------------------------------------------------------
+
+
+def test_private_writers_under_another_key_id_leave_unlisted_results_writer_unknown():
+    """After a key rotation the server lists an old memory under its old kid: this SDK cannot match it,
+    so an unlisted result may be the agent's (fail closed, like a cut list)."""
+    rule = private(ULID_A, "enforce", "billing", ["listed"])
+    rule["writers"].append({"target": f"k{KID + 1}:" + "A" * 43, "agent": "billing"})
+    assert check(doc(rule), res("listed"), res("other")) == [
+        (ULID_A, "enforce", "rule"), (ULID_A, "enforce", "unknown_owner")]  # fmt: skip
+    assert check(doc(rule, agent="billing"), res("other")) == [None]
+
+
+def test_a_document_without_the_owner_rule_applies_it_at_the_install_mode():
+    body = json.dumps({"caller": {"agent": "a", "verified": True}, "install_mode": "enforce", "rules": []})
+    assert check(body.encode(), res(user=OTHER_USER)) == [("owner", "enforce", "rule")]
+
+
+def test_an_integer_user_filter_is_the_user_mem0_reads(fake, monkeypatch):
+    """Mem0 coerces entity ids with str() (integer primary keys): filters {"user_id": 42} reads "42"."""
+    rows = [{"id": "m-1", "memory": "a", "user_id": "42"}, {"id": "m-2", "memory": "b", "user_id": "43"}]
+    monkeypatch.setattr(mem0.Memory, "search", lambda self, q, **kw: {"results": [dict(r) for r in rows]})
+    guard_with(fake, doc(install="enforce"))
+    got = make(Memory).search("x", filters={"user_id": 42})
+    assert [r["id"] for r in got["results"]] == ["m-1"]
+
+
+def test_a_failure_while_enforcing_also_clears_graph_relations(fake, monkeypatch):
+    monkeypatch.setattr(
+        mem0.Memory,
+        "search",
+        lambda self, q, **kw: {"results": [{"id": "m-1", "memory": "a"}], "relations": [1]},
+    )
+    guard_with(fake, doc(install="enforce"))
+    monkeypatch.setattr(_access.Index, "check", lambda *a: 1 / 0)
+    monkeypatch.setattr("memvoy._producer.producers", lambda: [fake])
+    assert make(Memory).search("x", filters={"user_id": USER}) == {"results": [], "relations": []}
+
+
+@pytest.mark.parametrize("required", [True, False])
+def test_an_unrouted_read_is_dropped_while_blocking_is_required(collector, tmp_path, monkeypatch, required):
+    """Several agent files, no default, and a read for an agent with none: no key to check it with, so
+    while blocking is required (or a rule enforces) it returns nothing."""
+    from test_sdk_agentfile import agents, write
+    from test_sdk_agentfile import doc as agent_doc
+
+    import memvoy
+    from memvoy import _config, _events, _producer
+
+    for k in list(os.environ):
+        if k.startswith("MEMVOY_"):
+            monkeypatch.delenv(k)
+    env = {"XDG_CONFIG_HOME": str(tmp_path / "config"), "MEMVOY_SPILL_DIR": str(tmp_path / "spill")}
+    for k, v in env.items():
+        monkeypatch.setenv(k, v)
+    extra = {"access_enforce": "required"} if required else {}
+    write(agents(env), "support-bot.json", agent_doc(endpoint=collector.url, **extra))
+    write(agents(env), "triage.json", agent_doc(agent="triage", endpoint=collector.url))
+    monkeypatch.setattr(_producer, "_producers", {})
+    monkeypatch.setattr(_producer, "unrouted_total", 0)
+    _events._unrouted_logged.clear()
+    _config.reset_for_tests()
+    _config.load()
+    rows = [{"id": "m-1", "memory": "a", "user_id": USER}]
+    monkeypatch.setattr(mem0.Memory, "search", lambda self, q, **kw: {"results": [dict(r) for r in rows]})
+    try:
+        with memvoy.agent("nobody-with-a-file"):
+            got = make(Memory).search("x", filters={"user_id": USER})
+        assert got["results"] == ([] if required else rows)
+        assert _producer.unrouted_total == 1
+    finally:
+        _producer.shutdown_all(2.0)
+        _config.reset_for_tests()

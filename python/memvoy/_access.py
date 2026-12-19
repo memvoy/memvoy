@@ -286,6 +286,7 @@ class Index:
             self.enforcing = required
             return
         modes: set[str] = set()
+        prefix = f"k{kid}:"
         for r in rules.rules:
             if r.kind == "owner":
                 self.owner = r.mode
@@ -296,7 +297,11 @@ class Index:
                 hit = Verdict(r.id, r.mode, "rule")
                 for target in r.writers:
                     self.by_memory.setdefault(target, []).append(hit)
-                if r.truncated:
+                # A writer listed under another key id (the server holds one kid per memory; after a
+                # rotation, the old one) cannot be matched: unlisted results may be the agent's, as when
+                # the list was cut (f2-minimal-setup §3 known limits: writer unknown, fail closed).
+                foreign = any(not t.startswith(prefix) for t in r.writers)
+                if r.truncated or foreign:
                     unknown = Verdict(r.id, r.mode, "unknown_owner")
                     self.truncated.append((unknown, r.writers))
                     self.no_id.append(unknown)
@@ -311,6 +316,9 @@ class Index:
                 (self.no_id if r.scope == "memory" else self.no_user).append(
                     Verdict(r.id, r.mode, "unknown_owner")
                 )
+        if self.owner is None:  # the server always lists it; if not, it is not off (fail safe)
+            self.owner = rules.install_mode
+            modes.add(rules.install_mode)
         self.users = bool(self.by_user or self.no_user)
         self.enforcing = "enforce" in modes  # whether a verdict could drop a result (an upper bound)
 

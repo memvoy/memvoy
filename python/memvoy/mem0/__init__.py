@@ -81,9 +81,10 @@ def _model(memory: Any, hasher: Hasher, prompt: object) -> dict[str, str]:
     return out
 
 
-def _entity(value: object) -> object:
-    """Scope values as Mem0 stores them: it strips entity ids (mem0 `_validate_entity_id`)."""
-    return value.strip() if isinstance(value, str) else value
+def _entity(value: object) -> str | None:
+    """An entity id (user_id, agent_id, run_id) as Mem0 uses it: any non-None value as str(), stripped
+    (mem0 `_validate_and_trim_entity_id`; callers pass integer ids). The guard compares these."""
+    return None if value is None else str(value).strip()
 
 
 def _inputs(text: _events.TextJobs, messages: object) -> list[dict[str, object]]:
@@ -210,13 +211,15 @@ def _read(
     top_k: object = None,
     reranked: bool | None = None,
     read_user: object = None,
-) -> set[int] | None:
+) -> set[int] | frozenset[int] | None:
     """Record the read and guard it (F2, `_access`): returns the indexes of `results` the agent must not
     get (an enforce verdict), or None when capture is off. `read_user`: the read's user_id filter."""
     scope_values = {k: _entity(v) for k, v in scope_values.items()}
     current = _active(scope_values)
     if current is None:
-        return None
+        # Unrouted (several agent files, no default, this agent has none): no key to check with, so
+        # while any rule enforces or blocking is required, the read returns nothing (fail closed).
+        return ALL if _events.capturing() and _enforcing() else None
     settings, hasher = current
     event: dict[str, object] = {
         "kind": "memory.read",
@@ -242,12 +245,8 @@ def _read(
     past = 0  # results past the last page that can be sent: counted, not recorded
     for i, item in enumerate(items):
         native_id = _events.native(hasher, item.get("id")) if isinstance(item, dict) else None
-        user = item.get("user_id") if isinstance(item, dict) else None
-        seen.append(
-            _access.Result(
-                native_id["h"] if native_id else None, user.strip() if isinstance(user, str) else None
-            )
-        )
+        user = _entity(item.get("user_id")) if isinstance(item, dict) else None
+        seen.append(_access.Result(native_id["h"] if native_id else None, user))
         if native_id is None:
             continue
         if len(recorded) == MAX_RESULTS * MAX_READ_PAGES:
@@ -309,7 +308,7 @@ def _guard(
     access = producer.access if producer is not None else None
     if access is None:
         return set()
-    user = read_user.strip() if isinstance(read_user, str) else None
+    user = _entity(read_user)
     drop: set[int] = set()
     for i, verdict in enumerate(access.index.check(user, seen, hasher.native)):
         if verdict is None:
@@ -325,8 +324,13 @@ ALL = frozenset({-1})  # every result: the guard failed while a rule enforces (f
 
 
 def _enforcing() -> bool:
-    """Whether a guard failure must drop every result: blocking is required, or some rule enforces."""
-    if _config.current().access_enforce:
+    """Whether a read the guard cannot check must drop every result: blocking is required (any agent
+    file, or the environment), or some producer's rules enforce."""
+    settings = _config.current()
+    if settings.access_enforce:
+        return True
+    routing = settings.routing
+    if routing is not None and any(s.access_enforce for s in routing.agents.values()):
         return True
     return any(p.access is not None and p.access.index.enforcing for p in _producer.producers())
 
@@ -350,6 +354,8 @@ def _drop(result: Any, drop: set[int] | frozenset[int] | None, single: bool = Fa
     kept = [] if drop is ALL else [item for i, item in enumerate(items) if i not in drop]
     if isinstance(result, dict):
         result["results"] = kept
+        if drop is ALL and "relations" in result:  # graph relations are not checked: none when failing closed
+            result["relations"] = []
         return result
     return kept
 
@@ -383,7 +389,7 @@ def _results(result: object) -> object:
 def _after_add(
     m: Any, messages: object, kw: dict[str, Any], result: object, exc: BaseException | None
 ) -> None:
-    scope_values = {k: _entity(kw[k]) for k in SCOPE_KEYS if kw.get(k) is not None}
+    scope_values: dict[str, object] = {k: _entity(kw[k]) for k in SCOPE_KEYS if kw.get(k) is not None}
     current = _active(scope_values)
     if current is None:
         return
@@ -403,7 +409,9 @@ def _after_add(
     )
 
 
-def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> set[int] | None:
+def _after_search(
+    m: Any, query: object, kw: dict[str, Any], result: object
+) -> set[int] | frozenset[int] | None:
     filters = kw.get("filters")
     return _read(
         m,
@@ -419,14 +427,14 @@ def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> 
     )
 
 
-def _after_get(m: Any, result: object) -> set[int] | None:
+def _after_get(m: Any, result: object) -> set[int] | frozenset[int] | None:
     # Not scoped to a user (the owner rule does not apply); the other rules do.
     return _read(
         m, "get", scope_values=_item_scope(result), results=[result] if isinstance(result, dict) else []
     )
 
 
-def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> set[int] | None:
+def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> set[int] | frozenset[int] | None:
     filters = kw.get("filters")
     return _read(
         m,
