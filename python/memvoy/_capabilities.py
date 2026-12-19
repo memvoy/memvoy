@@ -11,8 +11,14 @@ says, per event kind:
 - `hold`: a field every event of the kind carries, or the kind itself, the collector does not list. No
   such event can be accepted: it is taken out of its batch and held (a held spill file, retried
   hourly), with a clear error; the rest of the batch is sent.
-An empty plan (the collector knows everything this SDK sends, or its capabilities are unknown) costs
-nothing per event. Only field names are ever logged, never values.
+An empty plan (the collector knows everything this SDK sends) costs nothing per event. Only field names
+are ever logged, never values.
+
+Schema version (`choose`): the SDK builds events for `SCHEMA_VERSION` (2) and sends them as v2 to a
+collector that lists 2. To one that accepts only v1, or whose capabilities are unknown (a collector
+older than the endpoint is older than v2), it sends v1: the v2-only fields are left out (`page`,
+`total_results`: a paged read becomes separate reads sharing `op_id`), and so are `memory.read` results
+without a `content_hash` (`v1_reads`), which v1 cannot record, as the SDK did before v2.
 """
 
 from __future__ import annotations
@@ -24,7 +30,7 @@ from dataclasses import dataclass, field
 
 import orjson
 
-from ._schema_fields import EVENT_FIELDS
+from ._schema_fields import EVENT_FIELDS, SCHEMA_VERSION, V1_FIELDS
 
 logger = logging.getLogger(__name__)
 
@@ -95,16 +101,17 @@ def parse(body: bytes) -> dict[int, dict[str, frozenset[str]] | None]:
 class Plan:
     omit: Mapping[str, frozenset[str]] = field(default_factory=dict)
     hold: Mapping[str, str] = field(default_factory=dict)  # kind -> what the collector lacks ("kind.field")
+    v1_reads: bool = False  # sent as v1: memory.read results without content_hash are left out
 
     @property
     def empty(self) -> bool:
-        return not self.omit and not self.hold
+        return not self.omit and not self.hold and not self.v1_reads
 
 
 EMPTY = Plan()
 
 
-def plan(kinds: Mapping[str, frozenset[str]]) -> Plan:
+def plan(kinds: Mapping[str, frozenset[str]], v1_reads: bool = False) -> Plan:
     """The plan for a collector that accepts `kinds` (one schema version's entry)."""
     omit: dict[str, frozenset[str]] = {}
     hold: dict[str, str] = {}
@@ -118,7 +125,24 @@ def plan(kinds: Mapping[str, frozenset[str]]) -> Plan:
             hold[kind] = f"{kind}.{min(missing & required)}"
         elif missing:
             omit[kind] = frozenset(missing)
-    return Plan(omit, hold)
+    return Plan(omit, hold, v1_reads)
+
+
+V1 = plan(V1_FIELDS, v1_reads=True)  # a collector that accepts v1 and lists no kinds
+
+
+def choose(versions: Mapping[int, Mapping[str, frozenset[str]] | None] | None) -> tuple[int, Plan] | None:
+    """(schema version to send, plan) for a collector accepting `versions` (`parse`), or None (unknown
+    capabilities: a collector older than the endpoint). None when it accepts neither v1 nor the SDK's."""
+    if versions is None:
+        return 1, V1
+    if SCHEMA_VERSION in versions:
+        kinds = versions[SCHEMA_VERSION]
+        return SCHEMA_VERSION, EMPTY if kinds is None else plan(kinds)
+    if 1 in versions:
+        kinds = versions[1]
+        return 1, V1 if kinds is None else plan(kinds, v1_reads=True)
+    return None
 
 
 @dataclass
@@ -138,6 +162,7 @@ class Omitter:
     def __init__(self) -> None:
         self.plan = EMPTY
         self._logged: set[tuple[str, str]] = set()
+        self._logged_unhashed = False
 
     def apply(self, events: list[tuple[int, bytes]]) -> Applied:
         p = self.plan
@@ -161,7 +186,14 @@ class Omitter:
             kept.append((seq, raw))
             drop = p.omit.get(kind)
             present = [f for f in drop if f in doc] if drop else []
-            if not present:
+            unhashed = p.v1_reads and kind == "memory.read" and _drop_unhashed(doc)
+            if unhashed and not self._logged_unhashed:
+                self._logged_unhashed = True
+                logger.warning(
+                    "memvoy: the collector accepts only schema v1; sending memory.read without results "
+                    "whose store returned no text (no content_hash)"
+                )
+            if not present and not unhashed:
                 out.append((seq, raw))
                 continue
             for name in present:
@@ -176,3 +208,16 @@ class Omitter:
                     )
             out.append((seq, orjson.dumps(doc)))
         return Applied(out, kept, held, lacks)
+
+
+def _drop_unhashed(doc: dict[str, object]) -> bool:
+    """v1: a memory.read result must have a content_hash. Leaves out those without (the store returned
+    no text); True when any was."""
+    results = doc.get("results")
+    if not isinstance(results, list):
+        return False
+    kept = [r for r in results if not isinstance(r, dict) or "content_hash" in r]
+    if len(kept) == len(results):
+        return False
+    doc["results"] = kept
+    return True

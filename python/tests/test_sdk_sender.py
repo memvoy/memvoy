@@ -338,16 +338,21 @@ def test_a_400_every_batch_gets_is_kept_and_retried_not_held(collector, started,
 
 
 def caps(drop: dict[str, set[str]] | None = None, versions: tuple[int, ...] = (1,)) -> bytes:
-    """A capabilities body listing every field this SDK sends, minus `drop` (kind -> fields; an empty
-    set drops the kind)."""
-    kinds = {}
-    for kind, (fields, required) in _schema_fields.EVENT_FIELDS.items():
-        gone = (drop or {}).get(kind)
-        if gone == set():
-            continue
-        kinds[kind] = {"fields": sorted(fields - (gone or set())), "required": sorted(required)}
+    """A capabilities body listing every field of each version (v1: `V1_FIELDS`; else what this SDK
+    sends), minus `drop` (kind -> fields; an empty set drops the kind)."""
+
+    def kinds(version: int) -> dict[str, dict[str, list[str]]]:
+        out = {}
+        for kind, (fields, required) in _schema_fields.EVENT_FIELDS.items():
+            gone = (drop or {}).get(kind)
+            if gone == set():
+                continue
+            listed = _schema_fields.V1_FIELDS[kind] if version == 1 else fields
+            out[kind] = {"fields": sorted(listed - (gone or set())), "required": sorted(required)}
+        return out
+
     doc = {"schema_versions": list(versions), "current_schema_version": versions[-1]}
-    doc["kinds"] = {str(v): kinds for v in versions}
+    doc["kinds"] = {str(v): kinds(v) for v in versions}
     return json.dumps(doc).encode()
 
 
@@ -514,11 +519,11 @@ def test_capabilities_unknown_or_unusable_send_events_unchanged(collector, start
     assert len(collector.gets) == 2  # asked again after RETRY_S, at the next send
     assert all(b["events"][0]["framework"] == "none" for b in collector.batches)
     assert caplog.text.count("capabilities unavailable") == 1
-    collector.caps_script = [(200, caps(versions=(2,)))]  # a collector that dropped version 1
+    collector.caps_script = [(200, caps(versions=(3,)))]  # accepts neither v1 nor the SDK's v2
     p._caps_due = 0.0
     p.capture(event(2))
     collector.wait_for(lambda bs: len(bs) == 3)
-    assert "does not accept schema version 1" in caplog.text
+    assert "accepts neither schema version 1 nor 2" in caplog.text
 
 
 def test_capabilities_are_fetched_again_hourly(collector, started, monkeypatch):
@@ -584,9 +589,10 @@ def test_capabilities_parse_strictly(body):
 
 
 def test_capabilities_plan():
-    assert _capabilities.plan(_capabilities.parse(caps())[1] or {}).empty
+    assert _capabilities.plan(_capabilities.parse(caps(versions=(2,)))[2] or {}).empty
     p = _capabilities.plan(
-        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}))[1] or {}
+        _capabilities.parse(caps({"gap": {"revises", "time_to"}, "run.end": {"status"}}, versions=(2,)))[2]
+        or {}
     )
     assert p.omit == {"gap": {"revises", "time_to"}} and p.hold == {"run.end": "run.end.status"}
     body = b'{"schema_versions": [1, 2], "kinds": {"1": {"gap": {"fields": ["kind"]}}}, "x": 1}'
@@ -597,6 +603,79 @@ def test_schema_field_table_is_generated_from_the_schemas():
     import gen_schema_fields
 
     assert (ROOT / "python" / "memvoy" / "_schema_fields.py").read_text("utf-8") == gen_schema_fields.render()
+
+
+PAGED = json.loads((ROOT / "testdata/schemas-v2/events/memory.read/valid-page.json").read_text("utf-8"))
+PAGED.pop("seq")
+BATCH_V2 = Draft202012Validator(
+    json.loads((ROOT / "schemas/v2/batch.json").read_text(encoding="utf-8")),
+    registry=Registry().with_resources(
+        (d["$id"], Resource.from_contents(d))
+        for d in (
+            json.loads(p.read_text(encoding="utf-8")) for p in sorted((ROOT / "schemas/v2").rglob("*.json"))
+        )
+    ),
+)
+
+
+def test_capabilities_choose_the_schema_version():
+    """memvoy#78: v2 to a collector that lists it; v1 (v2-only content left out) to one that accepts
+    only v1 or whose capabilities are unknown (older than the endpoint, so older than v2)."""
+    assert _capabilities.choose(None) == (1, _capabilities.V1)
+    assert _capabilities.choose({1: None}) == (1, _capabilities.V1)
+    assert _capabilities.choose({1: None, 2: None}) == (2, _capabilities.EMPTY)
+    assert _capabilities.choose(_capabilities.parse(caps(versions=(1, 2)))) == (2, _capabilities.EMPTY)
+    version, plan = _capabilities.choose(_capabilities.parse(caps(versions=(1,))))  # type: ignore[misc]
+    assert version == 1 and plan.v1_reads and plan.omit == {"memory.read": {"page", "total_results"}}
+    assert _capabilities.V1.omit == plan.omit and not plan.hold
+    assert _capabilities.choose({3: None}) is None
+
+
+@pytest.mark.parametrize("versions", [(1, 2), (1,), None], ids=["v2", "v1", "unknown"])
+def test_a_paged_read_goes_as_v2_or_as_a_v1_read_it_can_record(collector, started, versions, caplog):
+    if versions is not None:
+        collector.capabilities = caps(versions=versions)
+    p = started(make(collector))
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 1)
+    (batch,) = collector.batches
+    (sent,) = batch["events"]
+    if versions == (1, 2):
+        assert batch["schema_version"] == 2 and sent == dict(PAGED, seq=0)
+        BATCH_V2.validate({k: v for k, v in batch.items() if k != "_status"})
+    else:  # v1: no page fields, and the result whose store returned no text is left out (logged once)
+        assert batch["schema_version"] == 1 and "page" not in sent and "total_results" not in sent
+        assert caplog.text.count("whose store returned no text") == 1
+        assert [r["rank"] for r in sent["results"]] == [1001] and sent["op_id"] == PAGED["op_id"]
+        BATCH.validate({k: v for k, v in batch.items() if k != "_status"})
+    assert p.status()["held"] == 0 and p.flush(2.0)
+
+
+def test_unsupported_schema_version_after_v2_falls_back_to_v1_at_once(collector, started, caplog):
+    collector.capabilities = caps(versions=(1, 2))
+    collector.script.append((400, {}, b'{"error":"unsupported_schema_version"}'))  # e.g. rolled back
+    p = started(make(collector))
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    assert [(b["_status"], b["schema_version"]) for b in collector.batches] == [(400, 2), (202, 1)]
+    assert "does not accept schema version 2" in caplog.text
+
+
+def test_after_the_v1_fallback_a_collector_that_still_lists_v2_gets_v2_again(collector, started, monkeypatch):
+    """Review #143: one stale node refusing v2 must not keep the process on v1 for good. The fallback
+    drops the ETag, so the refresh is a full fetch and the version is chosen again."""
+    monkeypatch.setattr(_capabilities, "REFRESH_S", 0.3)
+    collector.capabilities = caps(versions=(1, 2))
+    collector.script.append((400, {}, b'{"error":"unsupported_schema_version"}'))
+    p = started(make(collector))
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    time.sleep(0.4)
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 3)
+    assert [(b["_status"], b["schema_version"]) for b in collector.batches] == [(400, 2), (202, 1), (202, 2)]
+    assert collector.if_none_match[-1] is None  # a full fetch: a 304 would have kept v1
+    assert "page" in collector.batches[-1]["events"][0]
 
 
 def test_400_unsupported_schema_version_keeps_and_retries(collector, started):

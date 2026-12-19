@@ -39,16 +39,17 @@ _warned_failure = False
 
 class TextJobs:
     """Text fields of one event, hashed on the sender thread: `out[key]` = content hash, `out["fps"]` =
-    fingerprints (omitted when empty). The event is only serialized after `__call__` ran."""
+    fingerprints (omitted when empty, or not asked for: `fps=False`). The event is only serialized after
+    `__call__` ran."""
 
     def __init__(self, hasher: Hasher) -> None:
         self.hasher = hasher
-        self.items: list[tuple[dict[str, object], str, str]] = []
+        self.items: list[tuple[dict[str, object], str, str, bool]] = []
         self.size = 0
 
-    def add(self, text: object, out: dict[str, object], key: str = "content_hash") -> None:
+    def add(self, text: object, out: dict[str, object], key: str = "content_hash", fps: bool = True) -> None:
         if isinstance(text, str):
-            self.items.append((out, key, text))
+            self.items.append((out, key, text, fps))
             self.size += len(text)
 
     def __call__(self, event: dict[str, object]) -> None:
@@ -57,12 +58,13 @@ class TextJobs:
         # handover, several times in one memory call (P1: sender-caused lock wait <= 5 ms). The cost is
         # hashing throughput next to a CPU-bound agent thread, which P1 sets at >= 50 x 8 KB events/s
         # (bench_sdk_overhead checks both; this reverses review #45 round 3, made before P1 was set).
-        for out, key, text in self.items:
+        for out, key, text, with_fps in self.items:
             _pace()
             out[key] = self.hasher.content(text)
-            fps = self.hasher.fingerprints(text, _pace)
-            if fps:
-                out["fps"] = fps
+            if with_fps:
+                fps = self.hasher.fingerprints(text, _pace)
+                if fps:
+                    out["fps"] = fps
 
 
 PACE_S = 0.002  # the sender's longest stretch of hashing between GIL handovers
@@ -95,13 +97,17 @@ def key_names(keys: object, limit: int = 64) -> list[str]:
     return [k for k in keys if isinstance(k, str) and KEY_NAME.fullmatch(k)][:limit]
 
 
-def native(hasher: Hasher, value: object) -> dict[str, str] | None:
-    """A {v, h} pair for a store-native value (ids, scope values), or None if it cannot be one."""
+def native_value(value: object) -> str | None:
+    """A store-native value (ids, scope values) as sent, or None if it cannot be one (no hashing)."""
     if isinstance(value, (int, float)) and not isinstance(value, bool):
         value = str(value)
-    if not isinstance(value, str) or not 0 < len(value) <= 1024:
-        return None
-    return {"v": value, "h": hasher.native(value)}
+    return value if isinstance(value, str) and 0 < len(value) <= 1024 else None
+
+
+def native(hasher: Hasher, value: object) -> dict[str, str] | None:
+    """A {v, h} pair for a store-native value (ids, scope values), or None if it cannot be one."""
+    v = native_value(value)
+    return None if v is None else {"v": v, "h": hasher.native(v)}
 
 
 def scope(hasher: Hasher, values: dict[str, object]) -> dict[str, dict[str, str]]:

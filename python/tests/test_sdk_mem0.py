@@ -18,11 +18,11 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 import memvoy
-from memvoy import _config, _context, _events, _keys, _producer
+from memvoy import _capabilities, _config, _context, _events, _keys, _producer
 from memvoy.mem0 import AsyncMemory, Memory
 
 ROOT = Path(__file__).resolve().parents[2]
-SCHEMAS = ROOT / "schemas" / "v1"
+SCHEMAS = ROOT / "schemas" / "v2"  # what the SDK builds; also checked as sent to a v1 collector
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="  # test-only
 HASHER = _keys.Hasher(_keys.parse_hash_key(KEY))
 CANARY = "CANARY-mem0-7f3a"
@@ -30,9 +30,15 @@ USER = "1b4e28ba-2fa1-41d2-883f-0016d3cca427"
 RUN = "01JF3Q9X0M6V0KQ3T4F6Y8Z2AB"
 MEM_ID = "7b1c0e4e-3c55-4b8e-9d3c-2f8a6d4c1e90"
 
-_DOCS = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(SCHEMAS.rglob("*.json"))]
-_REG = Registry().with_resources((d["$id"], Resource.from_contents(d)) for d in _DOCS)
-BATCH = Draft202012Validator(json.loads((SCHEMAS / "batch.json").read_text("utf-8")), registry=_REG)
+
+def _batch_validator(version: int) -> Draft202012Validator:
+    root = ROOT / "schemas" / f"v{version}"
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in sorted(root.rglob("*.json"))]
+    reg = Registry().with_resources((d["$id"], Resource.from_contents(d)) for d in docs)
+    return Draft202012Validator(json.loads((root / "batch.json").read_text("utf-8")), registry=reg)
+
+
+BATCH, BATCH_V1 = _batch_validator(2), _batch_validator(1)
 ENVELOPE = json.loads((ROOT / "testdata/schemas/batch/valid-heartbeat.json").read_text("utf-8"))
 
 
@@ -65,11 +71,17 @@ def producer(monkeypatch):
 
 
 def valid(events: list[dict]) -> None:
-    """Every captured event, numbered as the producer would, validates inside a v1 batch."""
-    batch = copy.deepcopy(ENVELOPE)
-    batch["events"] = [dict(e, seq=i) for i, e in enumerate(events)]
-    batch["batch"].update(seq_from=0, seq_to=len(events) - 1, highest_seq_assigned=len(events) - 1)
-    BATCH.validate(batch)
+    """Every captured event, numbered as the producer would, validates inside a v2 batch, and as the
+    producer sends it to a collector that accepts only v1 (`_capabilities.V1`), inside a v1 batch."""
+    numbered = [(i, json.dumps(dict(e, seq=i)).encode()) for i, e in enumerate(events)]
+    omitter = _capabilities.Omitter()
+    omitter.plan = _capabilities.V1
+    for version, validator, sent in ((2, BATCH, numbered), (1, BATCH_V1, omitter.apply(numbered).events)):
+        batch = copy.deepcopy(ENVELOPE)
+        batch["schema_version"] = version
+        batch["events"] = [json.loads(raw) for _, raw in sent]
+        batch["batch"].update(seq_from=0, seq_to=len(events) - 1, highest_seq_assigned=len(events) - 1)
+        validator.validate(batch)
 
 
 def config() -> types.SimpleNamespace:
@@ -247,9 +259,15 @@ def test_get_get_all_update_delete_delete_all_reset(producer, fake_mem0):
     assert m.reset() is None
     events = [e for e in producer.events if e["kind"] != "run.start"]
     valid(producer.events)
-    get, get_all, update, delete, delete_all, reset = events
+    get, get_all, page_2, update, delete, delete_all, reset = events
     assert get["op"] == "get" and get["scope"]["user_id"]["v"] == USER and len(get["results"]) == 1
-    assert get_all["op"] == "get_all" and len(get_all["results"]) == 1000  # capped (schema maxItems)
+    assert get["total_results"] == 1 and "page" not in get
+    # 1005 results: two pages of one read (schema v2 paging, memvoy#78), ranks across the whole read
+    assert get_all["op"] == page_2["op"] == "get_all" and get_all["op_id"] == page_2["op_id"]
+    assert (get_all["page"], page_2["page"]) == ({"index": 0, "count": 2}, {"index": 1, "count": 2})
+    assert get_all["total_results"] == page_2["total_results"] == 1005
+    assert len(get_all["results"]) == 1000 and len(page_2["results"]) == 5
+    assert page_2["results"][0]["rank"] == 1001 and page_2["scope"] == get_all["scope"]
     assert update["op"] == "update" and update["outputs"][0]["event"] == "UPDATE"
     assert update["outputs"][0]["content_hash"] == HASHER.content("new text for this memory item")
     assert delete["outputs"] == [{"native_id": {"v": MEM_ID, "h": HASHER.native(MEM_ID)}, "event": "DELETE"}]
@@ -496,3 +514,37 @@ def test_sender_side_hashing_hands_over_the_gil_every_pace_interval(monkeypatch)
     _events._paced_at = 0.0
     jobs({})
     assert sleeps == [0]  # the first call after PACE_S hands over once, then no more
+
+
+def test_a_result_whose_store_returned_no_text_is_recorded_without_a_content_hash(
+    producer, fake_mem0, monkeypatch
+):
+    """Schema v2 (memvoy#78): such a result is still recorded; v1 could not, so it was skipped (and a
+    collector that accepts only v1 still gets it left out: `valid` checks that form too)."""
+    rows = [{"id": "m-0", "memory": "green tea"}, {"id": "m-1", "memory": None}, {"id": "m-2"}, "junk"]
+    monkeypatch.setattr(mem0.Memory, "get_all", lambda self, **kw: {"results": rows})
+    make(Memory).get_all(filters={"user_id": USER})
+    (read,) = [e for e in producer.events if e["kind"] == "memory.read"]
+    valid(producer.events)
+    assert [r["rank"] for r in read["results"]] == [1, 2, 3] and read["total_results"] == 3
+    assert read["results"][0]["content_hash"] == HASHER.content("green tea")
+    assert "content_hash" not in read["results"][1] and "content_hash" not in read["results"][2]
+    assert "fps" not in json.dumps(read)  # reads carry content hashes only
+
+
+def test_a_read_past_the_page_limit_counts_every_result_and_its_missing_pages_show(
+    producer, fake_mem0, monkeypatch
+):
+    """Past MAX_READ_PAGES pages the rest is not sent but counted: page.count and total_results say how
+    long the read was, so the missing pages are a gap in that read, never a smaller read."""
+    import memvoy.mem0 as hooks
+
+    monkeypatch.setattr(hooks, "MAX_RESULTS", 3)
+    monkeypatch.setattr(hooks, "MAX_READ_PAGES", 2)
+    rows = [{"id": f"m-{i}", "memory": f"text {i}"} for i in range(10)] + ["junk", {"id": ""}]
+    monkeypatch.setattr(mem0.Memory, "get_all", lambda self, **kw: {"results": rows})
+    make(Memory).get_all(filters={"user_id": USER})
+    pages = [e for e in producer.events if e["kind"] == "memory.read"]
+    assert [p["page"] for p in pages] == [{"index": 0, "count": 4}, {"index": 1, "count": 4}]
+    assert {p["total_results"] for p in pages} == {10} and len({p["op_id"] for p in pages}) == 1
+    assert [r["rank"] for p in pages for r in p["results"]] == [1, 2, 3, 4, 5, 6]
