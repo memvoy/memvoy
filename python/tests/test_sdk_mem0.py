@@ -44,6 +44,7 @@ ENVELOPE = json.loads((ROOT / "testdata/schemas/batch/valid-heartbeat.json").rea
 
 class FakeProducer:
     id = "01JF3Q8M2N4P6R8T0V2X4Z6B8D"
+    access = None  # no F2 rules: the guard records nothing
 
     def __init__(self) -> None:
         self.events: list[dict] = []
@@ -98,6 +99,7 @@ def make(cls):
     m = cls.__new__(cls)  # skip Mem0's __init__ (it builds real LLM, embedder and DB clients)
     m.config = config()
     m.custom_instructions = None
+    m.vector_store = types.SimpleNamespace(search=lambda *a, **kw: [])  # add wraps its search (F2)
     return m
 
 

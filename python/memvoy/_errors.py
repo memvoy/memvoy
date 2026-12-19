@@ -4,7 +4,12 @@ from __future__ import annotations
 
 
 class MemvoyError(Exception):
-    """Base class for SDK errors. Never raised into the caller's store call."""
+    """Base class for SDK errors. Never raised into the caller's store call (except AddGuardError)."""
+
+
+class AddGuardError(MemvoyError, PermissionError):
+    """The one SDK error raised into a store call: Mem0's add cannot be guarded while blocking enforces
+    (F2), so it is refused before Mem0 runs. Its vector store's `search` could not be wrapped."""
 
 
 class InvalidHashKeyError(MemvoyError, ValueError):

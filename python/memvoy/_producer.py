@@ -82,10 +82,10 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
-from . import _capabilities, _config, _context, _schema_fields, _text
+from . import _access, _capabilities, _config, _context, _schema_fields, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
-from ._spill import MB, SeqSet, SpillFile, destination, encode_frame, find_orphan
+from ._spill import MB, SeqSet, SpillFile, destination, encode_frame, ensure_dir, find_orphan
 from ._ulid import new_ulid
 from ._version import SDK_NAME
 
@@ -245,11 +245,21 @@ class HttpTransport:
         then fails with RequestDeadlineError (a TimeoutError)."""
         return self._request("POST", self._path, body, self._headers, until, MAX_RESPONSE_BYTES)
 
-    def get(self, path: str, until: float | None = None, etag: str | None = None) -> Response:
-        """GET `path` under the endpoint's base path, like `post` (the collector's capabilities);
-        `etag` goes in If-None-Match."""
-        headers = self._get_headers if etag is None else {**self._get_headers, "If-None-Match": etag}
-        return self._request("GET", self._base + path, None, headers, until, _capabilities.MAX_BYTES)
+    def get(
+        self,
+        path: str,
+        until: float | None = None,
+        etag: str | None = None,
+        extra: dict[str, str] | None = None,
+        max_bytes: int = _capabilities.MAX_BYTES,
+    ) -> Response:
+        """GET `path` under the endpoint's base path, like `post` (the collector's capabilities, the
+        access rules); `etag` goes in If-None-Match, `extra` are more headers. At most `max_bytes` of the
+        body are read (a longer one closes the connection)."""
+        headers = {**self._get_headers, **(extra or {})}
+        if etag is not None:
+            headers["If-None-Match"] = etag
+        return self._request("GET", self._base + path, None, headers, until, max_bytes)
 
     def _request(
         self,
@@ -458,6 +468,12 @@ class Producer:
         # Until the collector says it accepts v2 (capabilities), batches go out as v1 (`choose`).
         self._schema_version = 1
         self._omitter.plan = _capabilities.V1
+        # F2 access rules (an agent's producer): the last document on disk now, fetched every 60 s.
+        self.access: _access.State | None = None
+        self._rules_due = 0.0  # time.monotonic() of the next rules fetch
+        if kind == "sdk" and settings.token is not None:
+            path = os.path.join(settings.spill_dir, f"access-{destination(settings.token)}.json")
+            self.access = _access.State(path, settings.hasher.kid, settings.access_enforce, clock)
         self._caps_due = 0.0  # time.monotonic() of the next capabilities fetch (0: before the next send)
         self._caps_at = -CAPS_FRESH_S  # time.monotonic() of the last fetch that got an answer
         self._caps_logged: set[str] = set()
@@ -637,6 +653,7 @@ class Producer:
             "unsupported": self.unsupported,
             "held": sum(f.count for f in self._held.values()),  # own and adopted held files
             "held_code": self.held_code,
+            **({"access": self.access.status()} if self.access is not None else {}),
         }
 
     # ---- sender thread ---------------------------------------------------------------------------
@@ -670,7 +687,45 @@ class Producer:
             self._clean = clean
             self._done.notify_all()
 
+    def _fetch_rules(self) -> None:
+        """GET the access rules (sender thread) at start and every 60 s, with ETag/304 and the kinds this
+        SDK enforces. A failure keeps the last document; nothing here holds back the event stream."""
+        access = self.access
+        assert access is not None
+        now = time.monotonic()
+        self._rules_due = now + _access.REFRESH_S
+        if self._transport is None:
+            self._transport = HttpTransport(self._settings, user_agent=self._sdk)
+        kinds = {_access.KINDS_HEADER: ",".join(_access.ENFORCED_KINDS)}
+        try:
+            resp = self._transport.get(_access.PATH, None, access.etag, kinds, _access.MAX_BYTES + 1)
+        except (OSError, http.client.HTTPException) as exc:
+            self._log_once(
+                "rules_net", "memvoy: access rules not fetched (%s); keeping the last", type(exc).__name__
+            )
+            return
+        if resp.status == 304:
+            access.confirm()
+        elif resp.status == 200 and len(resp.body) <= _access.MAX_BYTES:
+            etag = resp.etag if resp.etag is not None and _ETAG.fullmatch(resp.etag) else None
+            with suppress(OSError):
+                ensure_dir(self._settings.spill_dir)
+            access.accept(resp.body, etag)
+        elif resp.status == 200:
+            self._log_once("rules_size", "memvoy: access rules over 8 MiB refused; keeping the last rules")
+        else:
+            retry = parse_retry_after(resp.retry_after) if resp.status in (429, 503) else None
+            if retry is not None:
+                self._rules_due = now + min(retry, _capabilities.REFRESH_S)
+            self._log_once(
+                f"rules_{resp.status}",
+                "memvoy: access rules unavailable (status %d); keeping the last rules",
+                resp.status,
+            )
+
     def _step(self) -> None:
+        if self.access is not None and time.monotonic() >= self._rules_due:
+            self._fetch_rules()
         now_wall = self._clock()
         if now_wall - self._last_tick > FREEZE_S + self._flush_s:
             self._last_tick = now_wall
