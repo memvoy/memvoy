@@ -55,6 +55,11 @@ class Collector:
         self.caps_script: list[tuple[int, bytes]] = []
         self.gets: list[str] = []  # paths of GET requests, in order
         self.if_none_match: list[str | None] = []  # per GET
+        # GET /v1/access/rules (F2), kept apart from the capabilities GETs above: `rules` is the body
+        # (None: 404), `rules_script` the next statuses/bodies; each request's headers in `rule_gets`.
+        self.rules: bytes | None = None
+        self.rules_script: list[tuple[int, bytes]] = []
+        self.rule_gets: list[dict[str, str]] = []
         self.log: list[str] = []  # "GET" or "POST", in order
         self.batches: list[dict] = []
         self.headers: list[dict[str, str]] = []
@@ -68,6 +73,9 @@ class Collector:
             protocol_version = "HTTP/1.1"
 
             def do_GET(self) -> None:  # noqa: N802 - http.server API
+                if self.path == "/v1/access/rules":
+                    self.rules()
+                    return
                 with collector.cond:
                     collector.gets.append(self.path)
                     collector.log.append("GET")
@@ -78,6 +86,27 @@ class Collector:
                     else:
                         status, body = 404, b'{"error":"not_found"}'
                     collector.if_none_match.append(self.headers.get("If-None-Match"))
+                    collector.cond.notify_all()
+                etag = f'"{zlib.crc32(body)}"'
+                if status == 200 and self.headers.get("If-None-Match") == etag:
+                    status, body = 304, b""
+                self.send_response(status)
+                if status in (200, 304):
+                    self.send_header("ETag", etag)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def rules(self) -> None:
+                with collector.cond:
+                    collector.rule_gets.append(dict(self.headers))
+                    if collector.rules_script:
+                        status, body = collector.rules_script.pop(0)
+                    elif collector.rules is not None:
+                        status, body = 200, collector.rules
+                    else:
+                        status, body = 404, b'{"error":"not_found"}'
                     collector.cond.notify_all()
                 etag = f'"{zlib.crc32(body)}"'
                 if status == 200 and self.headers.get("If-None-Match") == etag:
@@ -670,7 +699,7 @@ def test_after_the_v1_fallback_a_collector_that_still_lists_v2_gets_v2_again(col
     p = started(make(collector))
     p.capture(dict(PAGED))
     collector.wait_for(lambda bs: len(bs) == 2)
-    time.sleep(0.4)
+    time.sleep(0.8)  # past the refresh (0.3 s) with room for a loaded host
     p.capture(dict(PAGED))
     collector.wait_for(lambda bs: len(bs) == 3)
     assert [(b["_status"], b["schema_version"]) for b in collector.batches] == [(400, 2), (202, 1), (202, 2)]
@@ -885,7 +914,7 @@ def test_no_tls_or_hostname_work_on_the_caller_thread(monkeypatch):
     assert p is not None
     try:
         p.capture(event())
-        assert threads == []
+        assert threading.current_thread().name not in threads  # the sender may already connect (F2 rules)
         eventually(lambda: len(threads) >= 2)
         assert set(threads) == {"memvoy-sender"}
     finally:

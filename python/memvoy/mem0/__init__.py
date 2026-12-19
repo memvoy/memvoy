@@ -18,7 +18,7 @@ from typing import Any
 
 import mem0  # type: ignore[import-untyped]  # Mem0 ships no type information
 
-from .. import _context, _events, _storeref
+from .. import _access, _config, _context, _events, _producer, _storeref
 from .._config import Settings
 from .._errors import HashInputError
 from .._keys import Hasher
@@ -209,11 +209,14 @@ def _read(
     filters: object = None,
     top_k: object = None,
     reranked: bool | None = None,
-) -> None:
+    read_user: object = None,
+) -> set[int] | None:
+    """Record the read and guard it (F2, `_access`): returns the indexes of `results` the agent must not
+    get (an enforce verdict), or None when capture is off. `read_user`: the read's user_id filter."""
     scope_values = {k: _entity(v) for k, v in scope_values.items()}
     current = _active(scope_values)
     if current is None:
-        return
+        return None
     settings, hasher = current
     event: dict[str, object] = {
         "kind": "memory.read",
@@ -234,17 +237,25 @@ def _read(
         event["reranked"] = reranked
     items = results if isinstance(results, list) else []
     recorded: list[tuple[dict[str, object], object]] = []  # (result entry, its text)
+    entries: dict[int, dict[str, object]] = {}  # item index -> its recorded entry
+    seen: list[_access.Result] = []  # every result, as the guard sees it
     past = 0  # results past the last page that can be sent: counted, not recorded
     for i, item in enumerate(items):
-        if not isinstance(item, dict):
-            continue
-        if len(recorded) == MAX_RESULTS * MAX_READ_PAGES:
-            past = sum(1 for x in items[i:] if isinstance(x, dict) and _events.native_value(x.get("id")))
-            break
-        native_id = _events.native(hasher, item.get("id"))
+        native_id = _events.native(hasher, item.get("id")) if isinstance(item, dict) else None
+        user = item.get("user_id") if isinstance(item, dict) else None
+        seen.append(
+            _access.Result(
+                native_id["h"] if native_id else None, user.strip() if isinstance(user, str) else None
+            )
+        )
         if native_id is None:
             continue
+        if len(recorded) == MAX_RESULTS * MAX_READ_PAGES:
+            past += 1
+            continue
+        assert isinstance(item, dict)
         entry: dict[str, object] = {"native_id": native_id, "rank": i + 1}
+        entries[i] = entry
         score = _score(item.get("score"))
         if score is not None:
             entry["score"] = score
@@ -260,6 +271,7 @@ def _read(
         if details:
             entry["score_details"] = details
         recorded.append((entry, item.get("memory")))
+    drop = _guard(settings, hasher, read_user, seen, entries)
     # Results past MAX_READ_PAGES pages count in total_results but are not sent: their pages are missing,
     # a gap in that read, never a smaller read (specs/m02-ledger-formats.md §10).
     total = len(recorded) + past
@@ -281,6 +293,65 @@ def _read(
             framework="mem0" if scope_values.get("run_id") is not None else "none",
             text=text,
         )
+    return drop
+
+
+def _guard(
+    settings: Settings,
+    hasher: Hasher,
+    read_user: object,
+    seen: list[_access.Result],
+    entries: dict[int, dict[str, object]],
+) -> set[int]:
+    """The F2 guard (`_access`) on this read: each verdict goes on its recorded result (`blocked`); the
+    indexes of results with an enforce verdict are returned, for the hook to leave out."""
+    producer = _producer.get(settings)
+    access = producer.access if producer is not None else None
+    if access is None:
+        return set()
+    user = read_user.strip() if isinstance(read_user, str) else None
+    drop: set[int] = set()
+    for i, verdict in enumerate(access.index.check(user, seen, hasher.native)):
+        if verdict is None:
+            continue
+        if i in entries:
+            entries[i]["blocked"] = verdict.wire()
+        if verdict.mode == "enforce":
+            drop.add(i)
+    return drop
+
+
+ALL = frozenset({-1})  # every result: the guard failed while a rule enforces (fail closed)
+
+
+def _enforcing() -> bool:
+    """Whether a guard failure must drop every result: blocking is required, or some rule enforces."""
+    if _config.current().access_enforce:
+        return True
+    return any(p.access is not None and p.access.index.enforcing for p in _producer.producers())
+
+
+def _guarded(fn: Any, *args: Any) -> set[int] | frozenset[int] | None:
+    ok, drop = _events.attempt(fn, *args)
+    if ok:
+        return drop  # type: ignore[no-any-return]
+    return ALL if _enforcing() else None
+
+
+def _drop(result: Any, drop: set[int] | frozenset[int] | None, single: bool = False) -> Any:
+    """`result` without the results at `drop` (the guard's enforce verdicts)."""
+    if not drop:
+        return result
+    if single:
+        return None  # get(): as for a memory that is not there
+    items = _results(result)
+    if not isinstance(items, list):
+        return result
+    kept = [] if drop is ALL else [item for i, item in enumerate(items) if i not in drop]
+    if isinstance(result, dict):
+        result["results"] = kept
+        return result
+    return kept
 
 
 def _filter_scope(filters: object) -> dict[str, object]:
@@ -301,6 +372,8 @@ def _strip_details(result: object) -> None:
 
 
 def _results(result: object) -> object:
+    if isinstance(result, list):  # Mem0 before {"results": ...}
+        return result
     return result.get("results") if isinstance(result, dict) else None
 
 
@@ -330,9 +403,9 @@ def _after_add(
     )
 
 
-def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> None:
+def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> set[int] | None:
     filters = kw.get("filters")
-    _read(
+    return _read(
         m,
         "search",
         scope_values=_filter_scope(filters),
@@ -342,22 +415,27 @@ def _after_search(m: Any, query: object, kw: dict[str, Any], result: object) -> 
         top_k=kw.get("top_k", 20),
         # Mem0 reranks only with a configured reranker (and silently falls back if it raises).
         reranked=bool(kw.get("rerank", False)) and getattr(m, "reranker", None) is not None,
+        read_user=_filter_scope(filters).get("user_id"),
     )
 
 
-def _after_get(m: Any, result: object) -> None:
-    _read(m, "get", scope_values=_item_scope(result), results=[result] if isinstance(result, dict) else [])
+def _after_get(m: Any, result: object) -> set[int] | None:
+    # Not scoped to a user (the owner rule does not apply); the other rules do.
+    return _read(
+        m, "get", scope_values=_item_scope(result), results=[result] if isinstance(result, dict) else []
+    )
 
 
-def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> None:
+def _after_get_all(m: Any, kw: dict[str, Any], result: object) -> set[int] | None:
     filters = kw.get("filters")
-    _read(
+    return _read(
         m,
         "get_all",
         scope_values=_filter_scope(filters),
         results=_results(result),
         filters=filters,
         top_k=kw.get("top_k", 20),
+        read_user=_filter_scope(filters).get("user_id"),
     )
 
 
@@ -418,19 +496,19 @@ class Memory(mem0.Memory):  # type: ignore[misc]  # Mem0 ships no type informati
     def search(self, query: Any, *args: Any, **kwargs: Any) -> Any:
         call, asked = _search_kwargs(kwargs)
         result = super().search(query, *args, **call)
-        _events.safe(_after_search, self, query, kwargs, result)
+        result = _drop(result, _guarded(_after_search, self, query, kwargs, result))
         if not asked:
             _strip_details(result)
         return result
 
     def get(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
         result = super().get(memory_id, *args, **kwargs)
-        _events.safe(_after_get, self, result)
+        result = _drop(result, _guarded(_after_get, self, result), single=True)
         return result
 
     def get_all(self, *args: Any, **kwargs: Any) -> Any:
         result = super().get_all(*args, **kwargs)
-        _events.safe(_after_get_all, self, kwargs, result)
+        result = _drop(result, _guarded(_after_get_all, self, kwargs, result))
         return result
 
     def update(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
@@ -487,19 +565,19 @@ class AsyncMemory(mem0.AsyncMemory):  # type: ignore[misc]  # Mem0 ships no type
     async def search(self, query: Any, *args: Any, **kwargs: Any) -> Any:
         call, asked = _search_kwargs(kwargs)
         result = await super().search(query, *args, **call)
-        _events.safe(_after_search, self, query, kwargs, result)
+        result = _drop(result, _guarded(_after_search, self, query, kwargs, result))
         if not asked:
             _strip_details(result)
         return result
 
     async def get(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:
         result = await super().get(memory_id, *args, **kwargs)
-        _events.safe(_after_get, self, result)
+        result = _drop(result, _guarded(_after_get, self, result), single=True)
         return result
 
     async def get_all(self, *args: Any, **kwargs: Any) -> Any:
         result = await super().get_all(*args, **kwargs)
-        _events.safe(_after_get_all, self, kwargs, result)
+        result = _drop(result, _guarded(_after_get_all, self, kwargs, result))
         return result
 
     async def update(self, memory_id: Any, *args: Any, **kwargs: Any) -> Any:

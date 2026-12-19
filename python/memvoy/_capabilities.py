@@ -162,7 +162,6 @@ class Omitter:
     def __init__(self) -> None:
         self.plan = EMPTY
         self._logged: set[tuple[str, str]] = set()
-        self._logged_unhashed = False
 
     def apply(self, events: list[tuple[int, bytes]]) -> Applied:
         p = self.plan
@@ -186,14 +185,22 @@ class Omitter:
             kept.append((seq, raw))
             drop = p.omit.get(kind)
             present = [f for f in drop if f in doc] if drop else []
-            unhashed = p.v1_reads and kind == "memory.read" and _drop_unhashed(doc)
-            if unhashed and not self._logged_unhashed:
-                self._logged_unhashed = True
+            unhashed = verdicts = False
+            if p.v1_reads and kind == "memory.read":
+                unhashed, verdicts = _v1_read(doc)
+            if unhashed and ("v1", "unhashed") not in self._logged:
+                self._logged.add(("v1", "unhashed"))
                 logger.warning(
                     "memvoy: the collector accepts only schema v1; sending memory.read without results "
                     "whose store returned no text (no content_hash)"
                 )
-            if not present and not unhashed:
+            if verdicts and ("v1", "blocked") not in self._logged:
+                self._logged.add(("v1", "blocked"))
+                logger.warning(
+                    "memvoy: the collector accepts only schema v1; access verdicts (blocked) are not "
+                    "recorded on memory.read results"
+                )
+            if not present and not unhashed and not verdicts:
                 out.append((seq, raw))
                 continue
             for name in present:
@@ -210,14 +217,17 @@ class Omitter:
         return Applied(out, kept, held, lacks)
 
 
-def _drop_unhashed(doc: dict[str, object]) -> bool:
-    """v1: a memory.read result must have a content_hash. Leaves out those without (the store returned
-    no text); True when any was."""
+def _v1_read(doc: dict[str, object]) -> tuple[bool, bool]:
+    """A memory.read as v1 can record it: a result must have a content_hash (else the store returned no
+    text: left out), and has no `blocked` (F2 verdicts, v2 only: removed). Returns (a result was left
+    out, a verdict was removed)."""
     results = doc.get("results")
     if not isinstance(results, list):
-        return False
+        return False, False
     kept = [r for r in results if not isinstance(r, dict) or "content_hash" in r]
-    if len(kept) == len(results):
-        return False
+    verdicts = False
+    for r in kept:
+        if isinstance(r, dict) and r.pop("blocked", None) is not None:
+            verdicts = True
     doc["results"] = kept
-    return True
+    return len(kept) != len(results), verdicts

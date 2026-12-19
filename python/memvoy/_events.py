@@ -137,6 +137,20 @@ def safe(fn: Callable[..., None], *args: Any, **kwargs: Any) -> None:
             logger.warning("memvoy: capture failed (%s); further failures are counted only", error_class(exc))
 
 
+def attempt(fn: Callable[..., Any], *args: Any, **kwargs: Any) -> tuple[bool, Any]:
+    """Like `safe`, and returns (True, fn's value), or (False, None) when it failed."""
+    global failures, _warned_failure
+    try:
+        return True, fn(*args, **kwargs)
+    except Exception as exc:  # noqa: BLE001 - SDK boundary: capture must never break the caller
+        with _failures_lock:
+            failures += 1
+            warn, _warned_failure = not _warned_failure, True
+        if warn:
+            logger.warning("memvoy: capture failed (%s); further failures are counted only", error_class(exc))
+        return False, None
+
+
 def active(call_agent: str | None = None) -> tuple[Settings, Hasher] | None:
     """Settings and hasher for an event of the current agent when the SDK is enabled; None means pure
     pass-through. `call_agent` is the store call's agent argument (design 9.2 "store_arg").

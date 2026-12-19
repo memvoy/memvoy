@@ -44,6 +44,7 @@ ENVELOPE = json.loads((ROOT / "testdata/schemas/batch/valid-heartbeat.json").rea
 
 class FakeProducer:
     id = "01JF3Q8M2N4P6R8T0V2X4Z6B8D"
+    access = None  # no F2 rules: the guard records nothing
 
     def __init__(self) -> None:
         self.events: list[dict] = []
