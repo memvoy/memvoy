@@ -259,13 +259,25 @@ class Mem0PlatformConnector(Connector):
         )
 
     def probe(
-        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]] = ()
+        self,
+        memory_ids: Iterable[str],
+        scopes: Iterable[Mapping[str, str]] = (),
+        sides: Iterable[str] | None = None,
     ) -> dict[str, probe_mod.SideProbe]:
         """Hosted side copies cannot be counted through the API: every one is `not_checkable`, so a
         receipt never calls them verified. The memories themselves are read with `get`."""
         probe_mod.memory_ids(memory_ids)
         probe_mod.subject_scopes(scopes)
-        return probe_mod.not_checkable()
+        return probe_mod.not_checkable(probe_mod.side_names(sides))
+
+    def subject_values(
+        self,
+        sides: Iterable[str] | None = None,
+        max_rows: int = probe_mod.MAX_ROWS,
+        max_values: int = probe_mod.MAX_VALUES,
+    ) -> dict[str, probe_mod.SideValues]:
+        """Hosted side copies cannot be read: every one is `not_checkable`."""
+        return {side: probe_mod.SideValues(side, "not_checkable") for side in probe_mod.side_names(sides)}
 
     # ---- API -----------------------------------------------------------------------------------
 

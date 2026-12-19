@@ -191,22 +191,54 @@ class Mem0PgvectorConnector(Connector):
         )
 
     def probe(
-        self, memory_ids: Iterable[str], scopes: Iterable[Mapping[str, str]] = ()
+        self,
+        memory_ids: Iterable[str],
+        scopes: Iterable[Mapping[str, str]] = (),
+        sides: Iterable[str] | None = None,
     ) -> dict[str, probe_mod.SideProbe]:
         """What is left of `memory_ids` (collection UUIDs, side prefixes stripped) and of the subject
         `scopes` in each side copy (`memvoy_connectors.mem0_probe`), read-only. The memories themselves
-        are read with `get_many`. Bad inputs raise; a side copy that cannot be read is its error class."""
+        are read with `get_many`. `sides` limits the probe to those side copies (default: all), so each
+        can be probed with its own scopes. Bad inputs raise; a side copy that cannot be read is its error
+        class."""
         ids, subject = probe_mod.memory_ids(memory_ids), probe_mod.subject_scopes(scopes)
+        wanted = probe_mod.side_names(sides)
         path = self._history_path()
-        return {
-            side_mod.ENTITIES: probe_mod.guard(side_mod.ENTITIES, lambda: self._probe_entities(ids, subject)),
-            side_mod.HISTORY: probe_mod.guard(
-                side_mod.HISTORY, lambda: probe_mod.probe_file(path, side_mod.HISTORY, ids, subject)
-            ),
-            side_mod.MESSAGES: probe_mod.guard(
-                side_mod.MESSAGES, lambda: probe_mod.probe_file(path, side_mod.MESSAGES, ids, subject)
-            ),
+        runs = {
+            side_mod.ENTITIES: lambda: self._probe_entities(ids, subject),
+            side_mod.HISTORY: lambda: probe_mod.probe_file(path, side_mod.HISTORY, ids, subject),
+            side_mod.MESSAGES: lambda: probe_mod.probe_file(path, side_mod.MESSAGES, ids, subject),
         }
+        return {side: probe_mod.guard(side, runs[side]) for side in wanted}
+
+    def subject_values(
+        self,
+        sides: Iterable[str] | None = None,
+        max_rows: int = probe_mod.MAX_ROWS,
+        max_values: int = probe_mod.MAX_VALUES,
+    ) -> dict[str, probe_mod.SideValues]:
+        """The distinct subject-scope values each side copy holds, per key its selection reads
+        (`mem0_probe.SideValues`), read-only: verify resolves an erasure's keyed hashes against them
+        (plan and prove PP4b). Plaintext: never log or return the values."""
+        wanted = probe_mod.side_names(sides)
+        path = self._history_path()
+        runs = {
+            side_mod.ENTITIES: lambda: self._entity_values(max_rows, max_values),
+            side_mod.HISTORY: lambda: probe_mod.file_values(path, side_mod.HISTORY, max_rows, max_values),
+            side_mod.MESSAGES: lambda: probe_mod.file_values(path, side_mod.MESSAGES, max_rows, max_values),
+        }
+        return {side: probe_mod.guard_values(side, runs[side]) for side in wanted}
+
+    def _entity_values(self, max_rows: int, max_values: int) -> probe_mod.SideValues:
+        collection = _storeref.collection_name(self.config, "pgvector")
+        try:
+            conn = self._connection()
+            with conn.transaction(), conn.cursor() as cur:
+                cur.execute(f"SET LOCAL statement_timeout = {STATEMENT_TIMEOUT_MS}")
+                return probe_mod.entity_values(cur, collection, max_rows, max_values)
+        except Exception:
+            self.close()  # a broken connection is replaced on the next call
+            raise
 
     def _probe_entities(self, ids: list[str], subject: list[dict[str, str]]) -> probe_mod.SideProbe:
         collection = _storeref.collection_name(self.config, "pgvector")
