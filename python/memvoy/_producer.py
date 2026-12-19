@@ -1169,11 +1169,16 @@ class Producer:
         code = error_code(body)
         if code == "unsupported_schema_version":
             logger.warning("memvoy: collector does not accept schema version %d", self._schema_version)
-            self._caps_due = 0.0
-            if self._schema_version != 1:  # e.g. a collector rolled back: v1 at once, as to an unknown one
+            if self._schema_version != 1:
+                # A collector rolled back, or one stale node of a rolling deploy: v1 at once (as to an
+                # unknown collector), and a full capabilities fetch (no If-None-Match, or a 304 would keep
+                # v1 for good) once the refresh interval has passed, so the v1 resend goes out first.
                 self._schema_version, self._omitter.plan = 1, _capabilities.V1
+                self._caps_etag = None
+                self._caps_due = time.monotonic() + _capabilities.REFRESH_S
                 self._retry_later(batch, None)
             else:
+                self._caps_due = 0.0
                 self._retry_later(batch, None, delay=self._schema_retry_s)
             return
         self.last_reject = code if code in REJECT_CODES else "unknown"
@@ -1355,9 +1360,10 @@ class Producer:
             return False
 
     def _fetch_capabilities(self, transport: HttpTransport, until: float | None) -> None:
-        """Ask the collector what it accepts (sender thread). A network error propagates: the send
-        fails as it would have. A 404 (a collector older than the endpoint) means unknown: nothing is
-        left out. Any other answer keeps the current plan and asks again later."""
+        """Ask the collector what it accepts (sender thread) and choose the schema version to send
+        (`_capabilities.choose`). A network error propagates: the send fails as it would have. A 404 (a
+        collector older than the endpoint, so older than v2) means v1, with v2-only content left out.
+        Any other answer keeps the current version and plan and asks again later."""
         resp = transport.get(_capabilities.PATH, until, self._caps_etag)
         now = time.monotonic()
         if resp.status in (200, 304, 404):

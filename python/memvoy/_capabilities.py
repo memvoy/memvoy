@@ -162,6 +162,7 @@ class Omitter:
     def __init__(self) -> None:
         self.plan = EMPTY
         self._logged: set[tuple[str, str]] = set()
+        self._logged_unhashed = False
 
     def apply(self, events: list[tuple[int, bytes]]) -> Applied:
         p = self.plan
@@ -186,6 +187,12 @@ class Omitter:
             drop = p.omit.get(kind)
             present = [f for f in drop if f in doc] if drop else []
             unhashed = p.v1_reads and kind == "memory.read" and _drop_unhashed(doc)
+            if unhashed and not self._logged_unhashed:
+                self._logged_unhashed = True
+                logger.warning(
+                    "memvoy: the collector accepts only schema v1; sending memory.read without results "
+                    "whose store returned no text (no content_hash)"
+                )
             if not present and not unhashed:
                 out.append((seq, raw))
                 continue

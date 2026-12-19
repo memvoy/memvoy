@@ -632,7 +632,7 @@ def test_capabilities_choose_the_schema_version():
 
 
 @pytest.mark.parametrize("versions", [(1, 2), (1,), None], ids=["v2", "v1", "unknown"])
-def test_a_paged_read_goes_as_v2_or_as_a_v1_read_it_can_record(collector, started, versions):
+def test_a_paged_read_goes_as_v2_or_as_a_v1_read_it_can_record(collector, started, versions, caplog):
     if versions is not None:
         collector.capabilities = caps(versions=versions)
     p = started(make(collector))
@@ -643,8 +643,9 @@ def test_a_paged_read_goes_as_v2_or_as_a_v1_read_it_can_record(collector, starte
     if versions == (1, 2):
         assert batch["schema_version"] == 2 and sent == dict(PAGED, seq=0)
         BATCH_V2.validate({k: v for k, v in batch.items() if k != "_status"})
-    else:  # v1: no page fields, and the result whose store returned no text is left out
+    else:  # v1: no page fields, and the result whose store returned no text is left out (logged once)
         assert batch["schema_version"] == 1 and "page" not in sent and "total_results" not in sent
+        assert caplog.text.count("whose store returned no text") == 1
         assert [r["rank"] for r in sent["results"]] == [1001] and sent["op_id"] == PAGED["op_id"]
         BATCH.validate({k: v for k, v in batch.items() if k != "_status"})
     assert p.status()["held"] == 0 and p.flush(2.0)
@@ -658,6 +659,23 @@ def test_unsupported_schema_version_after_v2_falls_back_to_v1_at_once(collector,
     collector.wait_for(lambda bs: len(bs) == 2)
     assert [(b["_status"], b["schema_version"]) for b in collector.batches] == [(400, 2), (202, 1)]
     assert "does not accept schema version 2" in caplog.text
+
+
+def test_after_the_v1_fallback_a_collector_that_still_lists_v2_gets_v2_again(collector, started, monkeypatch):
+    """Review #143: one stale node refusing v2 must not keep the process on v1 for good. The fallback
+    drops the ETag, so the refresh is a full fetch and the version is chosen again."""
+    monkeypatch.setattr(_capabilities, "REFRESH_S", 0.3)
+    collector.capabilities = caps(versions=(1, 2))
+    collector.script.append((400, {}, b'{"error":"unsupported_schema_version"}'))
+    p = started(make(collector))
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 2)
+    time.sleep(0.4)
+    p.capture(dict(PAGED))
+    collector.wait_for(lambda bs: len(bs) == 3)
+    assert [(b["_status"], b["schema_version"]) for b in collector.batches] == [(400, 2), (202, 1), (202, 2)]
+    assert collector.if_none_match[-1] is None  # a full fetch: a 304 would have kept v1
+    assert "page" in collector.batches[-1]["events"][0]
 
 
 def test_400_unsupported_schema_version_keeps_and_retries(collector, started):
