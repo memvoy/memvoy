@@ -65,7 +65,7 @@ def fake(monkeypatch, tmp_path):
     producer = FakeProducer()
     producer.shutdown = lambda timeout=None: producer.events.append({"_shutdown": timeout})
     monkeypatch.setattr(_producer, "get", lambda settings: producer)
-    monkeypatch.setattr(_producer, "current", lambda: producer)
+    monkeypatch.setattr(_producer, "shutdown_all", lambda timeout=None: producer.shutdown(timeout))
     _events._seen_runs.clear()
     yield producer
     _config.reset_for_tests()

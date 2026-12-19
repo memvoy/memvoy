@@ -41,8 +41,14 @@ When the collector is healthy and the live queue is empty, the spill is replayed
 priority `spill`, then orphan spill files of dead processes are uploaded under their own producer id
 (scanned every 5 minutes). An empty batch (heartbeat) goes out when nothing was sent for `heartbeat_s`.
 
-Fork, exit and serverless (design 9.8): a forked child drops the inherited producer and makes its own on
-its first event (new producer id, empty queue, new sender thread); the parent keeps its events. At exit
+Several agent files (DECISIONS 2026-12-16 Identity Q3): one producer per file in use, each with its own
+token, hash key, sender thread and spill files, made on the first event of its agent (`get`). Exit,
+SIGTERM and `memvoy.flush()` cover all of them within one budget; status by agent: `status()`. Events
+not captured because their agent has no file and there is no default: `batch.unrouted` on every SDK
+batch (the process's cumulative count; see `count_unrouted`).
+
+Fork, exit and serverless (design 9.8): a forked child drops every inherited producer and makes its own
+on its first event (new producer id, empty queue, new sender thread); the parent keeps its events. At exit
 the queue is sent for up to MEMVOY_SHUTDOWN_MS, the rest goes to the spill file, and `close(final_seq)`
 is sent only when nothing is left unsent. `flush()` sends the queue now and waits until every event is
 accepted. A wall-clock jump of more than 30 s between two sender steps (a frozen Lambda) restarts the
@@ -76,7 +82,7 @@ from urllib.parse import urlsplit
 import orjson
 import zstandard
 
-from . import _capabilities, _context, _text
+from . import _capabilities, _config, _context, _text
 from ._config import Settings
 from ._errors import InvalidEventError, RequestDeadlineError, SpillCorruptError, SpillFullError
 from ._spill import MB, SeqSet, SpillFile, destination, encode_frame, find_orphan
@@ -361,8 +367,9 @@ class _Part:
 
 
 class Producer:
-    """One per process for the SDK (a forked child gets its own, #26), one per connector instance in the
-    data plane (`memvoy_connectors.Emitter`). Thread-safe `capture`; one sender thread."""
+    """One per agent file in use (else one) per process for the SDK (a forked child gets its own, #26),
+    one per connector instance in the data plane (`memvoy_connectors.Emitter`). Thread-safe `capture`;
+    one sender thread."""
 
     def __init__(
         self,
@@ -531,16 +538,7 @@ class Producer:
     def flush(self, timeout: float = 0.5) -> bool:
         """Send what is queued now and wait up to `timeout` s. True when every event captured so far
         is accepted by the collector (or reported dropped, and that report accepted)."""
-        end = time.monotonic() + max(0.0, timeout)
-        with self._lock:
-            self._hurry += 1
-        self._wake.set()
-        try:
-            with self._done:
-                return self._done.wait_for(self._all_accepted, max(0.0, end - time.monotonic()))
-        finally:
-            with self._lock:
-                self._hurry -= 1
+        return _flush([self], timeout)
 
     def replay_orphans(self, timeout: float) -> bool:
         """Look for orphan spill files at once and replay them (at the usual replay rate) for up to
@@ -565,28 +563,7 @@ class Producer:
     def shutdown(self, timeout: float | None = None) -> None:
         """Stop capture; send the queue for up to `timeout` s (default MEMVOY_SHUTDOWN_MS), write the
         rest to the spill file, and send close(final_seq) if nothing is left unsent. Idempotent."""
-        budget = self._settings.shutdown_ms / 1000.0 if timeout is None else max(0.0, timeout)
-        thread = self._thread
-        with self._lock:
-            first = not self._closing
-            if first:
-                self._deadline = time.monotonic() + budget
-                self._closing = True
-        if thread is None or thread is threading.current_thread():
-            return
-        if first:
-            self._stop.set()  # ends an error pause; the sender drains before it stops
-            self._wake.set()
-        thread.join(max(0.0, self._deadline - time.monotonic()))
-        if thread.is_alive():
-            transport = self._transport
-            if transport is not None:
-                transport.abort()  # a request that began before shutdown, with its own 5 s deadline
-            thread.join(SPILL_GRACE_S)
-        if thread.is_alive():
-            with self._lock:
-                unsent = len(self._queue) + self._in_flight
-            logger.warning("memvoy: sender did not stop at exit; %d events neither sent nor spilled", unsent)
+        _shutdown([self], timeout)
 
     def _all_accepted(self) -> bool:
         # Called with _lock held. `_clean` is the sender's view after its last step; the rest is
@@ -817,7 +794,7 @@ class Producer:
                 own = None if self._spill is None else self._spill.path
                 with self._fd_lock:
                     found = find_orphan(
-                        self._settings.spill_dir, own, self._destination(), self._held_retry_s
+                        self._settings.spill_dir, own, self._destination(), self._held_retry_s, _siblings()
                     )
                     if found is not None and found.held:
                         # A dead process's held file, untouched for an hour: retried in a round now.
@@ -1067,6 +1044,8 @@ class Producer:
                 "priority": batch.priority,
             },
         }
+        if self.kind == "sdk" and batch.orphan_dropped is None:  # this process's count, own batches only
+            envelope["batch"]["unrouted"] = unrouted_total  # type: ignore[index]
         if batch.close:
             envelope["close"] = {"final_seq": highest}
         envelope["events"] = []  # last, so the pre-serialized events are spliced in at the end
@@ -1443,35 +1422,144 @@ def _merge(ranges: list[list[int]]) -> list[list[int]]:
     return out
 
 
+def _flush(producers: list[Producer], timeout: float) -> bool:
+    """flush() of several producers at once: all are hurried first, then waited for within one budget."""
+    end = time.monotonic() + max(0.0, timeout)
+    for p in producers:
+        with p._lock:
+            p._hurry += 1
+        p._wake.set()
+    try:
+        accepted = True
+        for p in producers:
+            with p._done:
+                accepted = p._done.wait_for(p._all_accepted, max(0.0, end - time.monotonic())) and accepted
+        return accepted
+    finally:
+        for p in producers:
+            with p._lock:
+                p._hurry -= 1
+
+
+def _shutdown(producers: list[Producer], timeout: float | None) -> None:
+    """shutdown() of several producers at once: they drain side by side within one budget (default
+    MEMVOY_SHUTDOWN_MS, the process's exit budget, not one per producer), then share one spill grace."""
+    started = time.monotonic()
+    waiting: list[tuple[Producer, threading.Thread]] = []
+    for p in producers:
+        budget = p._settings.shutdown_ms / 1000.0 if timeout is None else max(0.0, timeout)
+        thread = p._thread
+        with p._lock:
+            first = not p._closing
+            if first:
+                p._deadline = started + budget
+                p._closing = True
+        if thread is None or thread is threading.current_thread():
+            continue
+        if first:
+            p._stop.set()  # ends an error pause; the sender drains before it stops
+            p._wake.set()
+        waiting.append((p, thread))
+    for p, thread in waiting:
+        thread.join(max(0.0, p._deadline - time.monotonic()))
+    late = [(p, thread) for p, thread in waiting if thread.is_alive()]
+    for p, _ in late:
+        transport = p._transport
+        if transport is not None:
+            transport.abort()  # a request that began before shutdown, with its own 5 s deadline
+    grace_end = time.monotonic() + SPILL_GRACE_S
+    for p, thread in late:
+        thread.join(max(0.0, grace_end - time.monotonic()))
+        if thread.is_alive():
+            with p._lock:
+                unsent = len(p._queue) + p._in_flight
+            logger.warning("memvoy: sender did not stop at exit; %d events neither sent nor spilled", unsent)
+
+
+# The process's producers (Identity Q3): one per agent file in use, keyed by its (pinned) agent name, or
+# one under None for settings from the environment. Replaced whole under _create_lock, never changed in
+# place, so the hot path and the exit, signal and fork hooks read it without the lock.
 _create_lock = threading.Lock()
-_producer: Producer | None = None
+_producers: dict[str | None, Producer] = {}
 _exit_hooks = False
 
 
+def _key(settings: Settings) -> str | None:
+    return settings.agent if settings.agent_pinned else None
+
+
+def producers() -> list[Producer]:
+    """Every producer created in this process (since the last fork), in creation order."""
+    return list(_producers.values())
+
+
 def current() -> Producer | None:
-    """The process producer if one was created, without creating it."""
-    return _producer
+    """The first producer created in this process (the only one unless several agent files are in use),
+    without creating one."""
+    return next(iter(_producers.values()), None)
 
 
 def get(settings: Settings) -> Producer | None:
-    """The process producer, created and started on the first captured event (design 9.2)."""
-    global _producer
-    p = _producer
+    """The producer for `settings` (its agent file, or the environment), created and started on its
+    first captured event (design 9.2)."""
+    global _producers
+    key = _key(settings)
+    p = _producers.get(key)
     if p is not None or not settings.enabled:
         return p
     with _create_lock:
-        if _producer is None:
+        p = _producers.get(key)
+        if p is None:
             p = Producer(settings)
             p.start()
-            _producer = p
+            _producers = {**_producers, key: p}
             _install_exit_hooks(settings)
-        return _producer
+        return p
+
+
+def _siblings() -> frozenset[str]:
+    """Spill destinations of every agent file of this process: an orphan scan leaves their files for
+    their own producers, even long-unused ones (a lazy producer may not have started yet)."""
+    settings = _config.loaded()  # never loads them here, on the sender thread
+    routing = settings.routing if settings is not None else None
+    if routing is None:
+        return frozenset()
+    return frozenset(destination(s.token) for s in routing.agents.values() if s.token is not None)
+
+
+def flush_all(timeout: float = 0.5) -> bool:
+    """flush() every producer within one `timeout`; True also when there is none."""
+    return _flush(producers(), timeout)
+
+
+def shutdown_all(timeout: float | None = None) -> None:
+    """shutdown() every producer within one budget (default MEMVOY_SHUTDOWN_MS)."""
+    _shutdown(producers(), timeout)
+
+
+def status() -> dict[str, object]:
+    """For operators: `agents` maps each producer's agent (the agent file's name, or "" for the
+    environment's) to its status(); `unrouted` counts events of agents with no agent file when there
+    is no default file (several files, no MEMVOY_AGENT): not captured, but reported (`count_unrouted`)."""
+    return {"agents": {key or "": p.status() for key, p in _producers.items()}, "unrouted": unrouted_total}
+
+
+unrouted_total = 0  # events not captured: no agent file for their agent and no default file
+
+
+def count_unrouted() -> None:
+    """An event that has no producer of its own (several agent files, no default, its agent has none):
+    not captured, but counted. Every SDK batch of this process carries the cumulative count as
+    `batch.unrouted` (ledgered on producer.batch; the platform raises a config notice; DECISIONS
+    2026-12-19, ask d35863bb A). A process none of whose events is captured has no producer to carry
+    it: a producer with no seq assigned cannot send a valid batch (seq fields are uint53)."""
+    global unrouted_total
+    with _create_lock:
+        unrouted_total += 1
 
 
 def _at_exit() -> None:
-    p = _producer
-    if p is not None:
-        p.shutdown()
+    shutdown_all()
 
 
 def _install_exit_hooks(settings: Settings) -> None:
@@ -1496,12 +1584,15 @@ def _chain_sigterm(budget: float) -> None:
     final = not callable(previous) and previous != signal.SIG_IGN  # SIG_DFL, or set outside Python
 
     def on_sigterm(signum: int, frame: types.FrameType | None) -> None:
-        p = _producer
-        # The signal may have interrupted a capture() on this thread holding the lock: then any
-        # flush would wait for it until its timeout. Skip the flush instead.
-        if p is not None and p._lock.acquire(timeout=0.05):
-            p._lock.release()
-            t = threading.Thread(target=p.shutdown if final else p.flush, args=(budget,), daemon=True)
+        # The signal may have interrupted a capture() on this thread holding a producer's lock: then
+        # its flush would wait for it until its timeout. That producer is skipped instead.
+        free: list[Producer] = []
+        for p in producers():
+            if p._lock.acquire(timeout=0.05):
+                p._lock.release()
+                free.append(p)
+        if free:
+            t = threading.Thread(target=_shutdown if final else _flush, args=(free, budget), daemon=True)
             t.start()
             t.join(budget + SPILL_GRACE_S)
         if callable(previous):
@@ -1513,7 +1604,7 @@ def _chain_sigterm(budget: float) -> None:
     signal.signal(signal.SIGTERM, on_sigterm)
 
 
-_fork = threading.local()  # per forking thread: the producer and the locks held across the fork
+_fork = threading.local()  # per forking thread: the producers and the locks held across the fork
 _abandoned: list[Producer] = []  # parents' producers in a child, never freed (see _forget_in_child)
 FORK_LOCK_TIMEOUT_S = 1.0  # a fork from a signal handler may interrupt a holder on the same thread
 
@@ -1522,12 +1613,12 @@ def _before_fork() -> None:
     held: list[threading.Lock] = []
     if _create_lock.acquire(timeout=FORK_LOCK_TIMEOUT_S):
         held.append(_create_lock)
-    p = _producer
-    if p is not None:
+    ps = producers()
+    for p in ps:
         for lock in (p._fd_lock, p._lock):  # spill fds settled; the queue not caught mid-change
             if lock.acquire(timeout=FORK_LOCK_TIMEOUT_S):
                 held.append(lock)
-    _fork.producer, _fork.held = p, held
+    _fork.producers, _fork.held = ps, held
     _register_pool_exit()
 
 
@@ -1539,20 +1630,20 @@ def _release_fork_locks() -> None:
 
 def _after_fork_in_parent() -> None:
     _release_fork_locks()
-    _fork.producer = None
+    _fork.producers = []
 
 
 def _after_fork_in_child() -> None:
-    """The child starts with no producer: its first event makes one with a new producer id, an empty
-    queue and its own sender thread (design 9.8, B1, C8)."""
-    global _producer, _create_lock
+    """The child starts with no producer: its first event for an agent makes that agent's producer with
+    a new producer id, an empty queue and its own sender thread (design 9.8, B1, C8)."""
+    global _producers, _create_lock
     _create_lock = threading.Lock()  # a holder the fork hook timed out on does not exist here
-    p = _fork.producer
-    _fork.producer = None
-    if p is not None:
+    ps = _fork.producers
+    _fork.producers = []
+    for p in ps:
         _abandoned.append(p)
         p._forget_in_child()
-    _producer = None
+    _producers = {}
     _release_fork_locks()
 
 
