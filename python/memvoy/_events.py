@@ -131,12 +131,49 @@ def safe(fn: Callable[..., None], *args: Any, **kwargs: Any) -> None:
             logger.warning("memvoy: capture failed (%s); further failures are counted only", error_class(exc))
 
 
-def active() -> tuple[Settings, Hasher] | None:
-    """Current settings and hasher when the SDK is enabled; None means pure pass-through."""
+def active(call_agent: str | None = None) -> tuple[Settings, Hasher] | None:
+    """Settings and hasher for an event of the current agent when the SDK is enabled; None means pure
+    pass-through. `call_agent` is the store call's agent argument (design 9.2 "store_arg").
+
+    With several agent files (`_config.Routing`) the agent is resolved first, since every file has its
+    own hash key: its file's settings, else the default file's; with no default the event is not
+    captured: counted (`_producer.status()["unrouted"]`, and `batch.unrouted` on every SDK batch) and
+    logged once by source, never sent under another agent's token."""
     settings = _config.current()
+    routing = settings.routing
+    if routing is not None:
+        name, source = _context.resolve_agent(call_agent, routing.name)
+        routed = routing.agents.get(name) or routing.default
+        if routed is None:
+            _unrouted(source, routing)
+            return None
+        settings = routed
     if not settings.enabled or settings.hasher is None:
         return None
     return settings, settings.hasher
+
+
+def capturing() -> bool:
+    """Whether any event can be captured (cheap: no agent resolution)."""
+    settings = _config.current()
+    return settings.enabled or settings.routing is not None
+
+
+_unrouted_logged: set[str] = set()
+
+
+def _unrouted(source: str, routing: _config.Routing) -> None:
+    with _failures_lock:
+        first = source not in _unrouted_logged
+        _unrouted_logged.add(source)
+    if first:  # the source only: the name can be a user id or an email; file names are safe
+        logger.warning(
+            "memvoy: agent name from %s has no agent file and there is no default; its events are "
+            "not captured; set MEMVOY_AGENT to one of: %s (reported once)",
+            source,
+            ", ".join(routing.agents),
+        )
+    _producer.count_unrouted()
 
 
 def emit(
@@ -201,14 +238,15 @@ def start_run(
 
 
 def _on_run_end(run: _context.Run) -> None:
-    """`run.end` for an explicit run that produced memory activity in this process."""
-    producer = _producer.current()
-    if active() is None or producer is None:
+    """`run.end` for an explicit run that produced memory activity in this process, from each producer
+    (agent file) that saw it."""
+    producers = {p.id: p for p in _producer.producers()}
+    if not producers or not capturing():
         return
     with _seen_lock:  # forget the run, so a later run with the same ref gets its own run.start
-        keys = [k for k in _seen_runs if k[0] == producer.id and k[2] == "explicit" and k[3] == run.ref]
-        ended = [(k[1], _seen_runs.pop(k)) for k in keys]
-    for agent, source in ended:
+        keys = [k for k in _seen_runs if k[0] in producers and k[2] == "explicit" and k[3] == run.ref]
+        ended = [(k[0], k[1], _seen_runs.pop(k)) for k in keys]
+    for producer_id, agent, source in ended:
         end: dict[str, object] = {"kind": "run.end", "ts": now_ts(), "agent": agent}
         if source is not None:
             end["agent_source"] = source
@@ -216,7 +254,7 @@ def _on_run_end(run: _context.Run) -> None:
         end["status"] = run.status or "unknown"
         if run.error_class and CLASS_NAME.fullmatch(run.error_class):
             end["error_class"] = run.error_class
-        producer.capture(end)
+        producers[producer_id].capture(end)
 
 
 def _run_end_listener(run: _context.Run) -> None:

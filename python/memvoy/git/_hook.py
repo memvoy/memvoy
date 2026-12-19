@@ -552,9 +552,7 @@ def run(args: Sequence[str], stream: IO[bytes]) -> None:
         try:
             flush(settings)
         finally:
-            producer = _producer.current()
-            if producer is not None:
-                producer.shutdown(SEND_BUDGET_S)
+            _producer.shutdown_all(SEND_BUDGET_S)
         return
     if fn is None:
         return
@@ -564,9 +562,7 @@ def run(args: Sequence[str], stream: IO[bytes]) -> None:
     try:
         fn(settings, settings.hasher, payload)
     finally:
-        producer = _producer.current()
-        if producer is not None:
-            producer.shutdown(SEND_BUDGET_S)
+        _producer.shutdown_all(SEND_BUDGET_S)
 
 
 def main(argv: Sequence[str] | None = None) -> int:

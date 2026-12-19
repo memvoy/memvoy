@@ -276,5 +276,18 @@
   "batch/invalid-connector-nothing-assigned.json": {"json_path": "$.producer.kind", "validator": "const"},
   "ledger/producer.batch/invalid-nothing-assigned-count.json": {"json_path": "$.count", "validator": "const"},
   "ledger/producer.batch/invalid-nothing-assigned-without-unrouted.json": {"json_path": "$", "validator": "required"},
-  "ledger/producer.batch/invalid-seq-to-alone.json": {"json_path": "$", "validator": "dependentRequired"}
+  "ledger/producer.batch/invalid-seq-to-alone.json": {"json_path": "$", "validator": "dependentRequired"},
+  "ledger/plan.create/invalid-notice-unknown-code.json": {"json_path": "$.notices[0].code", "validator": "enum"},
+  "ledger/plan.create/invalid-notice-without-side.json": {"json_path": "$.notices[0]", "validator": "required"},
+  "ledger/plan.create/invalid-notice-older-key-with-side.json": {"json_path": "$.notices[0]", "validator": "not"},
+  "ledger/plan.create/invalid-notice-messages-wrong-side.json": {"json_path": "$.notices[0].side", "validator": "const"},
+  "ledger/plan.create/invalid-notice-text.json": {"json_path": "$.notices[0]", "validator": "additionalProperties"},
+  "ledger/plan.create/invalid-notices-empty.json": {"json_path": "$.notices", "validator": "minItems"},
+  "ledger/plan.create/invalid-notices-duplicate.json": {"json_path": "$.notices", "validator": "uniqueItems"},
+  "ledger/plan.create/invalid-notices-on-rollback.json": {"json_path": "$.plan_kind", "validator": "const"},
+  "ledger/plan.create/invalid-notices-on-chunk-2.json": {"json_path": "$.chunk.i", "validator": "const"},
+  "ledger/plan.create/invalid-notice-without-user-with-side.json": {"json_path": "$.notices[0]", "validator": "not"},
+  "ledger/plan.create/invalid-subject-without-user-no-notices.json": {"json_path": "$", "validator": "required"},
+  "ledger/plan.create/invalid-subject-without-user-unwarned.json": {"json_path": "$.notices", "validator": "contains"},
+  "ledger/plan.create/invalid-notice-without-user-but-user-named.json": {"json_path": "$.subject_hashes", "validator": "contains"}
 }

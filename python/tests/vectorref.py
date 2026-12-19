@@ -1509,8 +1509,9 @@ def plan_hash(entries: list[dict]) -> tuple[bytes, str]:
         "refused": [r for e in chunks for r in e.get("refused", [])],
         "derived": [d for e in chunks for d in e.get("derived", [])],
     }
-    if "subject_hashes" in first:
-        p["subject_hashes"] = first["subject_hashes"]
+    for k in ("subject_hashes", "notices"):
+        if k in first:
+            p[k] = first[k]
     body = jcs(p)
     return body, sha256(b"memvoy-plan-v1\n" + body).hex()
 
@@ -1518,6 +1519,8 @@ def plan_hash(entries: list[dict]) -> tuple[bytes, str]:
 def gen_plan_hash() -> dict:
     fixtures = ROOT / "testdata/schemas/ledger/plan.create"
     one = json.loads((fixtures / "valid-rollback-to-time.json").read_text())
+    noticed = json.loads((fixtures / "valid-erasure-with-notices.json").read_text())
+    everyone = json.loads((fixtures / "valid-erasure-without-user.json").read_text())
     first = json.loads((fixtures / "valid-erasure.json").read_text())
     first.update(
         chunk={"i": 1, "of": 2}, refused=[{"memory": "01JF5M4A1B2C3D4E5F6G7H8J9K", "reason": "erased"}]
@@ -1542,6 +1545,8 @@ def gen_plan_hash() -> dict:
         ("one chunk, rollback to a time", [one]),
         ("two chunks, erasure, ledgered out of order", [second, first]),
         ("two chunks, the second only refused (items [])", [head, tail]),
+        ("one chunk, erasure with notices", [noticed]),
+        ("one chunk, erasure of an agent for every user (subject_without_user)", [everyone]),
     ):
         body, h = plan_hash(entries)
         for e in entries:
@@ -1554,7 +1559,7 @@ def gen_plan_hash() -> dict:
     _, h_empty = plan_hash([dict(bare, refused=[], derived=[])])
     assert h_bare == h_empty  # absent lists hash as [], whichever way the entry spells them
     return {
-        "description": "plan_hash (plan.create $comment): lowercase hex SHA-256 of 'memvoy-plan-v1\\n' || JCS(P), P = {plan_kind, expires_at, items of every chunk in n order, counts of chunk 1 or {}, refused and derived of every chunk in chunk order or []}. Entries are plan.create payloads as ledgered, possibly out of chunk order; each carries the plan_hash.",
+        "description": "plan_hash (plan.create $comment): lowercase hex SHA-256 of 'memvoy-plan-v1\\n' || JCS(P), P = {plan_kind, expires_at, items of every chunk in n order, counts of chunk 1 or {}, refused and derived of every chunk in chunk order or [], plus subject_hashes and notices of chunk 1 only when present}. Entries are plan.create payloads as ledgered, possibly out of chunk order; each carries the plan_hash.",
         "cases": cases,
     }
 

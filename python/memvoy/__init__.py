@@ -77,21 +77,20 @@ def configure(
 
 def flush(timeout: float = 0.5) -> bool:
     """Send queued events now and wait up to `timeout` seconds; call it at the end of a serverless
-    handler. True when every event captured so far is accepted (also when nothing was captured)."""
+    handler. True when every event captured so far is accepted (also when nothing was captured). With
+    several agent files, covers every agent's producer within the one `timeout`."""
     from . import _producer  # imported on first use: importing memvoy stays cheap (design 9.2)
 
-    p = _producer.current()
-    return True if p is None else p.flush(timeout)
+    return _producer.flush_all(timeout)
 
 
 def shutdown(timeout: float | None = None) -> None:
     """Stop capture for the rest of the process: send the queue for up to `timeout` seconds (default
-    MEMVOY_SHUTDOWN_MS), spill the rest, close the producer. Runs by itself at exit."""
+    MEMVOY_SHUTDOWN_MS), spill the rest, close the producers (one per agent file in use) side by side
+    within that one budget. Runs by itself at exit."""
     from . import _producer
 
-    p = _producer.current()
-    if p is not None:
-        p.shutdown(timeout)
+    _producer.shutdown_all(timeout)
 
 
 def store_ref(
