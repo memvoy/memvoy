@@ -50,7 +50,7 @@ from __future__ import annotations
 import random
 import time
 import uuid
-from collections.abc import Generator, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -129,6 +129,13 @@ class ListingIncomplete(PlatformError):
 def _stamp(value: object) -> datetime | None:
     text = utc_ts(value)
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) if text else None
+
+
+_NO_STAMP = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _sort_stamp(value: object) -> datetime:
+    return _stamp(value) or _NO_STAMP
 
 
 def _iso(t: datetime) -> str:
@@ -483,6 +490,33 @@ class Mem0PlatformConnector(Connector):
                 return None
             scope = {key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v}
             return Record(native_id, text, ref, row.get("updated_at") or row.get("created_at"), None, scope)
+        return None
+
+    def find_version(self, native_id: str, match: Callable[[str], bool]) -> Record | None:
+        """The newest text this memory held in its history (one call) that `match` accepts: each
+        row's new_memory, then its old_memory, rows newest first. None when nothing matches (also
+        when hosted history kept nothing after a delete: plan-export contract, open point 2)."""
+        # 404, [] or rows without text all read as "not there" (text_unavailable), never an error: what
+        # hosted history keeps after a delete is unverified (the Mem0 Platform Worker, Dec 20).
+        rows = [
+            r
+            for r in self._api().history(native_id, missing_ok=True)
+            if r.get("memory_id") in (None, native_id)
+        ]
+        # Newest first on (created_at, updated_at): OSS Mem0 gives every row of a memory the memory's
+        # created_at and moves only updated_at; hosted is assumed to mirror it. Unparsed stamps sort last.
+        rows.sort(
+            key=lambda r: (_sort_stamp(r.get("created_at")), _sort_stamp(r.get("updated_at"))), reverse=True
+        )
+        for row in rows:
+            for text in (row.get("new_memory"), row.get("old_memory")):
+                if isinstance(text, str) and text and match(text):
+                    scope = {
+                        key: v for key, wire in SCOPE_FIELDS if isinstance(v := row.get(wire), str) and v
+                    }
+                    return Record(
+                        native_id, text, None, row.get("updated_at") or row.get("created_at"), None, scope
+                    )
         return None
 
     # ---- reconcile (design 10.5) ----------------------------------------------------------------

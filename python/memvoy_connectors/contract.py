@@ -228,6 +228,12 @@ class Connector(ABC):
         """An older version (15a, F5); None when the store keeps no such version."""
         return None
 
+    def find_version(self, native_id: str, match: Callable[[str], bool]) -> Record | None:
+        """The newest older version of `native_id` whose text `match` accepts, for a store that names
+        no version ref (plan export: the caller matches a keyed hash, so the connector never sees a key);
+        None when there is none or the store keeps no history (plan-export contract)."""
+        return None
+
     def list_ids(self, scope: ScopeInfo) -> Iterator[str]:
         """Native ids of `scope`, for reconcile."""
         raise NotImplementedError
