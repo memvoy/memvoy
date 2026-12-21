@@ -191,8 +191,17 @@ class PlatformClient:
             raise UnexpectedResponse(404)
         return self._object((status, body))
 
-    def history(self, memory_id: str) -> list[dict[str, Any]]:
-        rows = self._array(self._request("GET", f"/v1/memories/{_path_id(memory_id)}/history/"))
+    def history(self, memory_id: str, missing_ok: bool = False) -> list[dict[str, Any]]:
+        """The memory's history rows. With missing_ok, a positive "not found" (404 with Mem0's error) is
+        no rows: hosted history after a delete is unverified (plan-export contract, open point 2)."""
+        status, body = self._request(
+            "GET", f"/v1/memories/{_path_id(memory_id)}/history/", allow_404=missing_ok
+        )
+        if status == 404:
+            if _is_not_found(body):
+                return []
+            raise UnexpectedResponse(404)
+        rows = self._array((status, body))
         if not all(isinstance(r, dict) for r in rows):
             raise UnexpectedResponse
         return rows

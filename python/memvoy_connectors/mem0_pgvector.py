@@ -810,6 +810,34 @@ class Mem0PgvectorConnector(Connector):
             return None
         return Record(native_id, row[0], ref, row[1] or row[2], row[3])
 
+    def find_version(self, native_id: str, match: Callable[[str], bool]) -> Record | None:
+        """The newest text this memory held in Mem0's history file that `match` accepts: each row's
+        new_memory, then its old_memory (a DELETE row keeps the last text there, which a recreate
+        needs), rows newest first. None when nothing matches or the file cannot be read. No version
+        ref is returned: an old_memory match names no row's own version."""
+        path = self._history_path()
+        if path is None or not isinstance(native_id, str):
+            return None
+        try:
+            conn = sqlite3.connect(Path(path).as_uri() + "?mode=ro", uri=True, timeout=HISTORY_TIMEOUT_S)
+        except sqlite3.Error:
+            return None
+        try:
+            rows = conn.execute(
+                "SELECT new_memory, old_memory, updated_at, created_at, actor_id FROM history "
+                "WHERE memory_id = ? ORDER BY created_at DESC, id DESC",
+                (native_id,),
+            ).fetchall()
+        except sqlite3.Error:
+            return None
+        finally:
+            conn.close()
+        for new, old, updated, created, actor in rows:
+            for text in (new, old):
+                if isinstance(text, str) and text and match(text):
+                    return Record(native_id, text, None, updated or created, actor)
+        return None
+
     def get(self, native_id: str) -> Record | None:
         return self.get_many([native_id]).get(native_id)
 

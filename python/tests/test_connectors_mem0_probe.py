@@ -200,6 +200,50 @@ def test_the_connectors_probe_without_writing(tmp_path, history):
     assert not any(c.checked for c in hosted.side_copies())
 
 
+# ---- old text by hash: plan export without a version ref (task 54ea11b3) -------------------------------
+
+
+def test_find_version_reads_the_history_file_read_only(history, tmp_path):
+    """mem0_pgvector.find_version: the newest history text `match` accepts, new_memory then old_memory,
+    so a deleted memory's last text (kept in its DELETE row's old_memory) is found for a recreate."""
+    from test_sdk_mem0 import HASHER
+
+    import memvoy_connectors
+
+    path, db = history
+    db.add_history(MINE, None, f"{CANARY} v1", "ADD")
+    db.add_history(MINE, f"{CANARY} v1", f"{CANARY} v2", "UPDATE")
+    db.add_history(MINE, f"{CANARY} v2", None, "DELETE", is_deleted=1)
+    db.add_history(OTHER, None, f"{CANARY} other", "ADD")
+    mtime = os.stat(path).st_mtime_ns
+    load = memvoy_connectors.load("mem0_pgvector")
+    pg = load(
+        {"host": "db.invalid", "collection_name": "memories", "history_db_path": path},
+        {"conninfo": "x"},
+        HASHER,
+    )
+    got = pg.find_version(MINE, lambda t: t == f"{CANARY} v2")
+    assert got is not None and got.text == f"{CANARY} v2" and got.native_version_ref is None
+    assert pg.find_version(MINE, lambda t: t == f"{CANARY} v1").text == f"{CANARY} v1"
+    assert pg.find_version(MINE, lambda t: t == f"{CANARY} other") is None  # another memory's text
+    assert pg.find_version(str(uuid.uuid4()), lambda t: True) is None
+    assert os.stat(path).st_mtime_ns == mtime  # opened read-only
+    # Only the old_memory of a DELETE row left (history began late): still found.
+    with sqlite3.connect(path) as conn:
+        conn.execute("DELETE FROM history WHERE memory_id = ? AND event != 'DELETE'", [MINE])
+    assert pg.find_version(MINE, lambda t: t == f"{CANARY} v2").text == f"{CANARY} v2"
+    no_file = load({"host": "db.invalid", "collection_name": "memories"}, {"conninfo": "x"}, HASHER)
+    assert no_file.find_version(MINE, lambda t: True) is None
+    missing = str(tmp_path / "gone.db")
+    gone = load(
+        {"host": "db.invalid", "collection_name": "memories", "history_db_path": missing},
+        {"conninfo": "x"},
+        HASHER,
+    )
+    assert gone.find_version(MINE, lambda t: True) is None
+    assert CANARY not in repr(got)
+
+
 # ---- subject values: verify by hashed subject scope (plan and prove PP4b) ------------------------------
 
 

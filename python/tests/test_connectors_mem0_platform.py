@@ -16,7 +16,7 @@ import memvoy_connectors
 from memvoy import _storeref
 from memvoy_connectors import PAUSE, Observation
 from memvoy_connectors.mem0_platform import Mem0PlatformConnector, UnstableListing
-from memvoy_connectors.mem0_platform_api import ProjectMismatch, WriteRefused
+from memvoy_connectors.mem0_platform_api import PlatformError, ProjectMismatch, WriteRefused
 from memvoy_connectors.testkit import CANARY, ConnectorContract, Harness, drain
 from memvoy_connectors.testkit.mem0_platform_fake import FakePlatform
 
@@ -403,6 +403,40 @@ def test_get_version_reads_the_history_route(harness):
     assert c.get_version(mid, rows[1]["id"]).text == "Second version."
     assert c.get_version(mid, rows[2]["id"]) is None  # the DELETE row
     assert c.get_version(mid, "no-such-row") is None
+
+
+def test_find_version_matches_history_text(harness):
+    """Plan export without a version ref (task 54ea11b3): the newest history text `match` accepts, in
+    one history call; a deleted memory's last text is still found (the fake keeps history)."""
+    mid = harness.write("First version.", {"user_id": "u1", "run_id": "r9"})
+    harness.update(mid, "Second version.")
+    harness.delete(mid)
+    c = harness.connector()
+    seen: list[str] = []
+
+    def is_first(text: str) -> bool:
+        seen.append(text)
+        return text == "First version."
+
+    got = c.find_version(mid, is_first)
+    assert got is not None and got.text == "First version." and got.native_version_ref is None
+    assert got.scope == {"user_id": "u1", "run_id": "r9"}
+    assert c.find_version(mid, lambda t: t == "Second version.").text == "Second version."  # the last text
+    assert c.find_version(mid, lambda t: False) is None
+    assert c.find_version("no-such-memory", lambda t: True) is None
+    assert "Second version." in seen  # every candidate is offered to match, never compared here
+    # Hosted history after a delete is unverified (the Mem0 Platform Worker): a DELETE row shaped as
+    # in OSS Mem0 (new_memory None, the last text in old_memory) still gives the last text.
+    rows = harness.fake.histories[mid]
+    rows[-1]["new_memory"] = None
+    del rows[1]  # the UPDATE row gone too: only the DELETE row's old_memory holds it
+    assert c.find_version(mid, lambda t: t == "Second version.").text == "Second version."
+    # A positive "not found" for the history route is no history (text_unavailable), never an error.
+    harness.fake.fail_next(404, {"error": "Memory not found!"})
+    assert c.find_version(mid, lambda t: True) is None
+    harness.fake.fail_next(404, {"error": "route not found"})
+    with pytest.raises(PlatformError):
+        c.find_version(mid, lambda t: True)
 
 
 def _ids(c, ids, known) -> list[Observation]:
