@@ -439,6 +439,29 @@ def test_find_version_matches_history_text(harness):
         c.find_version(mid, lambda t: True)
 
 
+def test_find_version_orders_on_created_then_updated(harness):
+    """If hosted history mirrors OSS Mem0 (every row with the memory's created_at, updated_at the event
+    time, None on ADD), newest first is (created_at, updated_at), whatever order the body lists."""
+    mid = harness.write("First version.", {"user_id": "u1"})
+    harness.update(mid, "Second version.")
+    harness.update(mid, "Third version.")
+    rows = harness.fake.histories[mid]
+    born = rows[0]["created_at"]
+    for i, row in enumerate(rows):
+        row["created_at"] = born
+        row["updated_at"] = None if i == 0 else f"2026-12-0{i + 1}T09:00:00.000000-08:00"
+    rows.reverse()  # the body order must not decide
+    rows.insert(1, rows.pop())  # ADD in the middle
+    c = harness.connector()
+    newest = c.find_version(mid, lambda t: True)
+    assert newest is not None and newest.text == "Third version."
+    assert newest.store_ts == "2026-12-03T09:00:00.000000-08:00"
+    # "Second version." is the newest row's old_memory: that row's stamp, not the older UPDATE's.
+    assert c.find_version(mid, lambda t: t == "Second version.").store_ts == newest.store_ts
+    first = c.find_version(mid, lambda t: t == "First version.")
+    assert first is not None and first.store_ts == "2026-12-02T09:00:00.000000-08:00"
+
+
 def _ids(c, ids, known) -> list[Observation]:
     out = []
     items = list(c.observe_ids(ids, known))

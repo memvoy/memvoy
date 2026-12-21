@@ -244,6 +244,70 @@ def test_find_version_reads_the_history_file_read_only(history, tmp_path):
     assert CANARY not in repr(got)
 
 
+def test_find_version_orders_rows_as_mem0_writes_them(history):
+    """Mem0 2.2.1 writes every history row of a memory with the memory's created_at; only updated_at is
+    the event time (NULL on ADD). Newest first is therefore (created_at, updated_at), not the random id:
+    the ids here sort against the truth, so an id tie-break would return v1 and its stamp and actor."""
+    from test_sdk_mem0 import HASHER
+
+    import memvoy_connectors
+
+    path, db = history
+    born = "2026-12-01T10:00:00.000000-08:00"
+    rows = [  # (id, old, new, event, updated_at, actor), ids descending as the events ascend
+        ("ffffffff-0000-4000-8000-000000000000", None, f"{CANARY} v1", "ADD", None, "a1"),
+        (
+            "88888888-0000-4000-8000-000000000000",
+            f"{CANARY} v1",
+            f"{CANARY} v2",
+            "UPDATE",
+            "2026-12-02T09:00:00.000000-08:00",
+            "a2",
+        ),
+        (
+            "11111111-0000-4000-8000-000000000000",
+            f"{CANARY} v2",
+            f"{CANARY} v3",
+            "UPDATE",
+            "2026-12-03T09:00:00.000000-08:00",
+            "a3",
+        ),
+    ]
+    with sqlite3.connect(path) as conn:
+        conn.executemany(
+            "INSERT INTO history (id, memory_id, old_memory, new_memory, event, created_at, updated_at, "
+            "is_deleted, actor_id) VALUES (?, ?, ?, ?, ?, ?, ?, 0, ?)",
+            [(i, MINE, old, new, ev, born, up, actor) for i, old, new, ev, up, actor in rows],
+        )
+    load = memvoy_connectors.load("mem0_pgvector")
+    pg = load(
+        {"host": "db.invalid", "collection_name": "memories", "history_db_path": path},
+        {"conninfo": "x"},
+        HASHER,
+    )
+    newest = pg.find_version(MINE, lambda t: True)
+    assert newest is not None and newest.text == f"{CANARY} v3"
+    assert newest.store_ts == rows[2][4] and newest.store_author == "a3"
+    # v2 is the new_memory of the middle row and the old_memory of the newest: the newest row wins.
+    v2 = pg.find_version(MINE, lambda t: t == f"{CANARY} v2")
+    assert v2 is not None and v2.store_ts == rows[2][4] and v2.store_author == "a3"
+    v1 = pg.find_version(MINE, lambda t: t == f"{CANARY} v1")
+    assert v1 is not None and v1.store_author == "a2"  # UPDATE v1->v2 (old_memory) is newer than the ADD
+    # A delete in Mem0's shape (same created_at, new_memory None) puts the last text first.
+    db.add_history(
+        MINE,
+        f"{CANARY} v3",
+        None,
+        "DELETE",
+        created_at=born,
+        updated_at="2026-12-04T09:00:00.000000-08:00",
+        is_deleted=1,
+        actor_id="a4",
+    )
+    gone = pg.find_version(MINE, lambda t: True)
+    assert gone is not None and gone.text == f"{CANARY} v3" and gone.store_author == "a4"
+
+
 # ---- subject values: verify by hashed subject scope (plan and prove PP4b) ------------------------------
 
 

@@ -825,7 +825,9 @@ class Mem0PgvectorConnector(Connector):
         try:
             rows = conn.execute(
                 "SELECT new_memory, old_memory, updated_at, created_at, actor_id FROM history "
-                "WHERE memory_id = ? ORDER BY created_at DESC, id DESC",
+                # Mem0 writes every row of a memory with the memory's created_at; only updated_at is
+                # the event time (NULL on ADD, so last in DESC). Mem0's get_history sorts the same way.
+                "WHERE memory_id = ? ORDER BY created_at DESC, DATETIME(updated_at) DESC, id DESC",
                 (native_id,),
             ).fetchall()
         except sqlite3.Error:

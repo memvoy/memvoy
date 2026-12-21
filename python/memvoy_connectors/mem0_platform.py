@@ -131,6 +131,13 @@ def _stamp(value: object) -> datetime | None:
     return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S.%fZ").replace(tzinfo=timezone.utc) if text else None
 
 
+_NO_STAMP = datetime.min.replace(tzinfo=timezone.utc)
+
+
+def _sort_stamp(value: object) -> datetime:
+    return _stamp(value) or _NO_STAMP
+
+
 def _iso(t: datetime) -> str:
     return t.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ")
 
@@ -496,7 +503,11 @@ class Mem0PlatformConnector(Connector):
             for r in self._api().history(native_id, missing_ok=True)
             if r.get("memory_id") in (None, native_id)
         ]
-        rows.sort(key=lambda r: str(r.get("created_at") or ""), reverse=True)
+        # Newest first on (created_at, updated_at): OSS Mem0 gives every row of a memory the memory's
+        # created_at and moves only updated_at; hosted is assumed to mirror it. Unparsed stamps sort last.
+        rows.sort(
+            key=lambda r: (_sort_stamp(r.get("created_at")), _sort_stamp(r.get("updated_at"))), reverse=True
+        )
         for row in rows:
             for text in (row.get("new_memory"), row.get("old_memory")):
                 if isinstance(text, str) and text and match(text):
