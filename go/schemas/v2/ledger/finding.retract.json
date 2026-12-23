@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/finding.retract.json",
-  "title": "finding.retract (design 5.3, 8.7): written only by the server producer; withdraws a finding raised in error",
-  "$comment": "late_match: the matching SDK observation arrived after the finding was raised. excused: the writer turned out to be one the store's writer policy excuses.",
+  "title": "finding.retract (design 5.3, 8.7): written only by the server producer; withdraws a finding raised in error, or one whose condition the raising job saw clear",
+  "$comment": "late_match: the matching SDK observation arrived after the finding was raised. excused: the writer turned out to be one the store's writer policy excuses. recovered: the condition the finding names cleared by itself, as the job that raised it saw (redaction_failed: the plan's redaction succeeded on a later try); the finding.raise stays in the ledger as the record that it happened.",
   "type": "object",
   "properties": {
     "kind": {
@@ -14,7 +14,8 @@
     "reason": {
       "enum": [
         "late_match",
-        "excused"
+        "excused",
+        "recovered"
       ]
     }
   },
