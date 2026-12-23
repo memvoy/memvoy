@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/finding.raise.json",
   "title": "finding.raise (design 5.3, 8.7): written only by the server producer; raises or updates a finding. Re-raising the same finding_id is idempotent; status only moves provisional to open",
-  "$comment": "mixed_owner_read: a read with no user_id in its own scope returned memories of 2 or more users (Maruf, ask 1a0cadb6 A); alert-only, never blocks; refs[0] is the seq of the episode's first such read, refs[1] the agent (the unknown agent's row when none was named), refs[2] the store; one finding at a time per agent and store. scope_changed: a memory's owner scope (user, agent, run or actor) changed or was removed by something other than a Memvoy command, even with the text unchanged; refs[0] is the seq of the observation that first showed the new owner, refs[1] the memory, refs[2] the version it was seen on; one finding per change (a second relabel of the same version is a new finding). placeholder_owner: a store's memories are owned by a placeholder (\"default\", \"user\", \"anonymous\", known plugin defaults); refs[0] is the seq of the episode's first placeholder-owned write, refs[1] the store, so a store gets one finding at a time, and a new episode after a fix is a new finding. mass_loss: a large share of a store's memories vanished in a short window (expiries excluded), SDK or not (Maruf, ask 19ed4528 A); the thresholds are platform config (start: over 20% of the store or over 100 memories within 1 h); refs[0] is the seq of the episode's first absence, so each episode is its own finding (a later one on the same store is new, even after the first is resolved), and refs[1] is the store; always open and high; no count field: counts come from the projections. ledger_verify_failed: the nightly full verify found that the ledger does not check out (a broken chain, a checkpoint or anchor mismatch); refs[0] is the seq of the first entry that fails, or for a checkpoint or anchor mismatch the checkpoint's head seq (tree_size - 1, whose entry_hash is its head_hash), so it always names an entry; the stable code is in that run's audit.verify_run. finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
+  "$comment": "redaction_failed: the redact job has failed to remove Memvoy's own copy of an erasure plan's verified-gone memories for over 24 h (Maruf, ask 627c518a A, Q4); it keeps retrying; refs[0] is the seq of the plan's plan.receipt, so each plan gets one finding; always open and high; the job retracts it once the plan's redaction succeeds; the failure's error class is in the job's log. mixed_owner_read: a read with no user_id in its own scope returned memories of 2 or more users (Maruf, ask 1a0cadb6 A); alert-only, never blocks; refs[0] is the seq of the episode's first such read, refs[1] the agent (the unknown agent's row when none was named), refs[2] the store; one finding at a time per agent and store. scope_changed: a memory's owner scope (user, agent, run or actor) changed or was removed by something other than a Memvoy command, even with the text unchanged; refs[0] is the seq of the observation that first showed the new owner, refs[1] the memory, refs[2] the version it was seen on; one finding per change (a second relabel of the same version is a new finding). placeholder_owner: a store's memories are owned by a placeholder (\"default\", \"user\", \"anonymous\", known plugin defaults); refs[0] is the seq of the episode's first placeholder-owned write, refs[1] the store, so a store gets one finding at a time, and a new episode after a fix is a new finding. mass_loss: a large share of a store's memories vanished in a short window (expiries excluded), SDK or not (Maruf, ask 19ed4528 A); the thresholds are platform config (start: over 20% of the store or over 100 memories within 1 h); refs[0] is the seq of the episode's first absence, so each episode is its own finding (a later one on the same store is new, even after the first is resolved), and refs[1] is the store; always open and high; no count field: counts come from the projections. ledger_verify_failed: the nightly full verify found that the ledger does not check out (a broken chain, a checkpoint or anchor mismatch); refs[0] is the seq of the first entry that fails, or for a checkpoint or anchor mismatch the checkpoint's head seq (tree_size - 1, whose entry_hash is its head_hash), so it always names an entry; the stable code is in that run's audit.verify_run. finding_id is derived by the server from (finding_kind, refs[0]), the primary ref, so a re-raise and a retract name the same finding. No text: refs are Memvoy ids (projection ids are derived from ledger content, so they are stable across reprojection) or ledger seqs. due_at is the grace window's end and only a provisional finding has one.",
   "type": "object",
   "properties": {
     "kind": {
@@ -19,7 +19,8 @@
         "mass_loss",
         "scope_changed",
         "placeholder_owner",
-        "mixed_owner_read"
+        "mixed_owner_read",
+        "redaction_failed"
       ]
     },
     "status": {
@@ -318,6 +319,44 @@
               }
             ],
             "minItems": 3
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "finding_kind": {
+            "const": "redaction_failed"
+          }
+        },
+        "required": [
+          "finding_kind"
+        ]
+      },
+      "then": {
+        "properties": {
+          "status": {
+            "const": "open"
+          },
+          "severity": {
+            "const": "high"
+          },
+          "refs": {
+            "prefixItems": [
+              {
+                "properties": {
+                  "type": {
+                    "const": "seq"
+                  }
+                },
+                "required": [
+                  "type"
+                ]
+              }
+            ],
+            "minItems": 1,
+            "maxItems": 1
           }
         }
       }

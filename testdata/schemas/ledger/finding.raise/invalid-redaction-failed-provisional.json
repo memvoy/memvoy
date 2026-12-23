@@ -1,0 +1,9 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000009",
+  "finding_kind": "redaction_failed",
+  "status": "provisional",
+  "severity": "high",
+  "refs": [{"type": "seq", "seq": 2210}],
+  "due_at": "2026-12-24T12:00:00Z"
+}
