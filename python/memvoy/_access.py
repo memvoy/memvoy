@@ -32,14 +32,21 @@ is dropped from what the agent gets (still recorded on memory.read); detect only
   user) hashes to a target is readable only by `allowed_agents`. An SDK whose key id is not in `kids`
   cannot tell: every result is blocked with `key_unknown`; scope user and a result with no user_id:
   `unknown_owner`.
-- category: parsed and kept; evaluated by the read-time check (board task 96e7f9eb). Until then it is not
-  listed in `Memvoy-Rule-Kinds`, so the server's switch shows it cannot be enforced here.
+- category {id = category, writers}: a result whose text, as the store returned it, holds the category
+  (`_detect`, at read time) is readable only by its writer: the verified caller the server names as the
+  memory's writer (in any category or agent_private rule's `writers`), or, with no writer known, this
+  process if it wrote that memory itself (not for an unverified caller; kept when no document was ever
+  fetched). Another writer: `rule`; none known: `unknown_owner`.
+  credential, payment_card and gov_id act by mode on high-confidence hits; low hits, health and finance
+  only detect. A scan that could not cover the text (the 64 KB read-time cap, a detector error) is
+  `scan_incomplete` for the three (fail closed).
 The caller is the document's `caller`; an unverified one (a legacy multi-name token) never passes an
 allowed_agents or agent_private check. Rules are by the effective mode the server computed.
 
-No document ever fetched (nor on disk): the owner rule alone, in detect, or in enforce when blocking is
-required (`access_enforce`: the agent file or MEMVOY_ACCESS_ENFORCE). A document whose last confirmation
-(a 200 or a 304) is more than 10 minutes old is still enforced (decided: no lockdown); `stale` in status,
+No document ever fetched (nor on disk): the owner rule and the credential, payment_card and gov_id
+category rules (every writer unknown), in detect, or in enforce when blocking is required
+(`access_enforce`: the agent file or MEMVOY_ACCESS_ENFORCE). A document whose last confirmation (a 200 or
+a 304) is more than 10 minutes old is still enforced (decided: no lockdown); `stale` in status,
 and the server raises the alert.
 
 Nothing here logs a value: rule ids, kinds and counts only.
@@ -51,7 +58,9 @@ import json
 import logging
 import os
 import re
+import threading
 import time
+from collections import OrderedDict
 from collections.abc import Callable, Iterable, Mapping
 from contextlib import suppress
 from dataclasses import dataclass, field
@@ -63,7 +72,7 @@ logger = logging.getLogger(__name__)
 PATH = "/v1/access/rules"
 KINDS_HEADER = "Memvoy-Rule-Kinds"
 # Memvoy-Rule-Kinds: the rule kinds enforced, plus owner_first (the owner rule's first_owners, G4b).
-ENFORCED_KINDS = ("owner", "owner_first", "agent_private", "label")  # + category: read-time check (96e7f9eb)
+ENFORCED_KINDS = ("owner", "owner_first", "agent_private", "label", "category")
 REFRESH_S = 60.0
 STALE_S = 600.0
 MAX_BYTES = 8 * 1024 * 1024
@@ -73,9 +82,13 @@ MAX_TARGETS = 1000 * MAX_HASHES_PER_TARGET  # hashes per label rule: 1,000 targe
 MAX_ALLOWED = 64
 MAX_HASHES = 100_000  # targets, writers and first owners, all rules together
 CATEGORIES = frozenset({"credential", "payment_card", "gov_id", "health", "finance"})
+BLOCKING_CATEGORIES = ("credential", "payment_card", "gov_id")  # the others only ever detect
 MODES = frozenset({"detect", "enforce"})
 KNOWN_KINDS = frozenset({"owner", "category", "agent_private", "label"})
 FILE_VERSION = 1
+OWN_WRITES_S = 600.0  # decided (Maruf, ask e86e33b6 A): a memory this token wrote is its own for 10 min
+OWN_WRITES_MAX = 10_000  # ... at most this many, oldest out first (then unknown_owner: fail closed)
+READ_SCAN_MAX_CHARS = 65_536  # the read-time scan covers the first 64 KB of a result (spec §3)
 
 _ULID = re.compile(r"[0-7][0-9A-HJKMNP-TV-Z]{25}")
 _HASH = re.compile(r"k([1-9][0-9]{0,3}):[A-Za-z0-9_-]{43}")
@@ -280,7 +293,7 @@ class Verdict:
         return {"rule_id": self.rule_id, "mode": self.mode, "cause": self.cause}
 
 
-def _order(v: Verdict) -> tuple[int, bytes]:
+def order(v: Verdict) -> tuple[int, bytes]:
     return (0 if v.mode == "enforce" else 1, v.rule_id.encode())
 
 
@@ -312,8 +325,15 @@ class Index:
         self.first: dict[str, frozenset[str]] = {}  # owner rule's first_owners under this kid
         self.first_skipped = 0  # first_owners entries under another kid
         self.first_truncated = False
-        if rules is None:  # never fetched: the owner rule alone (no server data needed)
+        self.me = me
+        # Own writes stand in for the server's writer only for a verified caller, or before any document
+        # (spec §3: an unverified caller is never the writer; a legacy multi-name token shares one producer).
+        self.own_writes = rules is None or caller.verified
+        self.categories: dict[str, str] = {}  # category rule id -> mode (a rule that is off is absent)
+        self.writer_of: dict[str, str] = {}  # native-id hash -> verified writer (category, agent_private)
+        if rules is None:  # never fetched: the built-in rules, no server data needed (every writer unknown)
             self.owner = "enforce" if required else "detect"
+            self.categories = dict.fromkeys(BLOCKING_CATEGORIES, self.owner)
             self.enforcing = required
             return
         modes: set[str] = set()
@@ -331,6 +351,12 @@ class Index:
                         self.first_skipped += 1
             elif r.kind in ("agent_private", "label"):
                 modes.add(r.mode)
+            elif r.kind == "category":
+                self.categories[r.id] = r.mode if r.id in BLOCKING_CATEGORIES else "detect"
+                modes.add(self.categories[r.id])
+            if r.kind in ("category", "agent_private"):
+                # One memory has one writer: every rule's list says who, under the kid the server holds.
+                self.writer_of.update((t, a) for t, a in r.writers.items() if t.startswith(prefix))
             if r.kind == "agent_private" and me != r.agent:
                 hit = Verdict(r.id, r.mode, "rule")
                 for target in r.writers:
@@ -390,8 +416,80 @@ class Index:
                     found += self.no_user
                 else:
                     found += self.by_user.get(user_hash(r.user), ())
-            out.append(min(found, key=_order) if found else None)
+            out.append(min(found, key=order) if found else None)
         return out
+
+    def scanned(self, blocking: bool) -> tuple[str, ...]:
+        """The categories the read-time check scans for: those whose rule can block (`blocking`), or the
+        others (detect only)."""
+        return tuple(
+            c
+            for c, mode in self.categories.items()
+            if (mode == "enforce" and c in BLOCKING_CATEGORIES) == blocking
+        )
+
+    def category_verdicts(
+        self,
+        native_hash: str | None,
+        categories: Iterable[str],
+        found: Mapping[str, str],
+        complete: bool,
+        own: Callable[[str], bool],
+    ) -> list[Verdict]:
+        """The category rules' verdicts on one result whose text was scanned for `categories`: `found`
+        (category -> high | low) over the part scanned; `complete` False when the scan did not cover all
+        of the text (the 64 KB cap, a detector error). A result is readable by its writer: the verified
+        caller named by the server, or, with no writer known, this process if it wrote that memory itself
+        (`own`; not for an unverified caller). Low hits, health and finance only ever detect; a scan that
+        could not finish fails closed (`scan_incomplete`) for credential, payment_card and gov_id."""
+        writer = self.writer_of.get(native_hash) if native_hash is not None else None
+        if writer is not None and writer == self.me:
+            return []
+        if writer is None and self.own_writes and native_hash is not None and own(native_hash):
+            return []
+        out: list[Verdict] = []
+        for c in categories:
+            mode = self.categories.get(c)
+            if mode is None:
+                continue
+            level = found.get(c)
+            if level is not None:
+                hit = mode if level == "high" and c in BLOCKING_CATEGORIES else "detect"
+                out.append(Verdict(c, hit, "rule" if writer is not None else "unknown_owner"))
+            elif not complete and c in BLOCKING_CATEGORIES:
+                out.append(Verdict(c, mode, "scan_incomplete"))
+        return out
+
+
+class OwnWrites:
+    """The native ids (keyed hashes) this producer's agent wrote in the last OWN_WRITES_S seconds, at most
+    OWN_WRITES_MAX: such a memory, with no writer known to the server yet (its writers list refreshes
+    about every 60 s, after the projection), is the agent's own. Thread-safe: writes are recorded on the
+    application's threads, checked there and on the sender thread."""
+
+    def __init__(self, clock: Callable[[], float] = time.monotonic) -> None:
+        self._clock = clock
+        self._at: OrderedDict[str, float] = OrderedDict()
+        self._lock = threading.Lock()
+
+    def add(self, native_hash: str) -> None:
+        with self._lock:
+            self._at[native_hash] = self._clock()
+            self._at.move_to_end(native_hash)
+            while len(self._at) > OWN_WRITES_MAX:
+                self._at.popitem(last=False)
+
+    def __contains__(self, native_hash: object) -> bool:
+        if not isinstance(native_hash, str):
+            return False
+        with self._lock:
+            at = self._at.get(native_hash)
+            if at is None:
+                return False
+            if self._clock() - at > OWN_WRITES_S:
+                del self._at[native_hash]
+                return False
+            return True
 
 
 # ---- one producer's document ---------------------------------------------------------------------------
@@ -411,6 +509,7 @@ class State:
         self.confirmed_at: float | None = None  # wall clock of the last 200 or 304
         self.refused = False  # the last document fetched was refused by the parser
         self.index = Index(None, kid, required)
+        self.own = OwnWrites()
         if path is not None:
             self._load(path)
 

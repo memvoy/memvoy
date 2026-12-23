@@ -461,3 +461,97 @@ def test_typical_memory_speed() -> None:
     text = (Path(__file__).resolve().parent / "detect_corpus" / "negatives.jsonl").read_text(encoding="utf-8")
     text = (text * (100_000 // len(text) + 1))[:100_000]
     assert _timed(lambda: detect(text), 5) < 0.1
+
+
+# ---- windows (detect_windows: write-time labels on the sender thread) -------------------------------------
+
+SEPARATORS = (" ", "\n", ", ", "; ", " Ref: ", "-", "", ":", "@", " +", " order #", "\t", "://")
+
+
+def test_windows_say_what_one_call_says_for_mixed_cases() -> None:
+    """Random runs of corpus cases with random joins, in windows of 1 to 300 characters (so every kind of
+    value and context crosses window edges): the same categories and confidences as one call."""
+    cases = [t for t, _, _ in corpus_cases() + generated_cases()]
+    r = random.Random(11)
+    for _ in range(600):
+        text = "".join(r.choice(cases) + r.choice(SEPARATORS) for _ in range(r.randint(1, 6)))
+        for window in (r.randint(1, 40), r.randint(41, 300)):
+            assert _detect.detect_windows(text, window=window) == detect(text), (window, text[:300])
+
+
+@pytest.mark.parametrize("window", [64, 257])
+def test_windows_match_one_call_with_each_case_at_every_edge_offset(window: int) -> None:
+    for text, _, _ in corpus_cases() + generated_cases():
+        for shift in range(0, len(text) + 2, max(1, len(text) // 9)):
+            body = "x " * ((window * 2 - shift) // 2) + text + " tail"
+            assert _detect.detect_windows(body, window=window) == detect(body), (shift, text[:120])
+
+
+def test_windows_are_paced_and_find_values_longer_than_a_window() -> None:
+    calls: list[int] = []
+    header = _b64url({"alg": "HS256", "typ": "JWT"})
+    jwt = header + "." + "a" * 7_990 + "." + "b" * 900  # longer than a window: matched on the whole text
+    text = "x " * 5_000 + jwt + " " + "y " * 5_000
+    assert _detect.detect_windows(text, pace=lambda: calls.append(1)) == detect(text) == {"credential": HIGH}
+    assert len(calls) == -(-len(text) // _detect.WINDOW)  # one pace() per window
+    assert _detect.detect_windows(text, ["credential"], pace=lambda: calls.append(1)) == {"credential": HIGH}
+    assert len(calls) == -(-len(text) // _detect.WINDOW) + 2  # all it was asked for, by the second window
+    with pytest.raises(ValueError):
+        _detect.detect_windows("x" * 10, window=0)
+
+
+@pytest.mark.parametrize("name", ["digits", "base64", "upper pairs", "topic words", "dotted locals"])
+def test_each_window_costs_a_window_not_the_text(name: str) -> None:
+    """The point of windows: the work between two pace() calls is bounded by the window, not by the text
+    (a window that touched the whole text would cost about as much as one call over it)."""
+    text = _adversarial()[name]
+    gaps: list[float] = []
+    last = [time.thread_time()]
+
+    def pace() -> None:
+        now = time.thread_time()
+        gaps.append(now - last[0])
+        last[0] = now
+
+    started = time.thread_time()
+    detect(text)
+    one_call = time.thread_time() - started
+    _detect.detect_windows(text, pace=pace)
+    gaps.sort()
+    assert len(gaps) > 100 and gaps[len(gaps) // 2] < one_call / 20, (name, gaps[len(gaps) // 2], one_call)
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # Found by search against a version whose number scan restarted at each window's start (no
+        # resume): a window then judged the tail of a number the previous one had judged whole.
+        "+1 415 555 0123  SSN 555-123-4567078-05-1120078-05-1120 078-05-1120",
+        "123 45 6789card SSN SSN card   9 020 7946 0958",
+        "SSN 41114539 1488 0343 6467 4539 1488 0343 6467Ref: ",
+        "4539 1488 0343 6467(415) 555-0123 123 45 6789",
+    ],
+)
+def test_the_number_scan_resumes_where_the_last_window_stopped(text: str) -> None:
+    for window in range(1, 31):
+        assert _detect.detect_windows(text, window=window) == detect(text), window
+
+
+NEAR_MISSES = [
+    "AKIA" + "Q" * 15 + "2" + "QQQQ",  # too long for an AWS key id: cut after 20 characters it is one
+    "icon@2x.png",  # a file name: cut after ".pn" it reads as an address
+    "ghp_" + "a" * 40,  # too long for a GitHub token
+    "4539 1488 0343 64671",  # a card number glued to a longer digit run
+]
+
+
+@pytest.mark.parametrize("value", NEAR_MISSES)
+def test_a_value_cut_at_a_windows_reach_is_not_judged_there(value: str) -> None:
+    """A window reads at most _REACH past its end; a value starting after the window's end, cut there,
+    must be left to the window it starts in (where it is whole)."""
+    window = 64
+    for cut in range(1, len(value)):
+        start = window + _detect._REACH - cut
+        # "@ " in the first window: its email scan runs (it skips a window without an "@").
+        text = "@ " + "x " * (start // 2 - 1) + " " * (start % 2) + value + " end"
+        assert _detect.detect_windows(text, window=window) == detect(text) == {}, cut
