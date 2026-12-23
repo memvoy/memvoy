@@ -42,7 +42,7 @@ import base64
 import binascii
 import json
 import re
-from collections.abc import Collection
+from collections.abc import Callable, Collection
 
 CATEGORIES = ("credential", "payment_card", "gov_id", "email", "phone", "health", "finance")
 HIGH, LOW = "high", "low"
@@ -141,11 +141,13 @@ def _jwt_header_ok(token: str) -> bool:
     return isinstance(obj, dict) and isinstance(obj.get("alg"), str)
 
 
-def _url_password(text: str) -> str | None:
+def _url_password(text: str, lo: int, hi: int) -> str | None:
     """HIGH for a URL with an inline password; LOW when every such password is a placeholder
     (docs and READMEs are full of "user:password@host" and "${DB_PASSWORD}")."""
     level = None
-    for m in _URL_USERINFO.finditer(text):
+    for m in _URL_USERINFO.finditer(text, lo, min(len(text), hi + _REACH)):
+        if m.start() >= hi:
+            break  # matches start at "://", which no match holds after its start: none hides another
         i = start = m.start()
         while start > 0 and i - start < 32 and text[start - 1] in _SCHEME_CHARS:
             start -= 1
@@ -166,46 +168,54 @@ _CONN_PASSWORD_VALUE = re.compile(r"[ \t]{0,2}([^;\"'\r\n]{1,128})")
 _CONN_HOST_KEYS = ("server=", "data source=", "host=", "address=", "addr=")
 
 
-def _keyed_secret(text: str) -> str | None:
-    lowered = text.translate(_ASCII_LOWER)  # same length and offsets as text, unlike str.lower()
+def _keyed_secret(text: str, lo: int, hi: int) -> str | None:
+    # Lower-cased around [lo, hi) only (same length and offsets as text, unlike str.lower()): `base` is
+    # where it starts in text. Keys start in [lo, hi); the connection-string check looks back 300.
+    base = max(0, lo - _CONTEXT)
+    lowered = text[base : min(len(text), hi + _REACH)].translate(_ASCII_LOWER)
     for key in _AWS_SECRET_KEYS:
-        i = lowered.find(key)
+        i = lowered.find(key, lo - base, hi - base + len(key) - 1)
         while i != -1:
-            if (i == 0 or text[i - 1] not in _WORD_CHARS) and _AWS_SECRET_VALUE.match(text, i + len(key)):
+            at = base + i
+            if (at == 0 or text[at - 1] not in _WORD_CHARS) and _AWS_SECRET_VALUE.match(text, at + len(key)):
                 return HIGH
-            i = lowered.find(key, i + 1)
+            i = lowered.find(key, i + 1, hi - base + len(key) - 1)
     level = None
     for key in _CONN_PASSWORD_KEYS:
-        i = lowered.find(key)
+        i = lowered.find(key, lo - base, hi - base + len(key) - 1)
         while i != -1:
-            if i == 0 or text[i - 1] in "; \t\"'":
-                m = _CONN_PASSWORD_VALUE.match(text, i + len(key))
-                lo = max(0, i - 300)
-                seg = lowered[max(lo, *(lowered.rfind(c, lo, i) + 1 for c in "\n\"'")) : i]
+            at = base + i
+            if at == 0 or text[at - 1] in "; \t\"'":
+                m = _CONN_PASSWORD_VALUE.match(text, at + len(key))
+                back = max(0, i - 300)
+                seg = lowered[max(back, *(lowered.rfind(c, back, i) + 1 for c in "\n\"'")) : i]
                 value = m.group(1).strip() if m else ""
                 if value and ";" in seg and any(k in seg for k in _CONN_HOST_KEYS):
                     if not _PLACEHOLDER.fullmatch(value):
                         return HIGH
                     level = LOW
-            i = lowered.find(key, i + 1)
+            i = lowered.find(key, i + 1, hi - base + len(key) - 1)
     return level
 
 
-def _credential(text: str) -> str | None:
-    if _CREDENTIAL_UPPER.search(text):
+def _credential(text: str, lo: int, hi: int) -> str | None:
+    # A match of the shared scan that starts before hi ends within _REACH of it, so endpos never cuts one.
+    m = _CREDENTIAL_UPPER.search(text, lo, min(len(text), hi + _REACH))
+    if m and m.start() < hi:
         return HIGH
     for prefix, pattern in _CREDENTIAL_LOWER:
-        i = text.find(prefix)
+        end = hi + len(prefix) - 1  # the prefix starts before hi
+        i = text.find(prefix, lo, end)
         while i != -1:
             if i == 0 or text[i - 1] not in _TOKEN_CHARS:
-                m = pattern.match(text, i)
+                m = pattern.match(text, i)  # a JWT may run 10 KB past hi: matched on the whole text
                 if m and (prefix != "eyJ" or _jwt_header_ok(m.group())):
                     return HIGH
-            i = text.find(prefix, i + 1)
-    keyed = _keyed_secret(text)
+            i = text.find(prefix, i + 1, end)
+    keyed = _keyed_secret(text, lo, hi)
     if keyed == HIGH:
         return HIGH
-    url = _url_password(text) if "://" in text else None
+    url = _url_password(text, lo, hi) if text.find("://", lo, hi + 2) != -1 else None
     return url or keyed
 
 
@@ -236,6 +246,10 @@ _CARD_CONTEXT = re.compile(
 )
 _IBAN_GROUP_BEFORE = re.compile(r"(?:\A|[^A-Za-z0-9])(?=[0-9]{0,3}[A-Z])[A-Z0-9]{4} \Z")
 _CONTEXT_BEFORE, _CONTEXT_AFTER = 48, 32
+# Windows (`detect_windows`): a value starting in a window is judged with at most _CONTEXT characters before
+# it and, but for a JWT (matched on the whole text), within _REACH after the window's end (the longest
+# other match, a PEM header block, is about 710 characters, plus its context).
+_CONTEXT, _REACH = 1024, 1024
 
 # (low, high, lengths) on the leading digits: Visa, Mastercard, Amex, Discover, JCB, Diners, UnionPay,
 # Maestro.
@@ -409,9 +423,15 @@ def _bad_edge(text: str, i: int, step: int) -> bool:
     return c in ".-" and 0 <= j < len(text) and text[j] in _DIGITS
 
 
-def _numbers(text: str, want: frozenset[str], found: dict[str, str]) -> None:
+def _numbers(text: str, want: frozenset[str], found: dict[str, str], pos: int, hi: int) -> int:
+    """Candidates that start in [pos, hi); returns where the next window's scan resumes: the scan's own
+    position, so a window never starts inside a number an earlier one judged."""
     card, gov, phone = "payment_card" in want, "gov_id" in want, "phone" in want
-    for m in _NUMBER.finditer(text):
+    resume = pos
+    for m in _NUMBER.finditer(text, pos, min(len(text), hi + _REACH)):
+        if m.start() >= hi:
+            break
+        resume = m.end()
         s, start = m.group(), m.start()
         # Nothing below has fewer than 9 digits except E.164 (8): skip dates, versions, short numbers.
         if len(_only_digits(s)) < (8 if s[0] == "+" else 9):
@@ -446,7 +466,8 @@ def _numbers(text: str, want: frozenset[str], found: dict[str, str]) -> None:
                     found["phone"] = level
                     phone = level != HIGH
         if not (card or gov or phone):
-            return
+            break
+    return max(hi, resume)
 
 
 # --- upper-case codes: UK NINO (gov_id) and IBAN (IBAN_CATEGORY) -----------------------------------------
@@ -495,10 +516,15 @@ def _iban_in(s: str) -> bool:
     return iban_ok(compact)
 
 
-def _upper_codes(text: str, want: frozenset[str], found: dict[str, str]) -> None:
+def _upper_codes(text: str, want: frozenset[str], found: dict[str, str], pos: int, hi: int) -> int:
+    """As _numbers: candidates starting in [pos, hi); returns where the next window resumes."""
     nino = "gov_id" in want and "gov_id" not in found
     iban = IBAN_CATEGORY in want and found.get(IBAN_CATEGORY) != HIGH
-    for m in _UPPER_CODE.finditer(text):
+    resume = pos
+    for m in _UPPER_CODE.finditer(text, pos, min(len(text), hi + _REACH)):
+        if m.start() >= hi:
+            break
+        resume = m.end()
         start = m.start()
         if start and text[start - 1] in _WORD_CHARS:
             continue
@@ -511,7 +537,8 @@ def _upper_codes(text: str, want: frozenset[str], found: dict[str, str]) -> None
                 found[IBAN_CATEGORY] = HIGH
                 iban = False
         if not (nino or iban):
-            return
+            break
+    return max(hi, resume)
 
 
 # --- email -------------------------------------------------------------------------------------------------
@@ -527,30 +554,30 @@ _NOT_TLD = frozenset(
 )
 
 
-def _email(text: str) -> bool:
-    if "@" not in text:
+def _email(text: str, lo: int, hi: int) -> bool:
+    if text.find("@", lo, hi) == -1:
         return False
-    reversed_text: str | None = None
     n = len(text)
-    for m in _EMAIL_DOMAIN.finditer(text):
+    for m in _EMAIL_DOMAIN.finditer(text, lo, min(n, hi + _REACH)):
         at, end = m.start(), m.end()
+        if at >= hi:
+            break  # matches start at "@", which no match holds after its start: none hides another
         domain, tld = m.group(1), m.group(2)
         if tld.lower() in _NOT_TLD or any(label[0] == "-" or label[-1] == "-" for label in domain.split(".")):
             continue
-        if reversed_text is None:
-            reversed_text = text[::-1]
-        lm = _LOCAL_REVERSED.match(reversed_text, n - at)
+        lm = _LOCAL_REVERSED.match(text[max(0, at - 65) : at][::-1])  # the local part, read backwards
         if not lm:
             continue
-        start = at - (lm.end() - lm.start())
+        start = at - lm.end()
         if start and (text[start - 1] in _LOCAL_CHARS or text[start - 1] == "/"):
             continue  # longer than 64 characters, or "scheme://user@host"
         local = text[start:at]
         if local[0] == "." or local[-1] == "." or ".." in local:
             continue
         if start and text[start - 1] == ":":  # "scheme://user:pass@host" is userinfo, not an address
-            token_start = max(text.rfind(c, 0, start) for c in " \t\r\n\"'<(") + 1
-            if "://" in text[max(token_start, start - 600) : start]:
+            back = max(0, start - 600)
+            token_start = max(text.rfind(c, back, start) for c in " \t\r\n\"'<(") + 1
+            if "://" in text[max(token_start, back) : start]:
                 continue
         if end < n and text[end] == ":" and end + 1 < n and text[end + 1] not in " \t\r\n":
             continue  # scp-style git@github.com:org/repo
@@ -635,7 +662,49 @@ def _topics(text: str, want: frozenset[str], found: dict[str, str]) -> None:
             found[topic] = LOW
 
 
-# --- entry point -----------------------------------------------------------------------------------------
+class _Topics:
+    """_topics over a text fed in pieces, in order, with the same result as one call: a word cut by a
+    piece's end is carried into the next, and the last two whole words are kept for phrases."""
+
+    def __init__(self) -> None:
+        self.seen: dict[str, set[str]] = {"health": set(), "finance": set()}
+        self.strong: set[str] = set()
+        self.tail: list[str] = []  # the last two whole words before `pending`
+        self.pending = ""  # a word the last piece ended inside (capped: past 64 it can match nothing)
+
+    def feed(self, piece: str, last: bool) -> None:
+        normalized = piece.lower().translate(_TOPIC_SPACE)
+        words = normalized.split()
+        if self.pending:
+            if words and not normalized[0].isspace():
+                words[0] = self.pending + words[0]
+            else:
+                words.insert(0, self.pending)
+        self.pending = ""
+        if not last and words and not normalized[-1].isspace():
+            self.pending = words.pop()[:65]
+        seq = self.tail + words
+        for word in set(words) & _TOPIC_KEYS:
+            topic, is_strong = _TOPIC_WORDS[word]
+            self.seen[topic].add(word)
+            if is_strong:
+                self.strong.add(topic)
+        if set(seq) & _PHRASE_WORDS:
+            padded = " " + " ".join(seq) + " "
+            for phrase, topic, is_strong in _TOPIC_PHRASES:
+                if f" {phrase} " in padded:
+                    self.seen[topic].add(phrase)
+                    if is_strong:
+                        self.strong.add(topic)
+        self.tail = seq[-2:]
+
+    def finish(self, want: frozenset[str], found: dict[str, str]) -> None:
+        for topic in ("health", "finance"):
+            if topic in want and topic not in found and (topic in self.strong or len(self.seen[topic]) >= 2):
+                found[topic] = LOW
+
+
+# --- entry points ----------------------------------------------------------------------------------------
 
 
 def detect(text: str, categories: Collection[str] = CATEGORIES, max_chars: int = 1_000_000) -> dict[str, str]:
@@ -644,6 +713,29 @@ def detect(text: str, categories: Collection[str] = CATEGORIES, max_chars: int =
     Only the requested categories are checked. Raises TypeError for a non-str text and ValueError for an
     unknown category or a negative max_chars. Returns labels only: never text, spans or counts.
     """
+    text, want = _arguments(text, categories, max_chars)
+    found: dict[str, str] = {}
+    if not text or not want:
+        return found
+    n = len(text)
+    if "credential" in want:
+        level = _credential(text, 0, n)
+        if level:
+            found["credential"] = level
+    if want & _NUMBER_CATEGORIES:
+        _numbers(text, want, found, 0, n)
+    if ("gov_id" in want and "gov_id" not in found) or (
+        IBAN_CATEGORY in want and found.get(IBAN_CATEGORY) != HIGH
+    ):
+        _upper_codes(text, want, found, 0, n)
+    if "email" in want and _email(text, 0, n):
+        found["email"] = HIGH
+    if ("health" in want and "health" not in found) or ("finance" in want and "finance" not in found):
+        _topics(text, want, found)
+    return {c: found[c] for c in CATEGORIES if c in found}
+
+
+def _arguments(text: object, categories: Collection[str], max_chars: int) -> tuple[str, frozenset[str]]:
     if not isinstance(text, str):
         raise TypeError("text must be str")
     want = frozenset(categories)
@@ -651,23 +743,57 @@ def detect(text: str, categories: Collection[str] = CATEGORIES, max_chars: int =
         raise ValueError("unknown detector category")
     if max_chars < 0:
         raise ValueError("max_chars must be >= 0")
-    if len(text) > max_chars:
-        text = text[:max_chars]
+    return text[:max_chars], want
+
+
+WINDOW = 8192
+_TOPIC_CATEGORIES = frozenset(("health", "finance"))
+
+
+def detect_windows(
+    text: str,
+    categories: Collection[str] = CATEGORIES,
+    max_chars: int = 1_000_000,
+    pace: Callable[[], None] | None = None,
+    window: int = WINDOW,
+) -> dict[str, str]:
+    """`detect`, with the same result, in windows of `window` characters, calling `pace` before each (on a
+    thread that must hand the GIL back between them: one call over 1 MB holds it for hundreds of ms).
+
+    Each window judges only the values that start inside it, with the whole text as context; scans whose
+    matches cannot overlap resume where the last window's stopped, and topic words are carried across
+    windows, so no window ever sees a value cut, or loses the context before it. A window's work is
+    bounded by its size plus _CONTEXT and _REACH (a JWT is matched on the whole text, as in `detect`)."""
+    if window < 1:
+        raise ValueError("window must be >= 1")
+    text, want_all = _arguments(text, categories, max_chars)
+    n = len(text)
+    if n <= window:
+        return detect(text, want_all)
     found: dict[str, str] = {}
-    if not text or not want:
-        return found
-    if "credential" in want:
-        level = _credential(text)
-        if level:
-            found["credential"] = level
-    if want & _NUMBER_CATEGORIES:
-        _numbers(text, want, found)
-    if ("gov_id" in want and "gov_id" not in found) or (
-        IBAN_CATEGORY in want and found.get(IBAN_CATEGORY) != HIGH
-    ):
-        _upper_codes(text, want, found)
-    if "email" in want and _email(text):
-        found["email"] = HIGH
-    if ("health" in want and "health" not in found) or ("finance" in want and "finance" not in found):
-        _topics(text, want, found)
+    numbers_at = codes_at = 0
+    topics = _Topics() if want_all & _TOPIC_CATEGORIES else None
+    for lo in range(0, n, window):
+        if pace is not None:
+            pace()
+        hi = min(n, lo + window)
+        want = frozenset(c for c in want_all if found.get(c) != HIGH and c not in _TOPIC_CATEGORIES)
+        if "credential" in want:
+            level = _credential(text, lo, hi)
+            if level:
+                found["credential"] = level
+        if want & _NUMBER_CATEGORIES:
+            numbers_at = _numbers(text, want, found, numbers_at, hi)
+        if "gov_id" in want or IBAN_CATEGORY in want:
+            codes_at = _upper_codes(text, want, found, codes_at, hi)
+        if "email" in want and _email(text, lo, hi):
+            found["email"] = HIGH
+        if topics is not None:
+            topics.feed(text[lo:hi], hi == n)
+            if all(t in found or t not in want_all for t in _TOPIC_CATEGORIES):
+                topics = None
+            else:
+                topics.finish(want_all, found)  # a topic, once found, stays: stop feeding when both are
+        if all(found.get(c) == HIGH or (c in _TOPIC_CATEGORIES and c in found) for c in want_all):
+            break
     return {c: found[c] for c in CATEGORIES if c in found}

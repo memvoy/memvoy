@@ -18,7 +18,7 @@ from collections.abc import Callable
 from datetime import datetime, timezone
 from typing import Any
 
-from . import _config, _context, _producer
+from . import _config, _context, _labels, _producer
 from ._config import Settings
 from ._keys import Hasher
 
@@ -45,12 +45,25 @@ class TextJobs:
     def __init__(self, hasher: Hasher) -> None:
         self.hasher = hasher
         self.items: list[tuple[dict[str, object], str, str, bool]] = []
+        self.labelled: list[tuple[dict[str, object], str]] = []
+        self.late: list[Callable[[], None]] = []
         self.size = 0
 
-    def add(self, text: object, out: dict[str, object], key: str = "content_hash", fps: bool = True) -> None:
+    def add(
+        self,
+        text: object,
+        out: dict[str, object],
+        key: str = "content_hash",
+        fps: bool = True,
+        labels: bool = False,
+    ) -> None:
+        """`labels`: also put the text's content labels (F2, `_labels`) on `out`; left out (not scanned)
+        if a detector fails."""
         if isinstance(text, str):
             self.items.append((out, key, text, fps))
             self.size += len(text)
+            if labels:
+                self.labelled.append((out, text))
 
     def __call__(self, event: dict[str, object]) -> None:
         # Runs on the sender thread, which hands over the GIL about every 2 ms (`_pace`): an
@@ -65,6 +78,12 @@ class TextJobs:
                 fps = self.hasher.fingerprints(text, _pace)
                 if fps:
                     out["fps"] = fps
+        for out, text in self.labelled:
+            ok, found = attempt(_labels.scan, text, pace=_pace)
+            if ok:
+                out["labels"] = _labels.wire(found)
+        for job in self.late:  # more work on the event's fields, here off the caller's thread
+            safe(job)
 
 
 PACE_S = 0.002  # the sender's longest stretch of hashing between GIL handovers

@@ -19,7 +19,7 @@ from test_sdk_mem0 import producer as _mem0_producer  # noqa: F401
 from test_sdk_sender import Collector, eventually
 from test_sdk_sender import make as make_producer
 
-from memvoy import _access
+from memvoy import _access, _detect
 from memvoy._errors import AddGuardError
 from memvoy.mem0 import AsyncMemory, Memory
 
@@ -233,7 +233,7 @@ def test_the_producer_fetches_the_rules_with_its_kinds_and_etag(collector, tmp_p
     p.start()
     try:
         eventually(lambda: p.access is not None and p.access.rules is not None)
-        assert collector.rule_gets[0]["Memvoy-Rule-Kinds"] == "owner,owner_first,agent_private,label"
+        assert collector.rule_gets[0]["Memvoy-Rule-Kinds"] == "owner,owner_first,agent_private,label,category"
         assert "If-None-Match" not in collector.rule_gets[0]
         p._rules_due = 0.0
         p._wake.set()
@@ -612,3 +612,235 @@ def test_a_search_result_relabelled_to_the_reader_is_recorded_and_dropped_only_i
         None,
     ]
     assert [r["id"] for r in got["results"]] == (["m-2"] if mode == "enforce" else [MEM_ID, "m-2"])
+
+
+# ---- category rules (96e7f9eb) ---------------------------------------------------------------------------
+
+
+def category(cid: str, mode: str, writers: dict[str, str] | None = None) -> dict:
+    r = {"id": cid, "kind": "category", "category": cid, "mode": mode}
+    r["writers"] = [{"target": HASHER.native(m), "agent": a} for m, a in (writers or {}).items()]
+    return r
+
+
+ALL_CATEGORIES = ("credential", "payment_card", "gov_id", "health", "finance")
+
+
+def cat_check(
+    body: bytes | None,
+    memory: str | None,
+    found: dict,
+    complete: bool = True,
+    own=(),
+    categories=ALL_CATEGORIES,
+    required=False,
+):
+    index = _access.Index(_access.parse(body) if body is not None else None, KID, required)
+    owned = {HASHER.native(m) for m in own}
+    native = HASHER.native(memory) if memory is not None else None
+    verdicts = index.category_verdicts(native, categories, found, complete, owned.__contains__)
+    return [(v.rule_id, v.mode, v.cause) for v in verdicts]
+
+
+def test_a_category_hit_is_readable_by_its_writer_only():
+    body = doc(category("credential", "enforce", {MEM_ID: "billing"}))  # caller: support (verified)
+    assert cat_check(body, MEM_ID, {"credential": "high"}) == [("credential", "enforce", "rule")]
+    assert cat_check(doc(category("credential", "enforce", {MEM_ID: "support"})), MEM_ID,
+                     {"credential": "high"}) == []  # fmt: skip
+    unverified = doc(category("credential", "enforce", {MEM_ID: "support"}), verified=False)
+    assert cat_check(unverified, MEM_ID, {"credential": "high"}) == [("credential", "enforce", "rule")]
+    assert cat_check(body, MEM_ID, {}) == []  # no hit, scanned in full
+
+
+def test_an_unlisted_writer_is_unknown_unless_this_process_wrote_it():
+    body = doc(category("gov_id", "enforce"))
+    assert cat_check(body, MEM_ID, {"gov_id": "high"}) == [("gov_id", "enforce", "unknown_owner")]
+    assert cat_check(body, MEM_ID, {"gov_id": "high"}, own=[MEM_ID]) == []
+    assert cat_check(body, None, {"gov_id": "high"}) == [("gov_id", "enforce", "unknown_owner")]
+    listed = doc(category("gov_id", "enforce", {MEM_ID: "billing"}))
+    assert cat_check(listed, MEM_ID, {"gov_id": "high"}, own=[MEM_ID]) == [("gov_id", "enforce", "rule")]
+
+
+def test_an_unverified_caller_never_counts_its_own_writes():
+    # Spec f2-minimal-setup-server §3: a legacy multi-name token shares one producer, so another agent's
+    # fresh write would otherwise read as this one's.
+    body = doc(category("credential", "enforce"), verified=False)
+    assert cat_check(body, MEM_ID, {"credential": "high"}, own=[MEM_ID]) == [
+        ("credential", "enforce", "unknown_owner")]  # fmt: skip
+    assert cat_check(body, MEM_ID, {}, complete=False, own=[MEM_ID]) == [
+        ("credential", "enforce", "scan_incomplete")]  # fmt: skip
+    # Never fetched: own writes still count (the built-in rules block only other agents' memories).
+    assert cat_check(None, MEM_ID, {"credential": "high"}, own=[MEM_ID], required=True) == []
+
+
+def test_low_hits_health_and_finance_only_detect():
+    body = doc(category("payment_card", "enforce", {MEM_ID: "billing"}), category("health", "detect"),
+               category("finance", "detect"))  # fmt: skip
+    got = cat_check(body, MEM_ID, {"payment_card": "low", "health": "low", "finance": "low"})
+    # billing, listed by the payment_card rule, is the memory's writer for every rule.
+    assert got == [
+        ("payment_card", "detect", "rule"),
+        ("health", "detect", "rule"),
+        ("finance", "detect", "rule"),
+    ]
+    # A category the document leaves out (a rule that is off) gives nothing.
+    assert cat_check(doc(category("credential", "enforce")), MEM_ID, {"health": "low"}) == []
+
+
+def test_an_incomplete_scan_fails_closed_for_the_three_blocking_categories():
+    body = doc(category("credential", "enforce"), category("health", "detect"))
+    assert cat_check(body, MEM_ID, {}, complete=False) == [("credential", "enforce", "scan_incomplete")]
+    assert cat_check(body, MEM_ID, {"credential": "high"}, complete=False) == [
+        ("credential", "enforce", "unknown_owner")]  # fmt: skip
+    assert cat_check(body, MEM_ID, {}, complete=False, own=[MEM_ID]) == []
+
+
+def test_writers_come_from_every_rule_under_this_key_id():
+    private_rule = private(ULID_A, "detect", "support", [MEM_ID])  # lists support as MEM_ID's writer
+    body = doc(category("credential", "enforce"), private_rule)
+    assert cat_check(body, MEM_ID, {"credential": "high"}) == []
+    foreign = category("credential", "enforce")
+    foreign["writers"] = [{"target": f"k{KID + 1}:" + "A" * 43, "agent": "support"}]
+    assert cat_check(doc(foreign), MEM_ID, {"credential": "high"}) == [
+        ("credential", "enforce", "unknown_owner")]  # fmt: skip
+
+
+@pytest.mark.parametrize("required", [False, True])
+def test_never_fetched_applies_the_three_built_in_categories(required):
+    mode = "enforce" if required else "detect"
+    assert cat_check(None, MEM_ID, {"credential": "high", "health": "low"}, required=required) == [
+        ("credential", mode, "unknown_owner")]  # fmt: skip
+    index = _access.Index(None, KID, required)
+    assert index.scanned(True) == (("credential", "payment_card", "gov_id") if required else ())
+    assert index.enforcing is required
+
+
+def test_scanned_splits_the_categories_that_can_block():
+    body = doc(category("credential", "enforce"), category("gov_id", "detect"), category("health", "detect"))
+    index = _access.Index(_access.parse(body), KID)
+    assert index.scanned(True) == ("credential",) and index.scanned(False) == ("gov_id", "health")
+    assert index.enforcing
+
+
+# ---- category rules on Mem0 reads ---------------------------------------------------------------------
+
+AWS_KEY = "AKIA" + "Q" * 15 + "2"  # an AWS access key id shape (built from parts: no real-looking literal)
+SECRET = f"the deploy key is {AWS_KEY}"
+
+
+def search_rows(monkeypatch, rows) -> None:
+    monkeypatch.setattr(mem0.Memory, "search", lambda self, q, **kw: {"results": [dict(r) for r in rows]})
+
+
+def read_events(fake) -> list[dict]:
+    return [e for e in fake.events if e["kind"] == "memory.read"]
+
+
+def test_a_credential_written_by_another_agent_is_dropped_in_enforce(fake, monkeypatch):
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": SECRET, "user_id": USER},
+                              {"id": "m-2", "memory": "likes tea", "user_id": USER}])  # fmt: skip
+    guard_with(fake, doc(category("credential", "enforce", {MEM_ID: "billing"})))
+    got = make(Memory).search("key", filters={"user_id": USER})
+    assert [r["id"] for r in got["results"]] == ["m-2"]
+    (read,) = read_events(fake)
+    valid(fake.events)
+    assert [r.get("blocked") for r in read["results"]] == [
+        {"rule_id": "credential", "mode": "enforce", "cause": "rule"}, None]  # fmt: skip
+
+
+def test_a_detect_only_category_is_checked_off_the_callers_path_and_never_drops(fake, monkeypatch):
+    import memvoy.mem0 as hooks
+
+    calls = []
+    real_scan = hooks._scan
+    # pace (the sender thread's GIL handover) is given only to the late, sender-thread scans.
+    monkeypatch.setattr(hooks, "_scan", lambda t, c, pace=None: calls.append(pace) or real_scan(t, c, pace))
+    search_rows(
+        monkeypatch, [{"id": MEM_ID, "memory": SECRET + "; diagnosed with diabetes", "user_id": USER}]
+    )
+    guard_with(fake, doc(category("credential", "detect"), category("health", "detect")))
+    got = make(Memory).search("key", filters={"user_id": USER})
+    assert len(got["results"]) == 1 and calls and None not in calls
+    (read,) = read_events(fake)
+    # Both match; the recorded one is the lowest rule id among detect verdicts.
+    assert read["results"][0]["blocked"] == {
+        "rule_id": "credential",
+        "mode": "detect",
+        "cause": "unknown_owner",
+    }
+
+
+def test_a_late_verdict_joins_the_one_already_recorded_by_rule_order(fake, monkeypatch):
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": "my salary and mortgage", "user_id": OTHER_USER}])
+    guard_with(fake, doc(category("finance", "detect")))  # owner (detect) refuses it too: other user
+    make(Memory).search("money", filters={"user_id": USER})
+    (read,) = read_events(fake)
+    assert read["results"][0]["blocked"] == {"rule_id": "finance", "mode": "detect", "cause": "unknown_owner"}
+
+
+def test_an_agents_own_new_memory_is_readable_before_the_server_lists_it(fake, monkeypatch):
+    monkeypatch.setattr(
+        mem0.Memory,
+        "add",
+        lambda self, m, **kw: {"results": [{"id": MEM_ID, "memory": SECRET, "event": "ADD"}]},
+    )
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": SECRET, "user_id": USER}])
+    guard_with(fake, doc(category("credential", "enforce")))
+    m = make(Memory)
+    assert make(Memory).search("key", filters={"user_id": USER})["results"] == []  # not written here yet
+    m.add("remember the deploy key", user_id=USER, agent_id="support")
+    assert [r["id"] for r in m.search("key", filters={"user_id": USER})["results"]] == [MEM_ID]
+    first, last = (e for e in read_events(fake))
+    assert first["results"][0]["blocked"]["cause"] == "unknown_owner" and "blocked" not in last["results"][0]
+
+
+def test_own_writes_last_ten_minutes_and_keep_the_newest_ten_thousand():
+    now = [0.0]
+    own = _access.OwnWrites(clock=lambda: now[0])
+    own.add("a")
+    now[0] = _access.OWN_WRITES_S
+    assert "a" in own
+    now[0] += 1
+    assert "a" not in own
+    for i in range(_access.OWN_WRITES_MAX + 1):
+        own.add(f"m{i}")
+    assert "m0" not in own and "m1" in own and f"m{_access.OWN_WRITES_MAX}" in own
+
+
+def test_a_result_past_the_scan_cap_fails_closed_unless_it_is_known_to_be_the_readers(fake, monkeypatch):
+    long_text = "x " * (_access.READ_SCAN_MAX_CHARS // 2) + SECRET  # the key past the first 64 KB
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": long_text, "user_id": USER}])
+    guard_with(fake, doc(category("credential", "enforce")))
+    assert make(Memory).search("key", filters={"user_id": USER})["results"] == []
+    (read,) = read_events(fake)
+    assert read["results"][0]["blocked"] == {
+        "rule_id": "credential",
+        "mode": "enforce",
+        "cause": "scan_incomplete",
+    }
+    guard_with(fake, doc(category("credential", "enforce", {MEM_ID: "support"})))
+    assert len(make(Memory).search("key", filters={"user_id": USER})["results"]) == 1  # the caller wrote it
+
+
+def test_a_detector_error_on_the_callers_path_fails_closed(fake, monkeypatch):
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": "likes tea", "user_id": USER}])
+    guard_with(fake, doc(category("gov_id", "enforce")))
+    monkeypatch.setattr(_detect, "detect", lambda *a, **k: 1 / 0)
+    assert make(Memory).search("tea", filters={"user_id": USER})["results"] == []
+    (read,) = read_events(fake)
+    assert read["results"][0]["blocked"]["cause"] == "scan_incomplete"
+
+
+def test_required_and_never_fetched_blocks_another_writers_credential_from_the_first_read(fake, monkeypatch):
+    search_rows(monkeypatch, [{"id": MEM_ID, "memory": SECRET, "user_id": USER},
+                              {"id": "m-2", "memory": "likes tea", "user_id": USER}])  # fmt: skip
+    guard_with(fake, None, required=True)
+    assert [r["id"] for r in make(Memory).search("x", filters={"user_id": USER})["results"]] == ["m-2"]
+
+
+def test_adds_own_search_hides_another_writers_credential_from_mem0s_prompt(_mem0_producer):  # noqa: F811
+    guard_with(_mem0_producer, doc(category("credential", "enforce", {MEM_ID: "billing"})))
+    m = real_add_memory(Memory)
+    m.vector_store.rows[0] = (MEM_ID, SECRET, USER)
+    m.add("what is the key", user_id=USER, agent_id="support")
+    assert AWS_KEY not in m.llm.prompts[0] and "likes green tea" in m.llm.prompts[0]

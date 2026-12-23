@@ -20,7 +20,7 @@ from typing import Any
 
 import mem0  # type: ignore[import-untyped]  # Mem0 ships no type information
 
-from .. import _access, _config, _context, _events, _producer, _storeref
+from .. import _access, _config, _context, _detect, _events, _producer, _storeref
 from .._config import Settings
 from .._errors import AddGuardError, HashInputError
 from .._keys import Hasher
@@ -161,6 +161,7 @@ def _write(
         event["model"] = _model(memory, hasher, prompt)
     if outputs:
         event["outputs"] = outputs
+        _own_writes(settings, outputs)
     keys = _events.key_names(metadata)
     if keys:
         event["meta_keys"] = keys
@@ -180,6 +181,21 @@ def _write(
     )
 
 
+def _own_writes(settings: Settings, outputs: list[dict[str, object]]) -> None:
+    """Memories this agent just wrote (ADD, UPDATE) are its own to read until the server lists their
+    writer (category rules, `_access.OwnWrites`)."""
+    producer = _producer.get(settings)
+    access = producer.access if producer is not None else None
+    if access is None:
+        return
+    for output in outputs:
+        native_id = output.get("native_id")
+        if output.get("event") in ("ADD", "UPDATE") and isinstance(native_id, dict):
+            h = native_id.get("h")
+            if isinstance(h, str):
+                access.own.add(h)
+
+
 def _write_outputs(hasher: Hasher, text: _events.TextJobs, result: object) -> list[dict[str, object]]:
     items = result.get("results") if isinstance(result, dict) else None
     out: list[dict[str, object]] = []
@@ -191,7 +207,8 @@ def _write_outputs(hasher: Hasher, text: _events.TextJobs, result: object) -> li
         if native_id is None or event not in EVENTS:
             continue
         output: dict[str, object] = {"native_id": native_id, "event": event}
-        text.add(item.get("memory"), output)
+        # The stored text as Mem0 returns it (it rewrites what it was given): what a read can return.
+        text.add(item.get("memory"), output, labels=event != "DELETE")
         out.append(output)
     return out
 
@@ -245,11 +262,13 @@ def _read(
     recorded: list[tuple[dict[str, object], object]] = []  # (result entry, its text)
     entries: dict[int, dict[str, object]] = {}  # item index -> its recorded entry
     seen: list[_access.Result] = []  # every result, as the guard sees it
+    texts: list[object] = []  # every result's text as the store returned it (category rules)
     past = 0  # results past the last page that can be sent: counted, not recorded
     for i, item in enumerate(items):
         native_id = _events.native(hasher, item.get("id")) if isinstance(item, dict) else None
         user = _entity(item.get("user_id")) if isinstance(item, dict) else None
         seen.append(_access.Result(native_id["h"] if native_id else None, user))
+        texts.append(item.get("memory") if isinstance(item, dict) else None)
         if native_id is None:
             continue
         if len(recorded) == MAX_RESULTS * MAX_READ_PAGES:
@@ -273,7 +292,7 @@ def _read(
         if details:
             entry["score_details"] = details
         recorded.append((entry, item.get("memory")))
-    drop = _guard(settings, hasher, read_user, seen, entries)
+    drop, late = _guard(settings, hasher, read_user, seen, entries, texts)
     # Results past MAX_READ_PAGES pages count in total_results but are not sent: their pages are missing,
     # a gap in that read, never a smaller read (specs/m02-ledger-formats.md §10).
     total = len(recorded) + past
@@ -284,6 +303,9 @@ def _read(
         text = _events.TextJobs(hasher)  # content hashes on the sender thread (design 9.9)
         for entry, memory in page:
             text.add(memory, entry, fps=False)  # no text: no content_hash (v2; v1 leaves the result out)
+        if late is not None:
+            on_page = {id(entry) for entry, _ in page}
+            text.late.append(late.job([t for t in late.items if id(t[0]) in on_page]))
         body = dict(event, results=[entry for entry, _ in page], total_results=total)
         if pages > 1:
             body["page"] = {"index": index, "count": pages}
@@ -298,29 +320,84 @@ def _read(
     return drop
 
 
+def _scan(text: str, categories: tuple[str, ...], pace: Any = None) -> tuple[dict[str, str], bool]:
+    """The read-time scan of one result (its first 64 KB): (found, complete). A detector error is an
+    incomplete scan (fail closed: scan_incomplete for credential, payment_card and gov_id)."""
+    try:
+        if pace is None:
+            found = _detect.detect(text, categories, _access.READ_SCAN_MAX_CHARS)
+        else:
+            found = _detect.detect_windows(text, categories, _access.READ_SCAN_MAX_CHARS, pace)
+    except Exception:  # noqa: BLE001 - a detector bug must not open the guard
+        return {}, False
+    return found, len(text) <= _access.READ_SCAN_MAX_CHARS
+
+
+class _Late:
+    """Detect-only category checks of a read's recorded results, run on the sender thread (decided: Maruf,
+    ask ed6bf242 A): they never drop a result, so the caller's thread does not wait for them. Each
+    verdict joins the one already on the result by the usual order."""
+
+    def __init__(self, index: _access.Index, own: _access.OwnWrites, categories: tuple[str, ...]) -> None:
+        self.index, self.own, self.categories = index, own, categories
+        self.items: list[tuple[dict[str, object], str | None, str]] = []  # (entry, native hash, text)
+
+    def job(self, items: list[tuple[dict[str, object], str | None, str]]) -> Any:
+        def run() -> None:
+            for entry, native_hash, text in items:
+                found, complete = _scan(text, self.categories, _events._pace)
+                verdicts = self.index.category_verdicts(
+                    native_hash, self.categories, found, complete, self.own.__contains__
+                )
+                recorded = entry.get("blocked")
+                if isinstance(recorded, dict):
+                    verdicts.append(_access.Verdict(recorded["rule_id"], recorded["mode"], recorded["cause"]))
+                if verdicts:
+                    entry["blocked"] = min(verdicts, key=_access.order).wire()
+
+        return run
+
+
 def _guard(
     settings: Settings,
     hasher: Hasher,
     read_user: object,
     seen: list[_access.Result],
     entries: dict[int, dict[str, object]],
-) -> set[int]:
+    texts: list[object],
+) -> tuple[set[int], _Late | None]:
     """The F2 guard (`_access`) on this read: each verdict goes on its recorded result (`blocked`); the
-    indexes of results with an enforce verdict are returned, for the hook to leave out."""
+    indexes of results with an enforce verdict are returned, for the hook to leave out, with the
+    detect-only category checks left for the sender thread. Category rules that can block scan here,
+    on the caller's thread, before the agent gets the results."""
     producer = _producer.get(settings)
     access = producer.access if producer is not None else None
     if access is None:
-        return set()
+        return set(), None
+    index, own = access.index, access.own
+    blocking, deferred = index.scanned(True), index.scanned(False)
+    late = _Late(index, own, deferred) if deferred else None
     user = _entity(read_user)
     drop: set[int] = set()
-    for i, verdict in enumerate(access.index.check(user, seen, hasher.native)):
+    for i, verdict in enumerate(index.check(user, seen, hasher.native)):
+        text = texts[i]
+        if blocking and isinstance(text, str):
+            found, complete = _scan(text, blocking)
+            found_verdicts = index.category_verdicts(
+                seen[i].native_hash, blocking, found, complete, own.__contains__
+            )
+            if verdict is not None:
+                found_verdicts.append(verdict)
+            verdict = min(found_verdicts, key=_access.order) if found_verdicts else None
+        if late is not None and i in entries and isinstance(text, str):
+            late.items.append((entries[i], seen[i].native_hash, text))
         if verdict is None:
             continue
         if i in entries:
             entries[i]["blocked"] = verdict.wire()
         if verdict.mode == "enforce":
             drop.add(i)
-    return drop
+    return drop, late
 
 
 ALL = frozenset({-1})  # every result: the guard failed while a rule enforces (fail closed)
@@ -532,7 +609,7 @@ def _after_update(m: Any, memory_id: object, kw: dict[str, Any], exc: BaseExcept
     pair = _events.native(current[1], memory_id) if exc is None else None
     output: dict[str, object] = {"native_id": pair, "event": "UPDATE"} if pair is not None else {}
     if output:
-        text.add(kw.get("text") if kw.get("text") is not None else kw.get("data"), output)
+        text.add(kw.get("text") if kw.get("text") is not None else kw.get("data"), output, labels=True)
     outputs = [output] if output else []
     _write(
         m, "update", scope_values={}, outputs=outputs, metadata=kw.get("metadata"), exc=exc, text=text,
