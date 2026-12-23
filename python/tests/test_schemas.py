@@ -457,7 +457,8 @@ def test_every_ledgered_kind_has_a_schema(version):
 
 
 def test_v2_differs_from_v1_only_in_memory_read():
-    """v2 is v1 plus memory.read paging (DECISIONS 2026-12-16); any other change needs its own decision."""
+    """v2 is v1 plus memory.read paging (DECISIONS 2026-12-16) and the view grant's source-id-only
+    hash_check target (DECISIONS 2026-12-23, ask 43cfe476); any other change needs its own decision."""
     v1, v2 = ALL_SCHEMAS / "v1", ALL_SCHEMAS / "v2"
     files = sorted({p.relative_to(d).as_posix() for d in (v1, v2) for p in d.rglob("*.json")})
     changed = []
@@ -470,7 +471,7 @@ def test_v2_differs_from_v1_only_in_memory_read():
         old = old.replace("Memvoy v1 schemas", "Memvoy v2 schemas")
         if old != b.read_text(encoding="utf-8"):
             changed.append(rel)
-    assert changed == ["events/memory.read.json", "ledger/memory.read.json"]
+    assert changed == ["events/memory.read.json", "ledger/memory.read.json", "view-grant.json"]
 
 
 WRITE_PATH_KINDS = {"write.expect", "command.lease", "command.reject"}

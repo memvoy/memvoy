@@ -15,5 +15,10 @@
   "events/memory.read/invalid-blocked-without-mode.json": {"json_path": "$.results[0].blocked", "validator": "required"},
   "events/memory.read/invalid-blocked-without-cause.json": {"json_path": "$.results[0].blocked", "validator": "required"},
   "events/memory.read/invalid-blocked-rules-unavailable.json": {"json_path": "$.results[0].blocked.rule_id", "validator": "anyOf"},
-  "events/memory.read/invalid-blocked-unknown-cause.json": {"json_path": "$.results[0].blocked.cause", "validator": "enum"}
+  "events/memory.read/invalid-blocked-unknown-cause.json": {"json_path": "$.results[0].blocked.cause", "validator": "enum"},
+  "view-grant/invalid-hash-check-source-with-read-hash.json": {"json_path": "$.expect", "validator": "not"},
+  "view-grant/invalid-hash-check-source-with-resolver.json": {"json_path": "$.target", "validator": "oneOf"},
+  "view-grant/invalid-hash-check-source-without-expect.json": {"json_path": "$", "validator": "required"},
+  "view-grant/invalid-hash-check-source-without-version-hash.json": {"json_path": "$.expect", "validator": "required"},
+  "view-grant/invalid-source-content-without-ref.json": {"json_path": "$.purpose", "validator": "const"}
 }
