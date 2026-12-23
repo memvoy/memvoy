@@ -35,6 +35,13 @@
           "additionalProperties": false
         },
         {
+          "description": "hash_check of a text source (design 12.6, paste fallback): the source has a recorded hash (expect.version_hash) but no ref, so only its id",
+          "type": "object",
+          "properties": {"source_id": {"$ref": "defs.json#/$defs/ulid"}},
+          "required": ["source_id"],
+          "additionalProperties": false
+        },
+        {
           "description": "plan_verify (plan and prove): one read-only verify request over a plan's items in one store",
           "type": "object",
           "properties": {
@@ -121,7 +128,7 @@
   },
   "required": ["v", "tenant", "aud", "sub", "role", "purpose", "target", "iat", "exp", "nonce", "request_id"],
   "additionalProperties": false,
-  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused. plan_export (plan-export contract) takes the export target, and only it: items_sha256 as for plan_verify; format python or curl. Its roles are operator and admin only. Its answer is a script carrying memory text, streamed to the person through the control plane and stored nowhere, like Show text; the control plane ledgers audit.export. expect is refused. plan_subjects (plan-erasure contract, route 1) takes the subjects target, and only it: subjects_sha256 is the lowercase hex SHA-256 of the exact subject bytes the body carries as base64url, compared as for items_sha256. Its role is admin only, and expect is refused. Its answer is keyed hashes and probe counts, never plaintext.",
+  "$comment": "plan_verify (briefs: plan-verify contract) takes the plan target, and only it. items_sha256 is the lowercase hex SHA-256 of the exact item bytes the request body carries as base64url; there is no canonical form: the data plane hashes the decoded bytes and compares. The role jobs (the automatic and hourly verify runs, sub the jobs principal's fixed system ULID) is allowed only for plan_verify: here, and again in viewgrant.Sign and memvoy-data. memvoy-data answers plan_verify with statuses and counts only, never text, since a system principal may hold the grant. expect means nothing for plan_verify and is refused. plan_export (plan-export contract) takes the export target, and only it: items_sha256 as for plan_verify; format python or curl. Its roles are operator and admin only. Its answer is a script carrying memory text, streamed to the person through the control plane and stored nowhere, like Show text; the control plane ledgers audit.export. expect is refused. plan_subjects (plan-erasure contract, route 1) takes the subjects target, and only it: subjects_sha256 is the lowercase hex SHA-256 of the exact subject bytes the body carries as base64url, compared as for items_sha256. Its role is admin only, and expect is refused. Its answer is keyed hashes and probe counts, never plaintext. The source-id-only target (v2) is for hash_check only, the paste check of a text source: expect.version_hash is the source's recorded hash and read_hash is refused; the data plane answers match true or false and discards the pasted text.",
   "allOf": [
     {
       "if": {"properties": {"purpose": {"const": "plan_verify"}}, "required": ["purpose"]},
@@ -143,6 +150,13 @@
       "if": {"properties": {"purpose": {"const": "plan_subjects"}}, "required": ["purpose"]},
       "then": {"properties": {"target": {"required": ["subjects_sha256"]}, "role": {"enum": ["admin"]}}, "not": {"required": ["expect"]}},
       "else": {"properties": {"target": {"not": {"required": ["subjects_sha256"]}}}}
+    },
+    {
+      "if": {"properties": {"target": {"required": ["source_id"], "not": {"required": ["external_ref"]}}}, "required": ["target"]},
+      "then": {
+        "properties": {"purpose": {"const": "hash_check"}, "expect": {"required": ["version_hash"], "not": {"required": ["read_hash"]}}},
+        "required": ["expect"]
+      }
     }
   ]
 }
