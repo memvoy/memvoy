@@ -5,7 +5,8 @@ The collector serves each agent token its rules document, `GET /v1/access/rules`
 
     {"generated_at", "caller": {"agent": <bound name> | null, "verified": bool}, "install_mode",
      "rules": [{"id", "kind", "mode", "agent"?, "scope"?, "kids"?, "targets"?, "allowed_agents"?,
-                "category"?, "writers"?: [{"target", "agent"}], "writers_truncated"?}]}
+                "category"?, "writers"?: [{"target", "agent"}], "writers_truncated"?,
+                "first_owners"?: [{"target", "owner"}], "first_owners_truncated"?}]}
 
 Each producer (one per agent file, so per token) fetches it on its sender thread at start and every 60 s
 with ETag/304, sends `Memvoy-Rule-Kinds` (the kinds this SDK enforces), and keeps the last document on
@@ -18,7 +19,12 @@ per result, every rule that would refuse it gives a verdict `blocked {rule_id, m
 recorded is enforce before detect, then the lowest rule_id in byte order. A result with an enforce verdict
 is dropped from what the agent gets (still recorded on memory.read); detect only records.
 - owner (built in): a read scoped to user X (its user_id filter) returns only user X's memories. A result
-  with no user_id: `unknown_owner` (fail closed).
+  with no user_id: `unknown_owner` (fail closed). `first_owners` (Mem0 gaps G4b; asks 0f3ccc98 A, 952d4408
+  A): memories relabelled to another owner without a Memvoy command (an unresolved scope_changed finding),
+  by native-id keyed hash, with the keyed hash of the user_id they were first seen under. Such a result
+  counts as its first owner's: a read scoped to anyone else gets `rule`, whatever its user_id says now.
+  Entries under another key id cannot be matched and are skipped (counted in status), as is a cut list
+  (`first_owners_truncated`): failing closed would refuse every scoped read.
 - agent_private {agent, writers}: only `agent` may read the memories listed in `writers` (by native-id
   keyed hash). Listed and the caller is not that agent: `rule`; not listed while `writers_truncated`:
   `unknown_owner` (it may be one of the agent's).
@@ -56,7 +62,8 @@ logger = logging.getLogger(__name__)
 
 PATH = "/v1/access/rules"
 KINDS_HEADER = "Memvoy-Rule-Kinds"
-ENFORCED_KINDS = ("owner", "agent_private", "label")  # + category with the read-time check (96e7f9eb)
+# Memvoy-Rule-Kinds: the rule kinds enforced, plus owner_first (the owner rule's first_owners, G4b).
+ENFORCED_KINDS = ("owner", "owner_first", "agent_private", "label")  # + category: read-time check (96e7f9eb)
 REFRESH_S = 60.0
 STALE_S = 600.0
 MAX_BYTES = 8 * 1024 * 1024
@@ -64,7 +71,7 @@ MAX_RULES = 1000  # live rules besides owner and the built-in category rules
 MAX_HASHES_PER_TARGET = 8
 MAX_TARGETS = 1000 * MAX_HASHES_PER_TARGET  # hashes per label rule: 1,000 targets, one hash per kid
 MAX_ALLOWED = 64
-MAX_HASHES = 100_000  # targets and writers, all rules together
+MAX_HASHES = 100_000  # targets, writers and first owners, all rules together
 CATEGORIES = frozenset({"credential", "payment_card", "gov_id", "health", "finance"})
 MODES = frozenset({"detect", "enforce"})
 KNOWN_KINDS = frozenset({"owner", "category", "agent_private", "label"})
@@ -100,7 +107,8 @@ class Rule:
     targets: frozenset[str] = frozenset()  # label
     allowed: frozenset[str] = frozenset()  # label: allowed_agents
     writers: Mapping[str, str] = field(default_factory=dict)  # category, agent_private: target -> agent
-    truncated: bool = False  # writers_truncated
+    truncated: bool = False  # writers_truncated, first_owners_truncated
+    first_owners: Mapping[str, frozenset[str]] = field(default_factory=dict)  # owner: target -> user hashes
 
 
 @dataclass(frozen=True)
@@ -161,7 +169,7 @@ def parse(body: bytes) -> Rules:
         ids.add(rule.id)
         if kind in ("agent_private", "label"):
             custom += 1
-        hashes += len(rule.targets) + len(rule.writers)
+        hashes += len(rule.targets) + len(rule.writers) + sum(len(o) for o in rule.first_owners.values())
         rules.append(rule)
     if custom > MAX_RULES or hashes > MAX_HASHES:
         raise AccessError("over the caps")
@@ -176,7 +184,8 @@ def _rule(raw: dict[str, object], kind: str) -> Rule:
     if kind == "owner":
         if rid != "owner":
             raise AccessError("bad owner rule")
-        return Rule(rid, kind, mode)
+        first, truncated = _first_owners(raw)
+        return Rule(rid, kind, mode, first_owners=first, truncated=truncated)
     if kind == "category":
         if rid not in CATEGORIES or raw.get("category") != rid:
             raise AccessError("bad category rule")
@@ -220,6 +229,25 @@ def _rule(raw: dict[str, object], kind: str) -> Rule:
         targets=frozenset(targets),
         allowed=frozenset(allowed),
     )
+
+
+def _first_owners(raw: dict[str, object]) -> tuple[dict[str, frozenset[str]], bool]:
+    """The owner rule's first owners: target -> the user_id hashes it was first seen under (one per key
+    namespace, so usually one)."""
+    first, truncated = raw.get("first_owners", []), raw.get("first_owners_truncated", False)
+    if not isinstance(first, list) or not isinstance(truncated, bool) or len(first) > MAX_HASHES:
+        raise AccessError("bad first_owners")
+    out: dict[str, set[str]] = {}
+    for f in first:
+        if not isinstance(f, dict):
+            raise AccessError("bad first_owners")
+        target, owner = f.get("target"), f.get("owner")
+        if not (isinstance(target, str) and _HASH.fullmatch(target)):
+            raise AccessError("bad first_owners")
+        if not (isinstance(owner, str) and _HASH.fullmatch(owner)):
+            raise AccessError("bad first_owners")
+        out.setdefault(target, set()).add(owner)
+    return {t: frozenset(o) for t, o in out.items()}, truncated
 
 
 def _writers(raw: dict[str, object]) -> tuple[dict[str, str], bool]:
@@ -281,6 +309,9 @@ class Index:
         self.no_id: list[Verdict] = []  # rules that need the native id, for a result without one
         self.truncated: list[tuple[Verdict, Mapping[str, str]]] = []  # agent_private with writers cut
         self.users = False  # whether results' user_ids need hashing
+        self.first: dict[str, frozenset[str]] = {}  # owner rule's first_owners under this kid
+        self.first_skipped = 0  # first_owners entries under another kid
+        self.first_truncated = False
         if rules is None:  # never fetched: the owner rule alone (no server data needed)
             self.owner = "enforce" if required else "detect"
             self.enforcing = required
@@ -291,6 +322,13 @@ class Index:
             if r.kind == "owner":
                 self.owner = r.mode
                 modes.add(r.mode)
+                self.first_truncated = r.truncated
+                for target, owners in r.first_owners.items():
+                    mine = frozenset(o for o in owners if o.startswith(prefix))
+                    if target.startswith(prefix) and mine:
+                        self.first[target] = mine
+                    else:
+                        self.first_skipped += 1
             elif r.kind in ("agent_private", "label"):
                 modes.add(r.mode)
             if r.kind == "agent_private" and me != r.agent:
@@ -328,10 +366,17 @@ class Index:
         """The verdict recorded for each result (None: nothing refuses it). `read_user`: the read's
         user_id filter (the owner rule applies only to a read scoped to a user)."""
         out: list[Verdict | None] = []
+        read_hash: str | None = None  # read_user's hash, once a result needs it
         for r in results:
             found = list(self.always)
             if self.owner is not None and read_user is not None:
-                if r.user is None:
+                first = self.first.get(r.native_hash) if r.native_hash is not None else None
+                if first is not None:  # relabelled: its first owner's, whatever user_id says now
+                    if read_hash is None:
+                        read_hash = user_hash(read_user)
+                    if read_hash not in first:
+                        found.append(Verdict("owner", self.owner, "rule"))
+                elif r.user is None:
                     found.append(Verdict("owner", self.owner, "unknown_owner"))
                 elif r.user != read_user:
                     found.append(Verdict("owner", self.owner, "rule"))
@@ -454,4 +499,7 @@ class State:
             "refused": self.refused,
             "unknown_kinds": sorted(rules.unknown_kinds) if rules is not None else [],
             "enforcing": self.index.enforcing,
+            "first_owners": len(self.index.first),
+            "first_owners_skipped": self.index.first_skipped,
+            "first_owners_truncated": self.index.first_truncated,
         }

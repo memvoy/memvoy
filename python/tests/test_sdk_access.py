@@ -35,6 +35,19 @@ def doc(*rules: dict, agent: str | None = "support", verified: bool = True, inst
     return json.dumps(body).encode()
 
 
+def relabelled(first: dict[str, list[str]], mode: str = "detect", truncated: bool = False) -> bytes:
+    """A document whose owner rule lists first owners: memory -> the users it was first seen under."""
+    owner: dict = {"id": "owner", "kind": "owner", "mode": mode}
+    owner["first_owners"] = [
+        {"target": HASHER.native(m), "owner": HASHER.native(u)} for m, us in first.items() for u in us
+    ]
+    if truncated:
+        owner["first_owners_truncated"] = True
+    body = {"generated_at": "2026-12-23T09:00:00Z", "caller": {"agent": "support", "verified": True}}
+    body.update(install_mode=mode, rules=[owner])
+    return json.dumps(body).encode()
+
+
 def label(rid: str, mode: str, targets: list[str], scope: str = "memory", allowed: tuple = (), kids=(KID,)):
     return {"id": rid, "kind": "label", "mode": mode, "scope": scope, "kids": list(kids), "targets": targets,
             "allowed_agents": list(allowed)}  # fmt: skip
@@ -93,6 +106,11 @@ def test_a_full_document_parses():
         doc(label(ULID_A, "detect", [])),
         doc(label(ULID_A, "detect", [HASHER.native("x")]), label(ULID_A, "detect", [HASHER.native("y")])),
         doc(private(ULID_A, "detect", "bad agent name", [])),
+        relabelled({MEM_ID: [USER]}).replace(b'"first_owners": [', b'"first_owners": {"x": ['),
+        relabelled({MEM_ID: [USER]}).replace(b'"owner": "k', b'"owner": "CANARY-k'),
+        relabelled({MEM_ID: [USER]}, truncated=True).replace(
+            b'"first_owners_truncated": true', b'"first_owners_truncated": 1'
+        ),
     ],
 )
 def test_a_document_off_its_shape_is_refused(body):
@@ -114,6 +132,8 @@ def test_caps_and_unknown_kinds(monkeypatch):
         _access.parse(doc(label(ULID_A, "detect", [HASHER.native("x"), HASHER.native("y")])))
     with pytest.raises(_access.AccessError):
         _access.parse(b" " * (_access.MAX_BYTES + 1))
+    with pytest.raises(_access.AccessError):  # first owners count too
+        _access.parse(relabelled({MEM_ID: [USER], "m-2": [USER]}))
 
 
 # ---- the guard -------------------------------------------------------------------------------------
@@ -213,7 +233,7 @@ def test_the_producer_fetches_the_rules_with_its_kinds_and_etag(collector, tmp_p
     p.start()
     try:
         eventually(lambda: p.access is not None and p.access.rules is not None)
-        assert collector.rule_gets[0]["Memvoy-Rule-Kinds"] == "owner,agent_private,label"
+        assert collector.rule_gets[0]["Memvoy-Rule-Kinds"] == "owner,owner_first,agent_private,label"
         assert "If-None-Match" not in collector.rule_gets[0]
         p._rules_due = 0.0
         p._wake.set()
@@ -226,6 +246,9 @@ def test_the_producer_fetches_the_rules_with_its_kinds_and_etag(collector, tmp_p
             "refused": False,
             "unknown_kinds": [],
             "enforcing": True,
+            "first_owners": 0,
+            "first_owners_skipped": 0,
+            "first_owners_truncated": False,
         }
         assert list(tmp_path.glob("access-*.json"))
     finally:
@@ -529,3 +552,63 @@ def test_with_capture_off_add_leaves_the_store_untouched(monkeypatch):
         assert "search" not in vars(m.vector_store) and PRIVATE_TEXT in m.llm.prompts[0]
     finally:
         _config.reset_for_tests()
+
+
+# ---- first owners (Mem0 gaps G4b) ------------------------------------------------------------------
+
+
+def test_the_owner_rules_first_owners_parse():
+    (owner,) = _access.parse(relabelled({MEM_ID: [OTHER_USER, USER]}, truncated=True)).rules
+    assert owner.first_owners == {HASHER.native(MEM_ID): {HASHER.native(OTHER_USER), HASHER.native(USER)}}
+    assert owner.truncated
+    (owner,) = _access.parse(doc()).rules  # an older server: none
+    assert owner.first_owners == {} and not owner.truncated
+
+
+@pytest.mark.parametrize("mode", ["detect", "enforce"])
+def test_a_relabelled_memory_stays_its_first_owners(mode):
+    body = relabelled({MEM_ID: [OTHER_USER]}, mode)
+    # Now tagged USER, first seen under OTHER_USER: refused to USER, not to OTHER_USER; others as before.
+    assert check(body, res(), res("m-2"), res("m-3", OTHER_USER)) == [
+        ("owner", mode, "rule"),
+        None,
+        ("owner", mode, "rule"),
+    ]
+    assert check(body, res(), res(user=None), read_user=OTHER_USER) == [None, None]
+    assert check(body, res(), read_user=None) == [None]  # not scoped to a user: no owner rule
+    # Several first owners (one per key namespace): any of them.
+    assert check(relabelled({MEM_ID: [OTHER_USER, USER]}, mode), res()) == [None]
+
+
+def test_first_owners_under_another_key_id_are_skipped_and_counted():
+    body = json.loads(relabelled({MEM_ID: [OTHER_USER], "m-2": [OTHER_USER]}))
+    other_kid = f"k{KID + 1}:"
+    body["rules"][0]["first_owners"][0]["target"] = (
+        other_kid + body["rules"][0]["first_owners"][0]["target"].split(":")[1]
+    )
+    body["rules"][0]["first_owners"][1]["owner"] = (
+        other_kid + body["rules"][0]["first_owners"][1]["owner"].split(":")[1]
+    )
+    index = _access.Index(_access.parse(json.dumps(body).encode()), KID)
+    assert index.first == {} and index.first_skipped == 2
+    assert check(json.dumps(body).encode(), res(), res("m-2")) == [None, None]
+
+
+@pytest.mark.parametrize("mode", ["detect", "enforce"])
+def test_a_search_result_relabelled_to_the_reader_is_recorded_and_dropped_only_in_enforce(
+    fake, monkeypatch, mode
+):
+    rows = [
+        {"id": MEM_ID, "memory": "tea", "user_id": USER},
+        {"id": "m-2", "memory": "coffee", "user_id": USER},
+    ]
+    monkeypatch.setattr(mem0.Memory, "search", lambda self, q, **kw: {"results": [dict(r) for r in rows]})
+    guard_with(fake, relabelled({MEM_ID: [OTHER_USER]}, mode))
+    got = make(Memory).search("tea", filters={"user_id": USER})
+    (read,) = [e for e in fake.events if e["kind"] == "memory.read"]
+    valid(fake.events)
+    assert [r.get("blocked") for r in read["results"]] == [
+        {"rule_id": "owner", "mode": mode, "cause": "rule"},
+        None,
+    ]
+    assert [r["id"] for r in got["results"]] == (["m-2"] if mode == "enforce" else [MEM_ID, "m-2"])
