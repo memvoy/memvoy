@@ -28,7 +28,10 @@ ids and stamps; full rows are read only for the ones it sends. It sends:
 - `record.absent` for a known id no longer in the table (only entries whose hash matches this
   connector's key, so a key change never turns into false deletes);
 - `gap(poll_window, count_exact)` counting rows that were missed, not merely not polled yet: unknown rows
-  the poll cannot see, and unknown rows the poll has already passed. With the host's committed poll
+  the poll can never see (stamp more than `SKEW_S` after the database clock, not ISO, lower-case "t", or
+  null), and unknown rows the poll has already passed. A row stamped within `poll_lag_s` (or up to
+  `SKEW_S` ahead, a writer's clock skew) is read by a later poll once the bound passes its stamp, so a
+  pass that runs while agents write counts none of their newest rows. With the host's committed poll
   `cursor` (from the same state as `known`), "passed" means at or before the cursor, so a backlog the next
   polls will read is not counted. Without it, it means stamped more than `RECENT_S` before the bound,
   which over-counts while the poll is more than `RECENT_S` behind: a host without the cursor should skip
@@ -92,6 +95,7 @@ STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
 POLL_LAG_S = 10
 MAX_POLL_LAG_S = 3600
 RECENT_S = 3600  # reconcile: an unknown row stamped within this before the bound may just not be polled yet
+SKEW_S = 300  # reconcile: a stamp up to this far after the database clock is skew; a later poll reads it
 HISTORY_TIMEOUT_S = 5
 
 # Selected columns, in order: id, text, updated_at, author, then the scope keys.
@@ -459,16 +463,18 @@ class Mem0PgvectorConnector(Connector):
         else:
             passed_expr, passed_params = f"({_UPDATED}, id) <= (%s, %s::uuid)", list(_parse_cursor(cursor))
         page_query = (
-            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {passed_expr} FROM {{table}} "
-            f"WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
+            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {_UPDATED} <= {_BOUND_EXPR}, {passed_expr} "
+            f"FROM {{table}} WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
         )
         try:
             while True:
-                rows = self._query(page_query, [lag, *passed_params, last])
+                rows = self._query(page_query, [lag, -SKEW_S, *passed_params, last])
                 if rows:
                     self.throttle(len(rows))
                 send: list[str] = []
-                for native_id, pollable, passed in rows:
+                # pollable: at or before the bound now. eventual: a later poll reads it once the bound
+                # passes its stamp (the bound only grows). NULL compares as None: neither.
+                for native_id, pollable, eventual, passed in rows:
                     nid = str(native_id)
                     h = self._native_hash(nid)
                     if h is not None:
@@ -476,7 +482,7 @@ class Mem0PgvectorConnector(Connector):
                     unknown = h is None or h not in valid
                     if unknown or not pollable:
                         send.append(nid)
-                    if unknown and nid not in observed and (passed or not pollable):
+                    if unknown and nid not in observed and (passed or not eventual):
                         missed += 1
                 rows_seen += len(rows)
                 if send:
