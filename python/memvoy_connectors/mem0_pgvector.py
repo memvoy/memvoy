@@ -25,8 +25,9 @@ Reconcile (daily, `known` = id hash -> plain id from the host's state) is one ke
 ids and stamps; full rows are read only for the ones it sends. It sends:
 - `version.observed(observation="reconcile")` for a row not in `known` (never observed), every time,
   and for a known row the poll cannot see (stamp above the bound: future, not ISO, lower-case "t", or
-  null) at most every `UNPOLLABLE_RESEND_S` (a day; the last send time per id hash is kept in memory,
-  so a restart resends each such row once);
+  null) when its stamp differs from the one last sent (a writer with a fast clock re-stamps it on each
+  update, so only reconcile sees those changes) and otherwise at most every `UNPOLLABLE_RESEND_S` (a
+  day). The last send time and stamp per id hash are kept in memory, so a restart resends each once;
 - `record.absent` for a known id no longer in the table (only entries whose hash matches this
   connector's key, so a key change never turns into false deletes);
 - `gap(poll_window, count_exact)` counting rows that were missed, not merely not polled yet: unknown rows
@@ -98,7 +99,7 @@ STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
 POLL_LAG_S = 10
 MAX_POLL_LAG_S = 3600
 RECENT_S = 3600  # reconcile: an unknown row stamped within this before the bound may just not be polled yet
-UNPOLLABLE_RESEND_S = 86_400  # reconcile: a known row the poll cannot see is resent at most this often
+UNPOLLABLE_RESEND_S = 86_400  # reconcile: a known unpollable row with an unchanged stamp: resent this often
 SKEW_S = 300  # reconcile: a stamp up to this far after the database clock is skew; a later poll reads it
 HISTORY_TIMEOUT_S = 5
 
@@ -162,7 +163,8 @@ class Mem0PgvectorConnector(Connector):
     _side_builders: dict[str, Builder] | None = None
     _entity_digests: dict[str, int] | None = None  # entity id -> payload digest of the last pass
     _messages_sent: frozenset[str] = frozenset()  # id hashes of messages sent and still there
-    _unpollable_sent: dict[str, float] | None = None  # id hash -> monotonic time of the last resend
+    # id hash -> (monotonic time, raw updated_at) of the last resend of a row the poll cannot see
+    _unpollable_sent: dict[str, tuple[float, str | None]] | None = None
 
     def make_builder(self) -> Builder:
         raw = self.config.get("store_ref")
@@ -464,15 +466,15 @@ class Mem0PgvectorConnector(Connector):
         lag = self._lag()
         now = time.monotonic()
         resent = self._unpollable_sent or {}
-        unpollable: dict[str, float] = {}  # this pass's rows the poll cannot see -> last send time
+        unpollable: dict[str, tuple[float, str | None]] = {}  # this pass's rows the poll cannot see
         passed_params: list[object]
         if cursor is None:
             passed_expr, passed_params = f"{_UPDATED} <= {_RECENT_EXPR}", [lag + RECENT_S]
         else:
             passed_expr, passed_params = f"({_UPDATED}, id) <= (%s, %s::uuid)", list(_parse_cursor(cursor))
         page_query = (
-            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {_UPDATED} <= {_BOUND_EXPR}, {passed_expr} "
-            f"FROM {{table}} WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
+            f"SELECT id, {_UPDATED} <= {_BOUND_EXPR}, {_UPDATED} <= {_BOUND_EXPR}, {passed_expr}, "
+            f"payload->>'updated_at' FROM {{table}} WHERE id > %s::uuid ORDER BY id LIMIT {PAGE}"
         )
         try:
             while True:
@@ -482,19 +484,24 @@ class Mem0PgvectorConnector(Connector):
                 send: list[str] = []
                 # pollable: at or before the bound now. eventual: a later poll reads it once the bound
                 # passes its stamp (the bound only grows). NULL compares as None: neither.
-                for native_id, pollable, eventual, passed in rows:
+                for native_id, pollable, eventual, passed, stamp in rows:
                     nid = str(native_id)
                     h = self._native_hash(nid)
                     if h is not None:
                         seen.add(h)
                     unknown = h is None or h not in valid
                     if not pollable and h is not None:
-                        last_sent = resent.get(h)
-                        if unknown or last_sent is None or now - last_sent >= UNPOLLABLE_RESEND_S:
-                            send.append(nid)
-                            unpollable[h] = now
+                        prev = resent.get(h)
+                        if (
+                            prev is not None
+                            and not unknown
+                            and prev[1] == stamp
+                            and now - prev[0] < UNPOLLABLE_RESEND_S
+                        ):
+                            unpollable[h] = prev  # sent within the day with this stamp
                         else:
-                            unpollable[h] = last_sent
+                            send.append(nid)
+                            unpollable[h] = (now, stamp)
                     elif unknown:
                         send.append(nid)
                     if unknown and nid not in observed and (passed or not eventual):

@@ -272,7 +272,7 @@ def test_known_side_ids_never_reach_the_collection_absence_check(monkeypatch):
         return iter(())
 
     def fake_query(query: str, params: Any = (), table: Any = None) -> list[Any]:
-        return [(uuid.UUID(main), True, True, True)] if "LIMIT" in query else []
+        return [(uuid.UUID(main), True, True, True, None)] if "LIMIT" in query else []
 
     monkeypatch.setattr(c, "_query", fake_query)
     monkeypatch.setattr(c, "_reconcile_sides", fake_sides)

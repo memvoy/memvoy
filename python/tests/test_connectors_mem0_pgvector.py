@@ -539,7 +539,8 @@ def test_reconcile_does_not_count_rows_inside_the_lag_or_skew_as_missed(harness)
 
 def test_reconcile_resends_a_known_unpollable_row_at_most_daily(harness, monkeypatch):
     """With reconcile every few minutes, a known row the poll cannot see is resent once a day, not on
-    every pass (task e1ff31ae); an unknown one is sent every time, and a restart resends once."""
+    every pass, unless its stamp changed (task e1ff31ae); an unknown one is sent every time, and a
+    restart resends once."""
     odd = harness.write("Reconcile: future stamp, known.", {"user_id": "alpha"})
     plain = harness.write("Reconcile: pollable, known.", {"user_id": "alpha"})
     stamp(harness, odd, "2099-01-01T00:00:00+00:00")
@@ -558,6 +559,10 @@ def test_reconcile_resends_a_known_unpollable_row_at_most_daily(harness, monkeyp
     assert sent() == {fresh}  # odd was sent less than a day ago; fresh is still unknown
     clock[0] += 1
     assert sent() == {odd, fresh}  # a day later
+    assert sent() == {fresh}
+    clock[0] += 60
+    stamp(harness, odd, "2099-01-01T00:00:01+00:00")  # updated by a writer whose clock is fast
+    assert sent() == {odd, fresh}  # a new stamp is resent within the day
     assert sent() == {fresh}
     assert {o.native_value for o in reconciled(harness.connector(), known)["version.observed"]} == {
         odd,
