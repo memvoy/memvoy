@@ -512,6 +512,31 @@ def test_reconcile_counts_an_unknown_row_the_poll_cannot_see_as_missed(harness):
     assert got["gap"][0].event["count_exact"] == 1 and "record.absent" not in got
 
 
+def test_reconcile_does_not_count_rows_inside_the_lag_or_skew_as_missed(harness):
+    """A pass that runs while agents write: their newest rows, stamped within poll_lag_s (or a little
+    ahead, a writer's clock skew), are read by a later poll, so they are resent but never counted.
+    Rows the poll can never read (far future, not ISO, null) still are (task d6ace923)."""
+    in_lag = harness.write("Reconcile: written 5 s ago, inside the lag.", {"user_id": "alpha"})
+    skewed = harness.write("Reconcile: stamped 60 s ahead by a fast clock.", {"user_id": "alpha"})
+    future = harness.write("Reconcile: stamped far in the future.", {"user_id": "alpha"})
+    not_iso = harness.write("Reconcile: stamp is not ISO.", {"user_id": "alpha"})
+    no_stamp = harness.write("Reconcile: no stamp at all.", {"user_id": "alpha"})
+    harness.admin(AGO.format(table="{table}", ago=5), [in_lag])
+    harness.admin(AGO.format(table="{table}", ago=-60), [skewed])
+    stamp(harness, future, "2099-01-01T00:00:00+00:00")
+    stamp(harness, not_iso, "yesterday")
+    harness.admin("UPDATE {table} SET payload = payload - 'updated_at' WHERE id = %s", [no_stamp])
+    every = {in_lag, skewed, future, not_iso, no_stamp}
+    c = harness.connector(poll_lag_s=30)
+    for cursor in (None, c.start_cursor()):
+        got = reconciled(c, {}, cursor)
+        assert {o.native_value for o in got["version.observed"]} == every
+        (gap,) = got["gap"]
+        assert gap.event["count_exact"] == 3  # future, not_iso, no_stamp; not in_lag or skewed
+    harness.admin("DELETE FROM {table} WHERE id <> ALL(%s::uuid[])", [[in_lag, skewed]])
+    assert "gap" not in reconciled(c, {}, c.start_cursor())
+
+
 def test_reconcile_ignores_known_entries_of_another_key(harness):
     """A key change (or a corrupt state entry) must never turn into false deletes."""
     native_id = harness.write("Reconcile: other key.", {"user_id": "alpha"})
