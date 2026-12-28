@@ -23,8 +23,10 @@ are left to snapshot and reconcile; versions are therefore `coarse`.
 
 Reconcile (daily, `known` = id hash -> plain id from the host's state) is one keyset pass by id reading
 ids and stamps; full rows are read only for the ones it sends. It sends:
-- `version.observed(observation="reconcile")` for a row not in `known` (never observed) and for a row
-  the poll cannot see (stamp above the bound: future, not ISO, lower-case "t", or null), every time;
+- `version.observed(observation="reconcile")` for a row not in `known` (never observed), every time,
+  and for a known row the poll cannot see (stamp above the bound: future, not ISO, lower-case "t", or
+  null) at most every `UNPOLLABLE_RESEND_S` (a day; the last send time per id hash is kept in memory,
+  so a restart resends each such row once);
 - `record.absent` for a known id no longer in the table (only entries whose hash matches this
   connector's key, so a key change never turns into false deletes);
 - `gap(poll_window, count_exact)` counting rows that were missed, not merely not polled yet: unknown rows
@@ -57,6 +59,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import time
 import uuid
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from datetime import datetime, timezone
@@ -95,6 +98,7 @@ STATEMENT_TIMEOUT_MS = 25_000  # under the host's 30 s per-call timeout
 POLL_LAG_S = 10
 MAX_POLL_LAG_S = 3600
 RECENT_S = 3600  # reconcile: an unknown row stamped within this before the bound may just not be polled yet
+UNPOLLABLE_RESEND_S = 86_400  # reconcile: a known row the poll cannot see is resent at most this often
 SKEW_S = 300  # reconcile: a stamp up to this far after the database clock is skew; a later poll reads it
 HISTORY_TIMEOUT_S = 5
 
@@ -158,6 +162,7 @@ class Mem0PgvectorConnector(Connector):
     _side_builders: dict[str, Builder] | None = None
     _entity_digests: dict[str, int] | None = None  # entity id -> payload digest of the last pass
     _messages_sent: frozenset[str] = frozenset()  # id hashes of messages sent and still there
+    _unpollable_sent: dict[str, float] | None = None  # id hash -> monotonic time of the last resend
 
     def make_builder(self) -> Builder:
         raw = self.config.get("store_ref")
@@ -457,6 +462,9 @@ class Mem0PgvectorConnector(Connector):
         rows_seen = missed = 0
         last = NIL_ID
         lag = self._lag()
+        now = time.monotonic()
+        resent = self._unpollable_sent or {}
+        unpollable: dict[str, float] = {}  # this pass's rows the poll cannot see -> last send time
         passed_params: list[object]
         if cursor is None:
             passed_expr, passed_params = f"{_UPDATED} <= {_RECENT_EXPR}", [lag + RECENT_S]
@@ -480,7 +488,14 @@ class Mem0PgvectorConnector(Connector):
                     if h is not None:
                         seen.add(h)
                     unknown = h is None or h not in valid
-                    if unknown or not pollable:
+                    if not pollable and h is not None:
+                        last_sent = resent.get(h)
+                        if unknown or last_sent is None or now - last_sent >= UNPOLLABLE_RESEND_S:
+                            send.append(nid)
+                            unpollable[h] = now
+                        else:
+                            unpollable[h] = last_sent
+                    elif unknown:
                         send.append(nid)
                     if unknown and nid not in observed and (passed or not eventual):
                         missed += 1
@@ -492,6 +507,7 @@ class Mem0PgvectorConnector(Connector):
                     break
                 last = str(rows[-1][0])
         except Exception as exc:
+            self._unpollable_sent = {**resent, **unpollable}  # what this pass sent before it failed
             yield self.builder.reconcile_done(
                 started_at=started,
                 ended_at=datetime.now(timezone.utc),
@@ -500,6 +516,7 @@ class Mem0PgvectorConnector(Connector):
                 error=exc,
             )
             raise
+        self._unpollable_sent = unpollable  # rows now pollable or gone are dropped
         absent = [v for h, v in valid.items() if h not in seen]
         for value in absent:
             yield self.builder.record_absent(value, observation="reconcile")

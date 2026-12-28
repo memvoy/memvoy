@@ -537,6 +537,37 @@ def test_reconcile_does_not_count_rows_inside_the_lag_or_skew_as_missed(harness)
     assert "gap" not in reconciled(c, {}, c.start_cursor())
 
 
+def test_reconcile_resends_a_known_unpollable_row_at_most_daily(harness, monkeypatch):
+    """With reconcile every few minutes, a known row the poll cannot see is resent once a day, not on
+    every pass (task e1ff31ae); an unknown one is sent every time, and a restart resends once."""
+    odd = harness.write("Reconcile: future stamp, known.", {"user_id": "alpha"})
+    plain = harness.write("Reconcile: pollable, known.", {"user_id": "alpha"})
+    stamp(harness, odd, "2099-01-01T00:00:00+00:00")
+    clock = [1000.0]
+    monkeypatch.setattr(pgc.time, "monotonic", lambda: clock[0])
+    c = harness.connector()
+    known = known_of(snapshot(c))
+    fresh = harness.write("Reconcile: future stamp, never known.", {"user_id": "beta"})
+    stamp(harness, fresh, "2099-01-01T00:00:00+00:00")
+
+    def sent() -> set[object]:
+        return {o.native_value for o in reconciled(c, known).get("version.observed", [])}
+
+    assert sent() == {odd, fresh}
+    clock[0] += pgc.UNPOLLABLE_RESEND_S - 1
+    assert sent() == {fresh}  # odd was sent less than a day ago; fresh is still unknown
+    clock[0] += 1
+    assert sent() == {odd, fresh}  # a day later
+    assert sent() == {fresh}
+    assert {o.native_value for o in reconciled(harness.connector(), known)["version.observed"]} == {
+        odd,
+        fresh,
+    }  # a new instance (a restart) resends once
+    stamp(harness, odd, "2026-01-01T00:00:00+00:00")
+    assert sent() == {fresh} and plain  # now pollable: not resent, and forgotten
+    assert c._unpollable_sent is not None and HASHER.native(odd) not in c._unpollable_sent
+
+
 def test_reconcile_ignores_known_entries_of_another_key(harness):
     """A key change (or a corrupt state entry) must never turn into false deletes."""
     native_id = harness.write("Reconcile: other key.", {"user_id": "alpha"})
