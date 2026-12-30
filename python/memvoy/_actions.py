@@ -20,8 +20,9 @@ or `hash_args=True` (decorator: the call's arguments by parameter name, defaults
 self/cls) add `args_hash`, a keyed hash; the raw arguments never leave the host.
 
 Cost on the caller's thread: two timestamps and a queue put, plus a bounded copy of the arguments when
-asked for (at most MAX_ARGS_NODES values; larger arguments, or values JCS cannot encode, leave
-`args_hash` out). JCS and HMAC run on the sender thread (design 9.9).
+asked for (at most MAX_ARGS_NODES values, sizes checked before any scan). Larger arguments, or values
+JSON cannot hold (objects, bytes, sets, non-str dict keys), leave `args_hash` out, so an equal
+`args_hash` always means equal arguments. JCS and HMAC run on the sender thread (design 9.9).
 
 Never raises into the caller and never changes what the wrapped code returns or raises: an invalid name
 or kind logs one warning and records nothing. As a decorator it supports plain and async functions;
@@ -30,6 +31,7 @@ generator functions are left unwrapped (one warning), since a step would end bef
 
 from __future__ import annotations
 
+import contextvars
 import functools
 import inspect
 import re
@@ -52,8 +54,8 @@ _SCALARS = frozenset((bool, int, float, str))
 F = TypeVar("F", bound=Callable[..., Any])
 
 
-class _TooLarge(Exception):
-    pass
+class _Skip(Exception):
+    """The arguments get no args_hash: too large, too deep, or a value JSON cannot hold."""
 
 
 class Pending:
@@ -81,34 +83,40 @@ def valid(name: object, action: object) -> bool:
 
 
 def snapshot(args: object) -> object:
-    """A JSON copy of `args` for args_hash (non-JSON values become their type name, as `jsonable`), or
-    _NO_ARGS when it has more than MAX_ARGS_NODES values or is nested deeper than MAX_ARGS_DEPTH."""
+    """A JSON copy of `args` for args_hash, or _NO_ARGS when it has more than MAX_ARGS_NODES values, is
+    nested deeper than MAX_ARGS_DEPTH, or holds a value JSON cannot hold (an object, bytes, a set, a dict
+    with non-str keys). Leaving the hash out keeps "equal args_hash" meaning "equal arguments".
+
+    Sizes are checked before any scan, so a huge list or dict costs O(1) on the caller's thread."""
     budget = [MAX_ARGS_NODES]
 
     def copy(v: object, depth: int) -> object:
         budget[0] -= 1
         if budget[0] < 0 or depth > MAX_ARGS_DEPTH:
-            raise _TooLarge
+            raise _Skip
         t = type(v)
         if t in _SCALARS or v is None:
             return v
-        if t is list or t is tuple or isinstance(v, (list, tuple)):
-            seq: list[Any] = v  # type: ignore[assignment]
-            if all(type(x) in _SCALARS for x in seq):  # flat list of scalars: one pass, one budget step each
-                budget[0] -= len(seq)
-                if budget[0] < 0:
-                    raise _TooLarge
-                return list(seq)
-            return [copy(x, depth + 1) for x in seq]
-        if isinstance(v, dict) and all(isinstance(k, str) for k in v):
+        if isinstance(v, (list, tuple)):
+            if len(v) > budget[0]:  # before any scan: a 1M-element list stops here
+                raise _Skip
+            if all(type(x) in _SCALARS for x in v):  # flat list of scalars: one pass, one budget step each
+                budget[0] -= len(v)
+                return list(v)
+            return [copy(x, depth + 1) for x in v]
+        if isinstance(v, dict):
+            if len(v) > budget[0]:
+                raise _Skip
+            if not all(isinstance(k, str) for k in v):
+                raise _Skip
             return {k: copy(x, depth + 1) for k, x in v.items()}
-        if isinstance(v, (bool, int, float, str)):  # subclasses
+        if isinstance(v, (bool, int, float, str)):  # subclasses (IntEnum, str enums): their JSON value
             return v
-        return t.__name__
+        raise _Skip
 
     try:
         return copy(args, 0)
-    except _TooLarge:
+    except _Skip:
         return _NO_ARGS
 
 
@@ -198,33 +206,51 @@ def _queue(pending: Pending, ended_at: str, status: str) -> None:
 # --- public: memvoy.action() ------------------------------------------------------------------------------
 
 
-class Action:
-    """One step: a `with` block or a decorator. Returned by `memvoy.action()`; see the module docstring."""
+# Steps open in `with` blocks, per thread and asyncio task: (Action, Pending) pairs, innermost last. One
+# module-level ContextVar, so one stored Action entered from two threads or tasks at once pairs each end
+# with its own start.
+_open: contextvars.ContextVar[tuple[tuple[Action, Pending | None], ...]] = contextvars.ContextVar(
+    "memvoy_open_actions", default=()
+)
 
-    __slots__ = ("_name", "_kind", "_args", "_hash_args", "_open")
+
+class Action:
+    """One step: a `with` block or a decorator. Returned by `memvoy.action()`; see the module docstring.
+
+    `args=` is for `with` blocks; a decorator hashes the call's arguments with `hash_args=True` instead
+    (a decorator given `args=` warns once and ignores them). One Action can be stored and reused, nested
+    or from several threads and tasks at once."""
+
+    __slots__ = ("_name", "_kind", "_args", "_hash_args")
 
     def __init__(self, name: str | None, kind: str, args: object, hash_args: bool) -> None:
         self._name = name
         self._kind = kind
         self._args = args
         self._hash_args = hash_args
-        self._open: list[Pending | None] = []  # a stack, so one Action can be re-entered
 
     def __enter__(self) -> Action:
+        pending = None
         if self._name is None:
             _context._warn_invalid("action name")  # a with block needs a name
-            self._open.append(None)
         else:
-            self._open.append(_safe_begin(self._name, self._kind, self._args))
+            pending = _safe_begin(self._name, self._kind, self._args)
+        _open.set(_open.get() + ((self, pending),))
         return self
 
     def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
-        if self._open:
-            end(self._open.pop(), exc)
+        stack = _open.get()
+        for i in range(len(stack) - 1, -1, -1):  # innermost entry of this Action; normally the last
+            if stack[i][0] is self:
+                _open.set(stack[:i] + stack[i + 1 :])
+                end(stack[i][1], exc)
+                return
 
     def __call__(self, fn: F) -> F:
         name = self._name if self._name is not None else getattr(fn, "__name__", None)
         kind = self._kind
+        if self._args is not _NO_ARGS:
+            _context._warn_invalid("action args= on a decorator (use hash_args=True)")
         if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
             _context._warn_invalid("action decorator on a generator function")
             return fn

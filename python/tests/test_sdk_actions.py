@@ -19,7 +19,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 
 import memvoy
-from memvoy import _actions, _capabilities, _config, _events, _keys, _producer
+from memvoy import _actions, _capabilities, _config, _context, _events, _keys, _producer
 
 ROOT = Path(__file__).resolve().parents[2]
 KEY = "mvk1.6f1c2a9e-1d7b-4c55-9a39-0d9c1e2f3a4b.1.vurKguqblMT9CPKZ9NBHJ7nyBhuA2pzbIOaCLf8mVBs="  # test-only
@@ -235,6 +235,9 @@ def test_large_or_unencodable_args_leave_out_args_hash(producer):
         ("deep", json.loads("[" * 40 + "]" * 40)),
         ("inf", {"x": float("inf")}),
         ("objects", {"conn": object(), "n": 1}),
+        ("bytes", {"blob": b"\x00"}),
+        ("set", {"tags": {"a"}}),
+        ("int_keys", {1: "a"}),
     ):
         with memvoy.action(name, args=args):
             pass
@@ -242,8 +245,79 @@ def test_large_or_unencodable_args_leave_out_args_hash(producer):
     assert "args_hash" not in events["big"] and "args_hash" not in events["deep"]
     assert "args_hash" not in events["big_nested"]
     assert "args_hash" not in events["inf"]
-    assert events["objects"]["args_hash"] == HASHER.args({"conn": "object", "n": 1})
+    for name in ("objects", "bytes", "set", "int_keys"):
+        assert "args_hash" not in events[name], name
     valid(producer.events)
+
+
+def test_different_objects_never_share_an_args_hash(producer):
+    """An equal args_hash reads as "same arguments" on the Trace page: values JSON cannot hold get none."""
+
+    class Order:
+        def __init__(self, ref: str) -> None:
+            self.ref = ref
+
+    @memvoy.action("place", hash_args=True)
+    def place(order: Order, qty: int = 1) -> str:
+        return order.ref
+
+    assert place(Order("A")) == "A" and place(Order("B")) == "B"
+    assert all("args_hash" not in e for e in actions(producer))
+
+
+def test_huge_args_are_rejected_before_any_scan(producer):
+    huge_list, huge_dict = list(range(1_000_000)), {str(i): i for i in range(1_000_000)}
+    for args in ({"ids": huge_list}, huge_list, {"m": huge_dict}):
+        started = time.perf_counter()
+        assert _actions.snapshot(args) is _actions._NO_ARGS
+        assert time.perf_counter() - started < 0.001  # a full scan of 1M values takes tens of ms
+
+
+def test_stored_action_from_two_threads_pairs_each_end_with_its_start(producer):
+    """A enters, then B; A ends first. Each event keeps its own thread's start time and status."""
+    import threading
+
+    step = memvoy.action("shared")
+    a_in, b_in, a_out = threading.Event(), threading.Event(), threading.Event()
+
+    def thread_a() -> None:
+        with step:
+            a_in.set()
+            b_in.wait()
+
+    def thread_b() -> None:
+        a_in.wait()
+        time.sleep(0.002)  # B starts strictly later than A
+        try:
+            with step:
+                b_in.set()
+                a_out.wait()
+                raise ValueError
+        except ValueError:
+            pass
+
+    threads = [threading.Thread(target=thread_a), threading.Thread(target=thread_b)]
+    for t in threads:
+        t.start()
+    threads[0].join()
+    a_out.set()
+    threads[1].join()
+    ok, error = sorted(actions(producer), key=lambda e: e["status"] != "ok")
+    assert (ok["status"], error["status"]) == ("ok", "error")
+    assert ok["started_at"] < error["started_at"]  # A's start ends as "ok"; B's as "error"
+
+
+def test_decorator_ignores_args_with_a_warning(producer, monkeypatch, caplog):
+    monkeypatch.setattr(_context, "_warned", set())
+
+    @memvoy.action("f", args={"x": 1})
+    def f() -> int:
+        return 1
+
+    assert f() == 1
+    (event,) = actions(producer)
+    assert "args_hash" not in event
+    assert "args= on a decorator" in caplog.text
 
 
 def test_disabled_sdk_is_a_pass_through(monkeypatch):
