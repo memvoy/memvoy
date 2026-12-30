@@ -17,7 +17,7 @@ import pytest
 from test_sdk_mem0 import KEY, FakeProducer, valid
 from test_sdk_sender import Collector
 
-from memvoy import _config, _events, _keys, _producer
+from memvoy import _config, _events, _keys, _producer, _storeref
 from memvoy.git import _claude_md, _hook, repo_store_ref, split_sections
 
 HASHER = _keys.Hasher(_keys.parse_hash_key(KEY))
@@ -334,6 +334,76 @@ def test_store_ref_override_applies_only_as_a_files_pair(repo, fake, monkeypatch
         _events._seen_runs.clear()
         start(repo)
         assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {want}
+
+
+GIT_SKIPPED = [{"store_kind": "git", "reason": "unparsed_store_ref"}]
+
+
+def test_an_unrecognised_origin_is_this_install_and_its_git_dir(repo, fake, tmp_path):
+    """An origin outside the forms falls back to the remote-less store: nothing dropped, never merged."""
+    git(repo, "remote", "set-url", "origin", "file://nas/git/r.git")  # another machine's path
+    start(repo)
+    machine = (tmp_path / "spill" / "auto-memory" / "machine").read_text().strip()
+    config = {"url": None, "machine": machine, "path": os.path.realpath(repo / ".git")}
+    want = _storeref.store_ref("git", config, HASHER)
+    reads = events(fake, "memory.read")
+    assert reads and {e["store"]["ref"] for e in reads} == {want}
+    assert "memory_skipped" not in events(fake, "run.start")[0]
+
+
+def test_with_no_install_id_an_unrecognised_origin_sends_only_a_marked_run(repo, fake, monkeypatch, caplog):
+    """Every unparsed remote would share one ref, merging their sections: the run.start says so."""
+    from memvoy.git import _auto_hook
+
+    git(repo, "remote", "set-url", "origin", "file://nas/git/r.git")
+    monkeypatch.setattr(_auto_hook, "machine_id", lambda spill_dir: None)
+    monkeypatch.setattr(_hook, "_warned_store", False)
+    start(repo)
+    edit = {"session_id": SID, "cwd": str(repo), "tool_name": "Edit"}
+    (repo / "CLAUDE.md").write_text(CLAUDE + "\n# New\nx\n")
+    _events._seen_runs.clear()  # each hook is its own process: the edit's process sends its run.start
+    hook("post-tool-use", dict(edit, tool_input={"file_path": str(repo / "CLAUDE.md")}))
+    got = events(fake)
+    valid(got)
+    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", GIT_SKIPPED)] * 2
+    assert caplog.text.count("store is not recognised") == 1
+    forced = repo_store_ref("https://github.com/o/forced", HASHER)
+    monkeypatch.setenv("MEMVOY_STORE_REF", "files=" + forced)
+    _config.reset_for_tests()
+    _config.load()
+    _events._seen_runs.clear()
+    fake.events.clear()
+    start(repo, sid="s2")
+    assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {forced}
+    assert "memory_skipped" not in events(fake, "run.start")[0]
+
+
+def test_a_remote_less_repository_is_this_install_and_its_git_dir(repo, fake, tmp_path):
+    """No origin: <install id>:path:<common git dir>. A worktree shares it; another repo does not."""
+    git(repo, "remote", "remove", "origin")
+    git(repo, "worktree", "add", "-q", str(tmp_path / "wt"))
+    other = tmp_path / "other"
+    other.mkdir()
+    git(other, "init", "-q")
+    (other / "CLAUDE.md").write_text(CLAUDE)
+    for i, cwd in enumerate((repo, tmp_path / "wt", other)):
+        start(cwd, sid=f"s{i}")
+    refs = [e["store"]["ref"] for e in events(fake, "memory.read") if e["results"]]
+    machine = (tmp_path / "spill" / "auto-memory" / "machine").read_text().strip()
+    config = {"url": None, "machine": machine, "path": os.path.realpath(repo / ".git")}
+    assert refs[0] == refs[1] == _storeref.store_ref("git", config, HASHER)
+    assert refs[-1] != refs[0] and len(set(refs)) == 2
+
+
+def test_a_remote_less_repository_without_an_install_id_sends_no_memory_events(repo, fake, monkeypatch):
+    from memvoy.git import _auto_hook
+
+    git(repo, "remote", "remove", "origin")
+    monkeypatch.setattr(_auto_hook, "machine_id", lambda spill_dir: None)
+    monkeypatch.setattr(_hook, "_warned_store", False)
+    start(repo)
+    got = events(fake)  # never the shared "default" ref
+    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", GIT_SKIPPED)]
 
 
 def test_memvoy_agent_names_the_hooks_agent_with_the_producers_source(repo, fake, monkeypatch):

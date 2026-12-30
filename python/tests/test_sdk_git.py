@@ -21,7 +21,8 @@ VECTORS = Path(__file__).resolve().parents[2] / "testdata/vectors"
 SECTIONS = json.loads((VECTORS / "sections/vectors.json").read_text("utf-8"))
 REFS = json.loads((VECTORS / "store_ref/vectors.json").read_text("utf-8"))
 HASHER = _keys.Hasher(_keys.parse_hash_key(SECTIONS["hmac_key"]))
-GIT_CASES = [c for c in REFS["cases"] if c["provider"] == "git"]
+# repo_store_ref takes the origin URL only: the remote-less install-id form is memvoy-hook's
+GIT_CASES = [c for c in REFS["cases"] if c["provider"] == "git" and "machine" not in c["config"]]
 
 
 @pytest.mark.parametrize("case", SECTIONS["cases"], ids=lambda c: c["name"])

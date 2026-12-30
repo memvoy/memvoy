@@ -810,6 +810,11 @@ PG = "pgvector"
 QD = "qdrant"
 GIT = "git"
 MP = "mem0_platform"
+CM = "claude_memory"
+CM_PATH = "/home/ana/.claude/projects/-home-ana-src-app/memory"
+M1, M2 = "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c", "0a1b2c3d4e5f60718293a4b5c6d7e8f9"  # install ids (random in use)
+WIN_PATH = "C:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory"
+UNC_PATH = "\\\\fs01\\home\\ana\\.claude\\projects\\-src-app\\memory"
 
 
 def pg(**cfg):
@@ -969,10 +974,98 @@ STORE_REF_CASES = [
     ("git-dot-git-only", GIT, {"url": "https://github.com/o/.git"}, None),
     ("git-dotdot", GIT, {"url": "https://github.com/o/../r"}, None),
     ("git-no-origin", GIT, {"url": None}, None),
+    ("git-no-origin-install-id", GIT, {"url": None, "machine": M1, "path": "/home/ana/src/app/.git"}, None),
+    ("git-no-origin-normalized", GIT, {"machine": M1, "path": "/home/ana/src/./app/x/../.git/"}, None),
+    (
+        "git-no-origin-other-machine",
+        GIT,
+        {"url": None, "machine": M2, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    (
+        "git-no-origin-windows",
+        GIT,
+        {"url": None, "machine": M1, "path": "C:\\Users\\Ana\\src\\app\\.git"},
+        None,
+    ),
+    (
+        "git-no-origin-bad-install-id",
+        GIT,
+        {"url": None, "machine": "dev-laptop", "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    ("git-no-origin-relative-path", GIT, {"url": None, "machine": M1, "path": ".git"}, None),
+    (
+        "git-origin-wins-over-install-id",
+        GIT,
+        {"url": "https://github.com/o/r", "machine": M1, "path": "/x/.git"},
+        None,
+    ),
+    (
+        "git-unparsed-origin-install-id",
+        GIT,
+        {"url": "file://nas/git/r.git", "machine": M1, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    (
+        "git-relative-origin-install-id",
+        GIT,
+        {"url": "../r.git", "machine": M1, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    ("git-unparsed-origin-no-install-id", GIT, {"url": "file://nas/git/r.git"}, None),
     ("git-explicit-collection", GIT, {"url": "https://github.com/o/r", "collection_name": "files"}, None),
     ("git-windows-drive-backslash", GIT, {"url": "C:\\repo"}, None),
     ("git-windows-drive-slash", GIT, {"url": "C:/repo"}, None),
+    ("git-windows-drive-normalized", GIT, {"url": "c:/Users/Ana/src/x/../repo/"}, None),
+    ("git-windows-extended-prefix", GIT, {"url": "\\\\?\\C:\\Users\\Ana\\src\\repo"}, None),
+    ("git-windows-unc", GIT, {"url": "\\\\fs01\\git\\repo.git"}, None),
+    ("git-file-url-windows-drive", GIT, {"url": "file:///C:/Users/Ana/src/repo"}, None),
+    ("git-local-double-slash-kept", GIT, {"url": "//srv/git/r.git"}, None),
+    ("git-local-triple-slash-collapses", GIT, {"url": "///srv/git/r.git"}, None),
     ("git-scp-one-letter-host", GIT, {"url": "c:o/r.git"}, None),
+    ("claude-memory", CM, {"machine": M1, "path": CM_PATH}, None),
+    (
+        "claude-memory-normalized",
+        CM,
+        {"machine": M1, "path": "/home/ana//.claude/./projects/x/../-home-ana-src-app/memory/"},
+        None,
+    ),
+    ("claude-memory-other-machine", CM, {"machine": M2, "path": CM_PATH}, None),
+    (
+        "claude-memory-double-slash-kept",
+        CM,
+        {"machine": M1, "path": "//srv/home/ana/.claude/projects/-a/memory"},
+        None,
+    ),
+    (
+        "claude-memory-triple-slash-collapses",
+        CM,
+        {"machine": M1, "path": "///srv/home/ana/.claude/projects/-a/memory"},
+        None,
+    ),
+    ("claude-memory-windows-drive", CM, {"machine": M1, "path": WIN_PATH}, None),
+    (
+        "claude-memory-windows-drive-normalized",
+        CM,
+        {"machine": M1, "path": "c:/Users/Ana/.claude/projects/x/../C--src-app/memory/"},
+        None,
+    ),
+    ("claude-memory-windows-extended-prefix", CM, {"machine": M1, "path": "\\\\?\\" + WIN_PATH}, None),
+    ("claude-memory-windows-unc", CM, {"machine": M1, "path": UNC_PATH}, None),
+    (
+        "claude-memory-windows-unc-extended-prefix",
+        CM,
+        {"machine": M1, "path": "\\\\?\\UNC\\" + UNC_PATH[2:]},
+        None,
+    ),
+    ("claude-memory-windows-device-path", CM, {"machine": M1, "path": "\\\\.\\pipe\\memory"}, None),
+    ("claude-memory-windows-drive-relative", CM, {"machine": M1, "path": "C:memory"}, None),
+    ("claude-memory-relative-path", CM, {"machine": M1, "path": "memory"}, None),
+    ("claude-memory-no-machine", CM, {"path": CM_PATH}, None),
+    ("claude-memory-hostname-not-an-id", CM, {"machine": "dev-laptop", "path": CM_PATH}, None),
+    ("claude-memory-upper-case-id", CM, {"machine": M1.upper(), "path": CM_PATH}, None),
+    ("claude-memory-collection-ignored", CM, {"machine": M1, "path": CM_PATH, "collection_name": "x"}, None),
 ]
 STORE_REF_BAD_OVERRIDES = [
     "",
@@ -1185,10 +1278,21 @@ def _git_repo_path(p):
     return "/".join(segs)
 
 
+def _ref_git_install(cfg):
+    """No origin, or one outside the forms: the hook's install id and the common git dir, else None."""
+    machine, path = cfg.get("machine"), cfg.get("path")
+    if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}", machine):
+        return None
+    if not isinstance(path, str) or not _is_unicode(path):
+        return None
+    local = _ref_local(path)
+    return None if local is None else machine + ":path:" + local
+
+
 def _ref_git(cfg):
     url = cfg.get("url")
     if _absent(url):
-        return "default"
+        return None
     if not isinstance(url, str):
         return None
     if "://" in url:
@@ -1198,7 +1302,10 @@ def _ref_git(cfg):
             if rest[:1] != "/":
                 return None
             decoded = _pct(rest)
-            return None if decoded is None else "path:" + posixpath.normpath(decoded)
+            if decoded is not None and re.match(r"/[A-Za-z]:[\\/]", decoded):  # file:///C:/repo
+                decoded = decoded[1:]
+            local = None if decoded is None else _ref_local(decoded)
+            return None if local is None else "path:" + local
         if scheme not in _GIT_PORTS:
             return None
         parts = _split_authority(rest)
@@ -1211,9 +1318,10 @@ def _ref_git(cfg):
         if h is None or p is None or repo is None:
             return None
         return (h if p == _GIT_PORTS[scheme] else f"{h}:{p}") + "/" + repo
-    if url.startswith("/"):
-        return "path:" + posixpath.normpath(url)
-    if ":" not in url or re.match(r"[A-Za-z]:[/\\]", url):
+    if url.startswith("/") or url.startswith(BS * 2) or re.match(r"[A-Za-z]:[/\\]", url):
+        local = _ref_local(url)
+        return None if local is None else "path:" + local
+    if ":" not in url:
         return None
     before, after = url.split(":", 1)
     host = before.split("@")[-1]
@@ -1247,22 +1355,76 @@ def _ref_mem0_platform(cfg):
     return None if h is None or p is None else f"{h}:{p}"
 
 
+BS = "\\"
+
+
+def _win_norm(root, rest):
+    """Windows path normalization written out: backslash or slash separators, "." and empty parts
+    dropped, ".." pops (never above the root), joined with backslashes after the root."""
+    parts = []
+    for seg in re.split(r"[\\/]", rest):
+        if seg in ("", "."):
+            continue
+        if seg == "..":
+            if parts:
+                parts.pop()
+            continue
+        parts.append(seg)
+    return root + BS.join(parts)
+
+
+def _ref_local(path):
+    """A local path, normalized the same on every platform: a "/" path POSIX normalized (a leading
+    "//" kept, three or more collapse to one), a drive or UNC path Windows normalized with the drive
+    letter lowercased (an extended-length prefix dropped); None for anything else."""
+    if path.startswith("/"):
+        return posixpath.normpath(path)
+    if path.startswith(BS * 2 + "?" + BS + "UNC" + BS):
+        path = BS * 2 + path[8:]
+    elif re.match(r"\\\\\?\\[A-Za-z]:[\\/]", path):
+        path = path[4:]
+    if re.match(r"[A-Za-z]:[\\/]", path):
+        return _win_norm(path[0].lower() + ":" + BS, path[3:])
+    m = re.match(r"[\\/]{2}([^\\/?.][^\\/]*)[\\/]+([^\\/]+)(.*)", path, re.S)
+    if m:
+        return _win_norm(BS * 2 + m.group(1) + BS + m.group(2) + BS, m.group(3))
+    return None
+
+
+def _ref_claude_memory(cfg):
+    """<machine>:path:<dir>: the install id (32 lowercase hex) and the directory (`_ref_local`)."""
+    machine, path = cfg.get("machine"), cfg.get("path")
+    if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}", machine):
+        return None
+    local = _ref_local(path) if isinstance(path, str) else None
+    return None if local is None else machine + ":path:" + local
+
+
 def ref_provider(provider):
     p = provider.lower()
     return p if re.fullmatch(r"[a-z0-9_]{1,32}", p) else "other"
 
 
 def ref_endpoint(provider, cfg):
-    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant, "git": _ref_git, MP: _ref_mem0_platform}.get(
-        ref_provider(provider)
-    )
+    fn = {
+        "pgvector": _ref_pg,
+        "qdrant": _ref_qdrant,
+        "git": _ref_git,
+        MP: _ref_mem0_platform,
+        CM: _ref_claude_memory,
+    }.get(ref_provider(provider))
     if fn is None:
         return "default"
-    for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
-        if isinstance(cfg.get(k), str) and not _is_unicode(cfg[k]):
-            return "unparsed"
-    ep = fn(cfg)
+    ep = None
+    keys = [k for k in _REF_TEXT_KEYS if not (fn is _ref_git and k == "path")]  # the fallback checks it
+    if all(not isinstance(cfg.get(k), str) or _is_unicode(cfg[k]) for k in keys):
+        ep = fn(cfg)
+    if ep is None and fn is _ref_git:
+        ep = _ref_git_install(cfg)
     return "unparsed" if ep is None else ep
+
+
+_REF_TEXT_KEYS = ("connection_string", "url", "host", "port", "dbname", "user", "path")
 
 
 def _is_unicode(s):
@@ -1289,7 +1451,9 @@ def ref_override(text, coll):
 
 def ref_store_ref(provider, cfg, override, root, kid, tenant):
     coll = cfg.get("project_id" if ref_provider(provider) == MP else "collection_name")
-    if _absent(coll) or not isinstance(coll, str):
+    if ref_provider(provider) == CM:
+        coll = "memory"  # always: the directory is the store
+    elif _absent(coll) or not isinstance(coll, str):
         coll = {"git": "files", MP: "unparsed"}.get(ref_provider(provider), "mem0")
     elif not _is_unicode(coll):
         coll = "unparsed"

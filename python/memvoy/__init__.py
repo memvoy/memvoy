@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from . import _config, _storeref, context
+from ._actions import action
 from ._context import agent, run, source, wrap_executor
 from ._errors import InvalidStoreRefError
 from ._keys import Hasher, parse_hash_key
@@ -15,6 +16,7 @@ from ._version import __version__
 
 __all__ = [
     "__version__",
+    "action",
     "agent",
     "configure",
     "context",
