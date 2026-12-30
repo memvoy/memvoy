@@ -1,0 +1,315 @@
+"""tool.action events: the steps of a run (design 5.7; Trace "Why did it do that?"; task a2b08964).
+
+Public API (Maruf, ask 27ab1934 A): `memvoy.action()`, one call that works as a `with` block and as a
+decorator::
+
+    with memvoy.run():
+        with memvoy.action("escalate_ticket", args={"ticket": ticket_id}):
+            escalate(ticket_id)
+
+    @memvoy.action                       # name = the function's name
+    def lookup_order(order_id: str) -> dict: ...
+
+    @memvoy.action("crm.lookup", hash_args=True, kind="tool_call")
+    async def lookup(customer_id: str) -> dict: ...
+
+Each step becomes one tool.action event in the current run: action (`kind`: tool_call, output or
+handoff), name, start and end times, status ("error" when the block or call raises, including
+cancellation: the schema has only ok|error) and the current OpenTelemetry span id. `args=` (with block)
+or `hash_args=True` (decorator: the call's arguments by parameter name, defaults applied, without
+self/cls) add `args_hash`, a keyed hash; the raw arguments never leave the host.
+
+Cost on the caller's thread: two timestamps and a queue put, plus a bounded copy of the arguments when
+asked for (at most MAX_ARGS_NODES values; larger arguments, or values JCS cannot encode, leave
+`args_hash` out). JCS and HMAC run on the sender thread (design 9.9).
+
+Never raises into the caller and never changes what the wrapped code returns or raises: an invalid name
+or kind logs one warning and records nothing. As a decorator it supports plain and async functions;
+generator functions are left unwrapped (one warning), since a step would end before iteration starts.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+import re
+import sys
+from collections.abc import Callable
+from datetime import datetime, timezone
+from typing import Any, TypeVar, overload
+
+from . import _context, _events
+from ._errors import HashInputError
+
+ACTIONS = ("tool_call", "output", "handoff")
+NAME = re.compile(r"[A-Za-z0-9_.:/-]{1,128}")  # tool.action name pattern
+SPAN_ID = re.compile(r"[0-9a-f]{16}")
+MAX_ARGS_NODES = 256  # values in the args snapshot (~1 us each on the caller); beyond, no args_hash
+MAX_ARGS_DEPTH = 32
+_NO_ARGS: Any = object()
+_SCALARS = frozenset((bool, int, float, str))
+
+F = TypeVar("F", bound=Callable[..., Any])
+
+
+class _TooLarge(Exception):
+    pass
+
+
+class Pending:
+    """A started step: `end()` turns it into one tool.action event."""
+
+    __slots__ = ("name", "action", "started_at", "span_id", "args")
+
+    def __init__(self, name: str, action: str, started_at: str, span_id: str | None, args: object) -> None:
+        self.name = name
+        self.action = action
+        self.started_at = started_at
+        self.span_id = span_id
+        self.args = args
+
+
+def valid(name: object, action: object) -> bool:
+    """Whether a step name and kind fit the schema (warns once otherwise)."""
+    if not isinstance(name, str) or not NAME.fullmatch(name):
+        _context._warn_invalid("action name")
+        return False
+    if action not in ACTIONS:
+        _context._warn_invalid("action kind")
+        return False
+    return True
+
+
+def snapshot(args: object) -> object:
+    """A JSON copy of `args` for args_hash (non-JSON values become their type name, as `jsonable`), or
+    _NO_ARGS when it has more than MAX_ARGS_NODES values or is nested deeper than MAX_ARGS_DEPTH."""
+    budget = [MAX_ARGS_NODES]
+
+    def copy(v: object, depth: int) -> object:
+        budget[0] -= 1
+        if budget[0] < 0 or depth > MAX_ARGS_DEPTH:
+            raise _TooLarge
+        t = type(v)
+        if t in _SCALARS or v is None:
+            return v
+        if t is list or t is tuple or isinstance(v, (list, tuple)):
+            seq: list[Any] = v  # type: ignore[assignment]
+            if all(type(x) in _SCALARS for x in seq):  # flat list of scalars: one pass, one budget step each
+                budget[0] -= len(seq)
+                if budget[0] < 0:
+                    raise _TooLarge
+                return list(seq)
+            return [copy(x, depth + 1) for x in seq]
+        if isinstance(v, dict) and all(isinstance(k, str) for k in v):
+            return {k: copy(x, depth + 1) for k, x in v.items()}
+        if isinstance(v, (bool, int, float, str)):  # subclasses
+            return v
+        return t.__name__
+
+    try:
+        return copy(args, 0)
+    except _TooLarge:
+        return _NO_ARGS
+
+
+def otel_span_id() -> str | None:
+    """The current OpenTelemetry span id, if OTel is loaded and a span is active (never imports OTel)."""
+    trace = sys.modules.get("opentelemetry.trace")
+    if trace is None:
+        return None
+    ctx = trace.get_current_span().get_span_context()
+    return format(ctx.span_id, "016x") if ctx.is_valid else None
+
+
+def _ts(t: float | None = None) -> str:
+    when = datetime.now(timezone.utc) if t is None else datetime.fromtimestamp(t, timezone.utc)
+    return when.strftime("%Y-%m-%dT%H:%M:%S.%fZ")
+
+
+def begin(name: str, action: str = "tool_call", args: object = _NO_ARGS) -> Pending | None:
+    """Start a step on the caller's thread. None when nothing will be recorded (SDK off, bad input)."""
+    if not _events.capturing() or not valid(name, action):
+        return None
+    ok, span_id = _events.attempt(otel_span_id)
+    snap = _NO_ARGS if args is _NO_ARGS else snapshot(args)
+    return Pending(name, action, _ts(), span_id if ok else None, snap)
+
+
+def end(pending: Pending | None, exc: BaseException | None = None) -> None:
+    """Queue the step's tool.action: status "error" when `exc` is set."""
+    if pending is not None:
+        _events.safe(_queue, pending, _ts(), "error" if exc is not None else "ok")
+
+
+def record(
+    name: str,
+    *,
+    started_at: float,
+    ended_at: float,
+    status: str = "ok",
+    action: str = "tool_call",
+    args: object = _NO_ARGS,
+    span_id: str | None = None,
+) -> None:
+    """Queue a finished step with caller-supplied POSIX times (internal: framework callbacks later)."""
+    if not _events.capturing() or not valid(name, action):
+        return
+    if status not in ("ok", "error") or not (
+        isinstance(started_at, (int, float)) and isinstance(ended_at, (int, float)) and started_at <= ended_at
+    ):
+        _context._warn_invalid("action times or status")
+        return
+    if span_id is not None and (not isinstance(span_id, str) or not SPAN_ID.fullmatch(span_id)):
+        span_id = None
+    snap = _NO_ARGS if args is _NO_ARGS else snapshot(args)
+    _events.safe(_queue, Pending(name, action, _ts(started_at), span_id, snap), _ts(ended_at), status)
+
+
+def _queue(pending: Pending, ended_at: str, status: str) -> None:
+    active = _events.active()
+    if active is None:
+        return
+    settings, hasher = active
+    event: dict[str, object] = {
+        "kind": "tool.action",
+        "action": pending.action,
+        "name": pending.name,
+        "started_at": pending.started_at,
+        "ended_at": ended_at,
+        "status": status,
+    }
+    if pending.span_id is not None:
+        event["span_id"] = pending.span_id
+    jobs = None
+    if pending.args is not _NO_ARGS:
+        args = pending.args
+        jobs = _events.TextJobs(hasher)
+
+        def hash_args() -> None:  # on the sender thread
+            try:
+                event["args_hash"] = hasher.args(args)
+            except HashInputError:  # e.g. a number outside the JCS range: no args_hash
+                pass
+
+        jobs.late.append(hash_args)
+    _events.emit(settings, event, text=jobs)
+
+
+# --- public: memvoy.action() ------------------------------------------------------------------------------
+
+
+class Action:
+    """One step: a `with` block or a decorator. Returned by `memvoy.action()`; see the module docstring."""
+
+    __slots__ = ("_name", "_kind", "_args", "_hash_args", "_open")
+
+    def __init__(self, name: str | None, kind: str, args: object, hash_args: bool) -> None:
+        self._name = name
+        self._kind = kind
+        self._args = args
+        self._hash_args = hash_args
+        self._open: list[Pending | None] = []  # a stack, so one Action can be re-entered
+
+    def __enter__(self) -> Action:
+        if self._name is None:
+            _context._warn_invalid("action name")  # a with block needs a name
+            self._open.append(None)
+        else:
+            self._open.append(_safe_begin(self._name, self._kind, self._args))
+        return self
+
+    def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
+        if self._open:
+            end(self._open.pop(), exc)
+
+    def __call__(self, fn: F) -> F:
+        name = self._name if self._name is not None else getattr(fn, "__name__", None)
+        kind = self._kind
+        if inspect.isgeneratorfunction(fn) or inspect.isasyncgenfunction(fn):
+            _context._warn_invalid("action decorator on a generator function")
+            return fn
+        bind = _binder(fn) if self._hash_args else None
+
+        def start(args: tuple[Any, ...], kwargs: dict[str, Any]) -> Pending | None:
+            call_args = _NO_ARGS
+            if bind is not None:
+                ok, bound = _events.attempt(bind, args, kwargs)
+                call_args = bound if ok else _NO_ARGS
+            return _safe_begin(name, kind, call_args)
+
+        if inspect.iscoroutinefunction(fn):
+
+            @functools.wraps(fn)
+            async def awrapper(*args: Any, **kwargs: Any) -> Any:
+                pending = start(args, kwargs)
+                try:
+                    result = await fn(*args, **kwargs)
+                except BaseException as exc:
+                    end(pending, exc)
+                    raise
+                end(pending)
+                return result
+
+            return awrapper  # type: ignore[return-value]
+
+        @functools.wraps(fn)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            pending = start(args, kwargs)
+            try:
+                result = fn(*args, **kwargs)
+            except BaseException as exc:
+                end(pending, exc)
+                raise
+            end(pending)
+            return result
+
+        return wrapper  # type: ignore[return-value]
+
+
+def _safe_begin(name: object, kind: str, args: object) -> Pending | None:
+    ok, pending = _events.attempt(begin, name, kind, args)
+    return pending if ok else None
+
+
+def _binder(fn: Callable[..., Any]) -> Callable[[tuple[Any, ...], dict[str, Any]], object] | None:
+    """The call's arguments by parameter name (without self/cls), for hash_args. Signature once, here."""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return None
+    first = next(iter(sig.parameters), None)
+    skip = first if first in ("self", "cls") else None
+
+    def bind(args: tuple[Any, ...], kwargs: dict[str, Any]) -> object:
+        bound = sig.bind_partial(*args, **kwargs)
+        bound.apply_defaults()  # f(x) and f(x, limit=5) are the same call, so the same hash
+        arguments = bound.arguments
+        if skip is not None:
+            arguments.pop(skip, None)
+        return arguments
+
+    return bind
+
+
+@overload
+def action(name: F, /) -> F: ...
+
+
+@overload
+def action(
+    name: str | None = None, /, *, kind: str = "tool_call", args: object = ..., hash_args: bool = False
+) -> Action: ...
+
+
+def action(
+    name: Any = None, /, *, kind: str = "tool_call", args: object = _NO_ARGS, hash_args: bool = False
+) -> Any:
+    """A step of the current run, recorded as one tool.action event.
+
+    `with memvoy.action("escalate_ticket", args={...}):`, `@memvoy.action`, or
+    `@memvoy.action("crm.lookup", hash_args=True)`. `kind` is "tool_call" (default), "output" or
+    "handoff". `args` (with block) or `hash_args` (decorator) add a keyed hash of the arguments; the raw
+    values never leave the host. Never raises; see the module docstring for limits."""
+    if callable(name) and not isinstance(name, str):  # bare @memvoy.action
+        return Action(None, kind, _NO_ARGS, hash_args)(name)
+    return Action(name, kind, args, hash_args)
