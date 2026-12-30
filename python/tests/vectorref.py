@@ -1749,6 +1749,17 @@ def gen_residual() -> dict:
         x_alice,
     )
     case(
+        "write in alice's scope: its record of hers is erased, another memory of hers still uses her user id (not in erased), so the scope stays",
+        {
+            "seq": 54,
+            "kind": "memory.write",
+            "payload_hash": h(6),
+            "payload": dict(write, seq=54, scope={"user_id": alice}),
+        },
+        cmd1,
+        [rec_a2, mem_a, ver_a],
+    )
+    case(
         "failed write: no residual",
         {"seq": 53, "kind": "memory.write", "payload_hash": h(4), "payload": failed},
         cmd1,

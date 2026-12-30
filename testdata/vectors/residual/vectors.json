@@ -252,6 +252,94 @@
    "residual": "{\"command_id\":\"01JF6C0A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.write\",\"payload_hash\":\"64b5dadcfc10814f3e1a153436de3083dec2dacbb631757eaeda1face296a65a\",\"seq\":52},\"write\":{\"agent\":\"support\",\"model\":{\"embedder\":\"ollama/nomic-embed-text\",\"llm\":\"ollama/qwen2.5:3b\"},\"op\":\"add\",\"outputs\":[{\"attr\":{\"key_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"value_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\"},\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"event\":\"UPDATE\",\"fps\":[\"k1:E_WrfB_ARGje5ywTzenRrA\"],\"labels\":[{\"category\":\"health\",\"confidence\":\"low\"}],\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"native_version_ref\":\"v7\"}],\"run\":{\"link_source\":\"otel\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"scope\":{\"agent_id\":\"01JF5NC0A1B2C3D4E5F6G7H8J9\"},\"status\":\"ok\",\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"ts\":\"2026-12-12T16:41:00Z\"}}"
   },
   {
+   "name": "write in alice's scope: its record of hers is erased, another memory of hers still uses her user id (not in erased), so the scope stays",
+   "entry": {
+    "seq": 54,
+    "kind": "memory.write",
+    "payload_hash": "c35ab09c2e7b5b225fc6d6a6787e7f9bc1e2738820e239c77e65154454f698ca",
+    "payload": {
+     "seq": 54,
+     "kind": "memory.write",
+     "ts": "2026-12-12T16:41:00Z",
+     "agent": "support",
+     "op_id": "01JF5P1A1B2C3D4E5F6G7H8J9K",
+     "run": {
+      "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9",
+      "link_source": "otel"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "add",
+     "scope": {
+      "user_id": "01JF5NA0A1B2C3D4E5F6G7H8J9"
+     },
+     "inputs": [
+      {
+       "role": "user",
+       "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "len": 212,
+       "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+       ]
+      }
+     ],
+     "sources": [
+      {
+       "kind": "user_message",
+       "ref": "01A68YET1AEBGE4KN20G4FZMM2",
+       "resolver": "acme-chat"
+      }
+     ],
+     "outputs": [
+      {
+       "native_id": "01JF5RA1A1B2C3D4E5F6G7H8J9",
+       "event": "ADD",
+       "content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "fps": [
+        "k1:Pe5GOz7xaCeAKw9Y6-WiPQ"
+       ]
+      },
+      {
+       "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+       "event": "UPDATE",
+       "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+       "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+       ],
+       "attr": {
+        "key_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+        "value_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+       },
+       "native_version_ref": "v7",
+       "labels": [
+        {
+         "category": "health",
+         "confidence": "low"
+        }
+       ]
+      }
+     ],
+     "model": {
+      "llm": "ollama/qwen2.5:3b",
+      "embedder": "ollama/nomic-embed-text"
+     },
+     "meta_keys": [
+      "category"
+     ],
+     "status": "ok"
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K"
+   ],
+   "residual": "{\"command_id\":\"01JF6C0A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.write\",\"payload_hash\":\"c35ab09c2e7b5b225fc6d6a6787e7f9bc1e2738820e239c77e65154454f698ca\",\"seq\":54},\"write\":{\"agent\":\"support\",\"model\":{\"embedder\":\"ollama/nomic-embed-text\",\"llm\":\"ollama/qwen2.5:3b\"},\"op\":\"add\",\"outputs\":[{\"attr\":{\"key_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"value_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\"},\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"event\":\"UPDATE\",\"fps\":[\"k1:E_WrfB_ARGje5ywTzenRrA\"],\"labels\":[{\"category\":\"health\",\"confidence\":\"low\"}],\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"native_version_ref\":\"v7\"}],\"run\":{\"link_source\":\"otel\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"scope\":{\"user_id\":\"01JF5NA0A1B2C3D4E5F6G7H8J9\"},\"status\":\"ok\",\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"ts\":\"2026-12-12T16:41:00Z\"}}"
+  },
+  {
    "name": "failed write: no residual",
    "entry": {
     "seq": 53,
