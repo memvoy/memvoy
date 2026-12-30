@@ -37,7 +37,7 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from .. import _access, _events, _producer, _storeref
+from .. import _access, _detect, _events, _producer, _storeref
 from .._config import Settings
 from .._keys import Hasher
 from . import _auto_memory
@@ -230,23 +230,40 @@ def scope(hasher: Hasher, account: str | None) -> dict[str, dict[str, str]]:
     return _events.scope(hasher, {"user_id": account}) if account is not None else {}
 
 
+def _scan(text: str, categories: tuple[str, ...]) -> tuple[dict[str, str], bool]:
+    """A section's category scan (its first 64 KB, as a Mem0 read's): (found, complete). A detector
+    error is an incomplete scan (fail closed: scan_incomplete for credential, payment_card, gov_id)."""
+    try:
+        found = _detect.detect(text, categories, _access.READ_SCAN_MAX_CHARS)
+    except Exception:  # noqa: BLE001 - a detector bug must not open the guard
+        return {}, False
+    return found, len(text) <= _access.READ_SCAN_MAX_CHARS
+
+
 def verdicts(
     index: _access.Index,
     hasher: Hasher,
     reader: str | None,
-    sections: Mapping[str, object],
+    sections: Hashes,
     writer_of: Mapping[str, str | None],
 ) -> dict[str, _access.Verdict]:
     """The access verdict on each loaded section read by `reader`'s session: the owner rule (the
     section's writer is another account, its first owner per the server's first_owners is, or its
-    writer is not known: fail closed) and the other rules that need no text. All recorded as detect: the
-    hook cannot drop a section Claude Code has loaded."""
+    writer is not known: fail closed), the rules that need no text, and the category rules on the
+    section's text (scanned here, as a Mem0 read's results). All recorded as detect: the hook cannot
+    drop a section Claude Code has loaded."""
     ids = list(sections)
     results = [_access.Result(hasher.native(nid), writer_of.get(nid)) for nid in ids]
+    categories = index.scanned(True) + index.scanned(False)
     out: dict[str, _access.Verdict] = {}
-    for nid, verdict in zip(ids, index.check(reader, results, hasher.native), strict=True):
-        if verdict is not None:
-            out[nid] = _access.Verdict(verdict.rule_id, "detect", verdict.cause)
+    for nid, r, verdict in zip(ids, results, index.check(reader, results, hasher.native), strict=True):
+        found = [verdict] if verdict is not None else []
+        if categories:
+            hits, complete = _scan(sections[nid][1], categories)
+            found += index.category_verdicts(r.native_hash, categories, hits, complete, lambda _: False)
+        if found:
+            best = min(found, key=_access.order)
+            out[nid] = _access.Verdict(best.rule_id, "detect", best.cause)
     return out
 
 

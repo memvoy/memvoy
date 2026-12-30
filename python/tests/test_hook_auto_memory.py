@@ -231,7 +231,7 @@ def test_the_account_is_the_user_id_and_an_api_key_login_has_none():
 
 
 def test_another_accounts_section_is_flagged_and_an_unknown_writer_fails_closed():
-    loaded = {"MEMORY.md#mine": 0, "MEMORY.md#theirs": 0, "MEMORY.md#offline": 0}
+    loaded = {n: ("h", "x") for n in ("MEMORY.md#mine", "MEMORY.md#theirs", "MEMORY.md#offline")}
     writer_of = {"MEMORY.md#mine": ACC_A, "MEMORY.md#theirs": ACC_B, "MEMORY.md#offline": None}
     got = {n: v.wire() for n, v in ah.verdicts(index(), HASHER, ACC_A, loaded, writer_of).items()}
     assert got == {
@@ -245,16 +245,41 @@ def test_another_accounts_section_is_flagged_and_an_unknown_writer_fails_closed(
 def test_an_enforced_owner_rule_is_still_recorded_as_detect():
     """The hook cannot drop what Claude Code loaded: alert only."""
     for idx in (index(owner_doc("enforce")), index(required=True)):
-        (v,) = ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": 0}, {"a.md#x": ACC_B}).values()
+        (v,) = ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}).values()
         assert (v.rule_id, v.mode, v.cause) == ("owner", "detect", "rule")
 
 
 def test_a_section_relabelled_to_another_account_stays_its_first_owners():
     """Account B rewrote A's section (now B's locally); the server lists A as its first owner."""
     idx = index(owner_doc(first={"a.md#x": ACC_A}))
-    (v,) = ah.verdicts(idx, HASHER, ACC_B, {"a.md#x": 0}, {"a.md#x": ACC_B}).values()
+    (v,) = ah.verdicts(idx, HASHER, ACC_B, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}).values()
     assert v.wire() == {"rule_id": "owner", "mode": "detect", "cause": "rule"}
-    assert ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": 0}, {"a.md#x": ACC_B}) == {}
+    assert ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}) == {}
+
+
+AWS_KEY = "AKIA" + "Q" * 15 + "2"  # an AWS access key id shape (built from parts: no real-looking literal)
+
+
+def test_category_rules_scan_the_loaded_sections():
+    """The hook has the text: a credential in an account's own section is flagged (detect), the owner
+    verdict still applies to another account's, and a clean section of one's own gets nothing."""
+    body = owner_doc()
+    body["rules"].append(
+        {"id": "credential", "kind": "category", "category": "credential", "mode": "enforce"}
+    )
+    loaded = {
+        "a.md#key": ("h", f"aws {AWS_KEY}\n"),
+        "a.md#clean": ("h", "tabs\n"),
+        "a.md#theirs": ("h", "x\n"),
+    }
+    writer_of = {"a.md#key": ACC_A, "a.md#clean": ACC_A, "a.md#theirs": ACC_B}
+    got = {n: v.wire() for n, v in ah.verdicts(index(body), HASHER, ACC_A, loaded, writer_of).items()}
+    assert got == {
+        "a.md#key": {"rule_id": "credential", "mode": "detect", "cause": "unknown_owner"},
+        "a.md#theirs": {"rule_id": "owner", "mode": "detect", "cause": "rule"},
+    }
+    # An API-key session (no owner rule) still gets the category verdict.
+    assert set(ah.verdicts(index(body), HASHER, None, loaded, writer_of)) == {"a.md#key"}
 
 
 def test_the_read_and_write_events_carry_the_account(tmp_path):
