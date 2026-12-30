@@ -1,0 +1,306 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/redact.residual.json",
+  "title": "redact.residual (PP7, DECISIONS 2026-12-30 ask 725319c6 B): written only by the server producer (the redact job, memvoy-redact), in the same transaction as, and just before, the ledger.redact of a memory.read or memory.write payload that also named memories outside the erasure; holds that payload minus the erased person's parts, so a projection rebuild or a restore keeps the other people's rows",
+  "$comment": "of names the redacted entry (its seq, kind and payload hash); command_id is the redact command whose ledger.redact follows. read (of.kind memory.read) keeps only the results whose native_id is outside the erasure, without their blocked verdict (a redacted read's verdicts are cleared), and drops scope, query_hash, filters_hash, total_results, page and op_id (subject-derived or about the erased results). write (of.kind memory.write) keeps only the outputs whose native_id is outside the erasure, and drops scope, inputs, sources and meta_keys (the request's own content, which may be the erased person's). Attribution (agent, agent_source, run) and ts are kept: the projector applies the residual as the original entry, at of.seq and that entry's at. replaces: a later erasure of another person still named here redacts this residual and writes a new one from it (of unchanged). Not a ledger.* kind, so a later erasure can redact it like any payload. No text, no native values: ids, keyed hashes and labels only, as in the original.",
+  "type": "object",
+  "properties": {
+    "kind": {
+      "const": "redact.residual"
+    },
+    "of": {
+      "type": "object",
+      "properties": {
+        "seq": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "kind": {
+          "enum": [
+            "memory.read",
+            "memory.write"
+          ]
+        },
+        "payload_hash": {
+          "$ref": "../defs.json#/$defs/sha256_hex"
+        }
+      },
+      "required": [
+        "seq",
+        "kind",
+        "payload_hash"
+      ],
+      "additionalProperties": false
+    },
+    "command_id": {
+      "$ref": "../defs.json#/$defs/ulid"
+    },
+    "replaces": {
+      "$ref": "../defs.json#/$defs/sha256_hex"
+    },
+    "read": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "$ref": "../defs.json#/$defs/timestamp"
+        },
+        "agent": {
+          "$ref": "../defs.json#/$defs/agent_name"
+        },
+        "agent_source": {
+          "$ref": "../defs.json#/$defs/ledger_agent_source"
+        },
+        "run": {
+          "$ref": "../defs.json#/$defs/run"
+        },
+        "read_id": {
+          "$ref": "../defs.json#/$defs/ulid"
+        },
+        "store": {
+          "$ref": "../defs.json#/$defs/store"
+        },
+        "op": {
+          "enum": [
+            "search",
+            "get",
+            "get_all",
+            "retrieve",
+            "list_events",
+            "file_load"
+          ]
+        },
+        "reader": {
+          "enum": [
+            "agent",
+            "memory_manager"
+          ]
+        },
+        "top_k": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "reranked": {
+          "type": "boolean"
+        },
+        "results": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "native_id": {
+                "$ref": "../defs.json#/$defs/ulid"
+              },
+              "content_hash": {
+                "$ref": "../defs.json#/$defs/keyed_hash"
+              },
+              "rank": {
+                "$ref": "../defs.json#/$defs/uint53"
+              },
+              "score": {
+                "$ref": "../defs.json#/$defs/bounded_number"
+              },
+              "score_details": {
+                "type": "object",
+                "propertyNames": {
+                  "enum": [
+                    "vector",
+                    "bm25",
+                    "rerank",
+                    "recency"
+                  ]
+                },
+                "additionalProperties": {
+                  "$ref": "../defs.json#/$defs/bounded_number"
+                }
+              }
+            },
+            "required": [
+              "native_id",
+              "rank"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "ts",
+        "read_id",
+        "store",
+        "op",
+        "reader",
+        "results"
+      ],
+      "dependentRequired": {
+        "agent_source": [
+          "agent"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "write": {
+      "type": "object",
+      "properties": {
+        "ts": {
+          "$ref": "../defs.json#/$defs/timestamp"
+        },
+        "agent": {
+          "$ref": "../defs.json#/$defs/agent_name"
+        },
+        "agent_source": {
+          "$ref": "../defs.json#/$defs/ledger_agent_source"
+        },
+        "run": {
+          "$ref": "../defs.json#/$defs/run"
+        },
+        "store": {
+          "$ref": "../defs.json#/$defs/store"
+        },
+        "op": {
+          "enum": [
+            "add",
+            "update",
+            "delete",
+            "delete_all",
+            "reset",
+            "create_event",
+            "batch_create",
+            "batch_update",
+            "batch_delete",
+            "put",
+            "file_edit",
+            "commit"
+          ]
+        },
+        "status": {
+          "const": "ok"
+        },
+        "model": {
+          "type": "object",
+          "properties": {
+            "llm": {
+              "$ref": "../defs.json#/$defs/model_label"
+            },
+            "prompt_version": {
+              "$ref": "../defs.json#/$defs/model_label"
+            },
+            "embedder": {
+              "$ref": "../defs.json#/$defs/model_label"
+            },
+            "store_lib_version": {
+              "$ref": "../defs.json#/$defs/model_label"
+            }
+          },
+          "additionalProperties": false
+        },
+        "outputs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 1000,
+          "items": {
+            "type": "object",
+            "properties": {
+              "native_id": {
+                "$ref": "../defs.json#/$defs/ulid"
+              },
+              "event": {
+                "enum": [
+                  "ADD",
+                  "UPDATE",
+                  "DELETE",
+                  "NONE"
+                ]
+              },
+              "content_hash": {
+                "$ref": "../defs.json#/$defs/keyed_hash"
+              },
+              "fps": {
+                "$ref": "../defs.json#/$defs/fingerprints"
+              },
+              "attr": {
+                "type": "object",
+                "properties": {
+                  "key_hash": {
+                    "$ref": "../defs.json#/$defs/keyed_hash"
+                  },
+                  "value_hash": {
+                    "$ref": "../defs.json#/$defs/keyed_hash"
+                  }
+                },
+                "required": [
+                  "key_hash",
+                  "value_hash"
+                ],
+                "additionalProperties": false
+              },
+              "native_version_ref": {
+                "$ref": "../defs.json#/$defs/ref_token"
+              },
+              "labels": {
+                "$ref": "../defs.json#/$defs/content_labels"
+              }
+            },
+            "required": [
+              "native_id",
+              "event"
+            ],
+            "additionalProperties": false
+          }
+        }
+      },
+      "required": [
+        "ts",
+        "store",
+        "op",
+        "status",
+        "outputs"
+      ],
+      "dependentRequired": {
+        "agent_source": [
+          "agent"
+        ]
+      },
+      "additionalProperties": false
+    }
+  },
+  "required": [
+    "kind",
+    "of",
+    "command_id"
+  ],
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "of": {
+            "properties": {
+              "kind": {
+                "const": "memory.read"
+              }
+            }
+          }
+        }
+      },
+      "then": {
+        "required": [
+          "read"
+        ],
+        "not": {
+          "required": [
+            "write"
+          ]
+        }
+      },
+      "else": {
+        "required": [
+          "write"
+        ],
+        "not": {
+          "required": [
+            "read"
+          ]
+        }
+      }
+    }
+  ],
+  "additionalProperties": false
+}
