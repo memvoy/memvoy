@@ -810,6 +810,8 @@ PG = "pgvector"
 QD = "qdrant"
 GIT = "git"
 MP = "mem0_platform"
+CM = "claude_memory"
+CM_PATH = "/home/ana/.claude/projects/-home-ana-src-app/memory"
 
 
 def pg(**cfg):
@@ -973,6 +975,17 @@ STORE_REF_CASES = [
     ("git-windows-drive-backslash", GIT, {"url": "C:\\repo"}, None),
     ("git-windows-drive-slash", GIT, {"url": "C:/repo"}, None),
     ("git-scp-one-letter-host", GIT, {"url": "c:o/r.git"}, None),
+    ("claude-memory", CM, {"host": "dev-laptop", "path": CM_PATH}, None),
+    ("claude-memory-normalized", CM, {"host": "DEV-Laptop.", "path": CM_PATH + "/"}, None),
+    ("claude-memory-other-host", CM, {"host": "build-01", "path": CM_PATH}, None),
+    ("claude-memory-relative-path", CM, {"host": "dev-laptop", "path": "memory"}, None),
+    ("claude-memory-no-host", CM, {"path": CM_PATH}, None),
+    (
+        "claude-memory-collection-ignored",
+        CM,
+        {"host": "dev-laptop", "path": CM_PATH, "collection_name": "x"},
+        None,
+    ),
 ]
 STORE_REF_BAD_OVERRIDES = [
     "",
@@ -1247,15 +1260,32 @@ def _ref_mem0_platform(cfg):
     return None if h is None or p is None else f"{h}:{p}"
 
 
+def _ref_claude_memory(cfg):
+    """<host>:path:<path>: host with one trailing dot dropped and A-Z lowercased, path normpath'd."""
+    host, path = cfg.get("host"), cfg.get("path")
+    if not isinstance(host, str) or not isinstance(path, str) or not path.startswith("/"):
+        return None
+    if host.endswith("."):
+        host = host[:-1]
+    host = "".join(chr(ord(c) + 32) if "A" <= c <= "Z" else c for c in host)
+    if not re.fullmatch(r"[\x21-\x7e]{1,253}", host) or ":" in host or "/" in host:
+        return None
+    return f"{host}:path:{posixpath.normpath(path)}"
+
+
 def ref_provider(provider):
     p = provider.lower()
     return p if re.fullmatch(r"[a-z0-9_]{1,32}", p) else "other"
 
 
 def ref_endpoint(provider, cfg):
-    fn = {"pgvector": _ref_pg, "qdrant": _ref_qdrant, "git": _ref_git, MP: _ref_mem0_platform}.get(
-        ref_provider(provider)
-    )
+    fn = {
+        "pgvector": _ref_pg,
+        "qdrant": _ref_qdrant,
+        "git": _ref_git,
+        MP: _ref_mem0_platform,
+        CM: _ref_claude_memory,
+    }.get(ref_provider(provider))
     if fn is None:
         return "default"
     for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
@@ -1289,7 +1319,9 @@ def ref_override(text, coll):
 
 def ref_store_ref(provider, cfg, override, root, kid, tenant):
     coll = cfg.get("project_id" if ref_provider(provider) == MP else "collection_name")
-    if _absent(coll) or not isinstance(coll, str):
+    if ref_provider(provider) == CM:
+        coll = "memory"  # always: the directory is the store
+    elif _absent(coll) or not isinstance(coll, str):
         coll = {"git": "files", MP: "unparsed"}.get(ref_provider(provider), "mem0")
     elif not _is_unicode(coll):
         coll = "unparsed"

@@ -471,11 +471,11 @@ def collection_name(config: object, provider: str = "") -> str:
     `unparsed` without one (never the default collection: see `_mem0_platform_endpoint`)."""
     if provider == MEM0_PLATFORM:
         return _project_id(config) or UNPARSED
+    if provider == CLAUDE_MEMORY:  # always: the directory is the store
+        return CLAUDE_MEMORY_COLLECTION
     name = _field(config, "collection_name")
     if isinstance(name, str) and name:
         return name
-    if provider == CLAUDE_MEMORY:
-        return CLAUDE_MEMORY_COLLECTION
     return GIT_COLLECTION if provider == "git" else DEFAULT_COLLECTION
 
 

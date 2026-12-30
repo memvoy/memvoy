@@ -1329,6 +1329,17 @@
    },
    "endpoint": "unparsed",
    "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-collection-ignored",
+   "provider": "claude_memory",
+   "config": {
+    "host": "dev-laptop",
+    "path": "/home/ana/.claude/projects/-home-ana-src-app/memory",
+    "collection_name": "x"
+   },
+   "endpoint": "dev-laptop:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
+   "ref": "claude_memory:k1:16NHKMLNair4l4txANdye1e0hpIMqBEG-rlFcKTaHK4:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   }
  ],
  "invalid_overrides": [
