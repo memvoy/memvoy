@@ -107,14 +107,17 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   relative to the working directory, `.` and `..` resolved, repeated `/` collapsed except a leading `//`).
 - `git` (a repository; config `url` = the `origin` remote URL, collection default `files`): no URL gives
   `default`. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
-  gives `path:` plus the strictly percent-decoded path normalized by `os.path.normpath` (no other
-  `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
+  gives `path:` plus the strictly percent-decoded path as a local path (below; `file:///C:/repo` is
+  the drive path `C:/repo`; no other `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
   or `git` (9418); anything else is `unparsed`. Its authority follows the pgvector URI rules (a missing
   host is `unparsed`); the port is dropped when it is the scheme default, otherwise kept as `host:port`;
-  the path runs to the first `?` or `#`. Without `://`: a URL starting with `/` gives `path:` plus the
-  `os.path.normpath` of it; otherwise it is scp form `[user@]host:path`, where the part before the first
-  `:` contains no `/` and does not start with `[`
-  (a Windows drive path, one ASCII letter then `:` then `/` or `\`, is `unparsed`), the host is the text after its last `@` (non-empty),
+  the path runs to the first `?` or `#`. Without `://`: a URL starting with `/`, a Windows
+  drive path (one ASCII letter, `:`, then `/` or `\`) or a UNC path (`\\server\share\...`) gives
+  `path:` plus the local path as the `claude_memory` rule normalizes it: `posixpath.normpath` for `/`
+  (a leading `//` kept), `ntpath.normpath` for drive and UNC paths with the drive letter lowercased and
+  an extended-length prefix dropped, the same on every platform. Otherwise it is scp form
+  `[user@]host:path`, where the part before the first `:` contains no `/` and does not start with `[`,
+  the host is the text after its last `@` (non-empty),
   and the path contains no `@` (else `unparsed`, covering relative paths and `user:password@host:path`).
   The repository path is split on `/`, empty segments dropped, one `.git` suffix removed from the last
   segment; no segment left, or a segment that is empty, `.` or `..`, gives `unparsed`. Endpoint
@@ -122,7 +125,9 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `https://user:token@github.com/o/r` are both `github.com/o/r`. The user and password are never part of
   the endpoint. Case is kept because self-hosted servers can be case-sensitive; a hook and a connector that
   see one GitHub or GitLab repository under differently-cased URLs get different refs: set the
-  `MEMVOY_STORE_REF` override (`files=<ref>`) on one side.
+  `MEMVOY_STORE_REF` override (`files=<ref>`) on one side. `memvoy-hook` sends no memory events for a
+  repository whose endpoint is `unparsed` unless `files=<ref>` names it, since such repositories would
+  otherwise share one ref (the run is still sent).
 - `mem0_platform` (hosted Mem0, Mem0 Platform; config = the `MemoryClient`, or `{host, project_id}` in the
   connector): the *collection* is `project_id` (not `collection_name`; same default and hashing rules), so
   the overrides' collection keys are project ids. The org id is not part of the ref: a project id names

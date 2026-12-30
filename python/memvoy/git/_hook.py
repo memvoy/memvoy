@@ -40,7 +40,8 @@ git still aborts the commit. It never blocks a commit: no output, exit 0, git ca
 
 The store is the repository: `git:` + the origin remote's host hash + `files` (memvoy.git). Set
 MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another URL; a single ref
-without `files=` is left to the agent's vector store.
+without `files=` is left to the agent's vector store. An origin outside the documented forms (store ref
+`unparsed`) sends no memory events without that override: such repositories would share one ref.
 
 Per repository and session, a local file `<spill dir>/hook-sessions/<repo key>/<session>.json`
 (0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Session
@@ -310,6 +311,25 @@ def prune_sessions(directory: str, keep: str, now: float) -> None:
 # --- commands ------------------------------------------------------------------------------------
 
 
+_warned_store = False
+
+
+def _unparsed(config: dict[str, str | None]) -> bool:
+    """Whether the origin remote is outside the documented subset (`unparsed`). Every such repository
+    would share one ref, merging their files' sections, so its memory events are not sent (one
+    warning per process) unless MEMVOY_STORE_REF names it (`files=<ref>`). The run is still sent."""
+    global _warned_store
+    if _storeref.endpoint("git", config) != _storeref.UNPARSED:
+        return False
+    if not _warned_store:
+        _warned_store = True
+        logger.warning(
+            "memvoy-hook: the repository's origin remote is not recognised; memory files not recorded"
+            " (MEMVOY_STORE_REF files=<ref> names it)"
+        )
+    return True
+
+
 class _Context:
     def __init__(self, settings: Settings, hasher: Hasher, payload: dict[str, object], root: str) -> None:
         self.settings, self.hasher, self.root = settings, hasher, root
@@ -318,8 +338,10 @@ class _Context:
         # agent's vector store and must not rename the repository.
         pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
         override = _storeref.StoreRefOverride(by_collection=pairs)
-        ref = _storeref.store_ref("git", {"url": origin_url(root)}, hasher, override)
-        self.store = {"kind": "git", "ref": ref}
+        config = {"url": origin_url(root)}
+        self.store: dict[str, str] | None = None  # None: memory events are not sent (see _unparsed)
+        if override.get(_storeref.GIT_COLLECTION) is not None or not _unparsed(config):
+            self.store = {"kind": "git", "ref": _storeref.store_ref("git", config, hasher, override)}
 
     def emit(self, event: dict[str, object] | None = None) -> None:
         """Queue `event` (None: only the session's run.start, sent once per process)."""
@@ -373,7 +395,8 @@ def _repo_session_start(settings: Settings, hasher: Hasher, payload: dict[str, o
             hashes = section_hashes(hasher, rel, _read(os.path.join(root, rel)))
             if hashes is None:
                 continue
-            ctx.emit(file_load_event(hasher, ctx.store, hashes))
+            if ctx.store is not None:
+                ctx.emit(file_load_event(hasher, ctx.store, hashes))
             files[rel] = {nid: h for nid, (h, _) in hashes.items()}
         state.update(session_id=ctx.session_id, updated=time.time())
 
@@ -403,7 +426,7 @@ def _repo_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, o
             head = section_hashes(hasher, rel, _git(root, "show", f"HEAD:{rel}"))
             before = {nid: h for nid, (h, _) in (head or {}).items()}
         outputs = file_edit_outputs(hasher, before, after)
-        if outputs:
+        if outputs and ctx.store is not None:
             ctx.emit(
                 {
                     "kind": "memory.write",

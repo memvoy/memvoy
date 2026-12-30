@@ -336,6 +336,25 @@ def test_store_ref_override_applies_only_as_a_files_pair(repo, fake, monkeypatch
         assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {want}
 
 
+def test_an_unrecognised_origin_sends_no_memory_events(repo, fake, monkeypatch, caplog):
+    """Every unparsed remote would share one ref, merging their sections: only the run is sent."""
+    git(repo, "remote", "set-url", "origin", "file://nas/git/r.git")  # another machine's path
+    monkeypatch.setattr(_hook, "_warned_store", False)
+    start(repo)
+    edit = {"session_id": SID, "cwd": str(repo), "tool_name": "Edit"}
+    (repo / "CLAUDE.md").write_text(CLAUDE + "\n# New\nx\n")
+    hook("post-tool-use", dict(edit, tool_input={"file_path": str(repo / "CLAUDE.md")}))
+    assert [e["kind"] for e in events(fake)] == ["run.start"]
+    assert caplog.text.count("origin remote is not recognised") == 1
+    forced = repo_store_ref("https://github.com/o/forced", HASHER)
+    monkeypatch.setenv("MEMVOY_STORE_REF", "files=" + forced)
+    _config.reset_for_tests()
+    _config.load()
+    _events._seen_runs.clear()
+    start(repo, sid="s2")
+    assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {forced}
+
+
 def test_memvoy_agent_names_the_hooks_agent_with_the_producers_source(repo, fake, monkeypatch):
     monkeypatch.setenv("MEMVOY_AGENT", "docs-bot")
     _config.reset_for_tests()

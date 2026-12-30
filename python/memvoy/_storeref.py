@@ -363,11 +363,10 @@ def _mem0_platform_endpoint(config: object) -> str:
 
 
 _MACHINE = re.compile(r"[0-9a-f]{32}")  # the hook's install id (_auto_hook.machine_id)
-_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _UNC = re.compile(r"[\\/]{2}[^\\/]")
 
 
-def _claude_memory_path(path: str) -> str:
+def _local_path(path: str) -> str:
     """The directory, normalized the same way on every platform. A POSIX path (starts with "/") by
     posixpath.normpath, which keeps a leading "//" and collapses "///" to "/". A Windows drive path or
     UNC path (backslashes, as os.path.realpath gives them there; a leading \\\\?\\ dropped) by
@@ -388,11 +387,11 @@ def _claude_memory_path(path: str) -> str:
 def _claude_memory_endpoint(config: object) -> str:
     """`<machine>:path:<dir>`: the hook's install id on this machine (32 lowercase hex, random, kept in
     the spill directory, so a hostname change never starts a new store and two machines never share
-    one) and the directory's absolute path (`_claude_memory_path`). Never holds a store's text."""
+    one) and the directory's absolute path (`_local_path`). Never holds a store's text."""
     machine, path = _field(config, "machine"), _field(config, "path")
     if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
         raise _Unparsed
-    return f"{machine}:path:{_claude_memory_path(path)}"
+    return f"{machine}:path:{_local_path(path)}"
 
 
 # --- git ----------------------------------------------------------------------------------------
@@ -410,7 +409,9 @@ def _git_path(path: str) -> str:
 
 def _git_endpoint(config: object) -> str:
     """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo, `default` without a remote.
-    The user and password are dropped (the password is never read), as is a scheme's default port."""
+    The user and password are dropped (the password is never read), as is a scheme's default port. A
+    local path (`/...`, `file:///...`, a Windows drive or UNC path, `file:///C:/...`) is normalized by
+    `_local_path`, the same on every platform."""
     url = _opt_str(_field(config, "url"))
     if url is None:
         return DEFAULT
@@ -420,7 +421,10 @@ def _git_endpoint(config: object) -> str:
         if scheme == "file":
             if not rest.startswith("/"):
                 raise _Unparsed  # file://host/... names another machine
-            return "path:" + os.path.normpath(_pct_decode(rest))
+            decoded = _pct_decode(rest)
+            if _DRIVE.match(decoded, 1):  # file:///C:/repo
+                decoded = decoded[1:]
+            return "path:" + _local_path(decoded)
         default_port = _GIT_DEFAULT_PORTS.get(scheme)
         if default_port is None:
             raise _Unparsed
@@ -431,10 +435,8 @@ def _git_endpoint(config: object) -> str:
         hostport = _host(host) if port_text == default_port else f"{_host(host)}:{port_text}"
         found = [i for i in (tail.find("?"), tail.find("#")) if i >= 0]
         return f"{hostport}/{_git_path(tail[: min(found, default=len(tail))])}"
-    if url.startswith("/"):
-        return "path:" + os.path.normpath(url)
-    if _DRIVE.match(url):
-        raise _Unparsed  # a Windows drive path (C:\repo, C:/repo) is local, not scp host "c"
+    if url.startswith("/") or _DRIVE.match(url) or url.startswith("\\\\"):
+        return "path:" + _local_path(url)  # a Windows drive path (C:\repo) is local, not scp host "c"
     hostpart, colon, path = url.partition(":")
     if not colon or "/" in hostpart or hostpart.startswith("["):
         raise _Unparsed  # a relative path, or an scp form this subset does not cover
