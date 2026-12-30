@@ -7,8 +7,13 @@ import os
 import subprocess
 
 import pytest
+from test_sdk_mem0 import KEY
 
+from memvoy import _keys
+from memvoy.git import _auto_hook as ah
 from memvoy.git import _auto_memory as am
+
+HASHER = _keys.Hasher(_keys.parse_hash_key(KEY))
 
 # Expected values computed with Claude Code's own functions (its 2.1.332 build), run in Node.
 SANITIZED = [
@@ -99,3 +104,83 @@ def test_a_moved_memory_directory_fails_loudly(tmp_path):
     am.check_layout(str(tmp_path / "elsewhere"), transcript)  # moved by a setting: not ours to judge
     with pytest.raises(am.LayoutError):
         am.check_layout(str(projects / "-b" / "memory"), transcript)
+
+
+# ---- state, changes, loaded index (_auto_hook) ----------------------------------------------------
+
+
+def changes(found):
+    return [(c.native_id, c.before is not None, c.after is not None, c.writer) for c in found]
+
+
+def write(path, text):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+
+
+def test_session_start_reports_offline_edits_after_a_first_baseline(tmp_path):
+    mem, spill = tmp_path / "memory", str(tmp_path / "spill")
+    write(mem / "MEMORY.md", "# Index\n- [prefs](prefs.md)\n")
+    write(mem / "prefs.md", "# Prefs\ntea\n\n# Editor\nvim\n")
+    assert ah.session_start(spill, str(mem), 1.0, ah.scan(HASHER, str(mem))) == []  # baseline
+    write(mem / "prefs.md", "# Prefs\ncoffee\n\n# Editor\nvim\n")
+    write(mem / "new.md", "# New\nx\n")
+    (mem / "MEMORY.md").unlink()
+    got = changes(ah.session_start(spill, str(mem), 2.0, ah.scan(HASHER, str(mem))))
+    assert got == [
+        ("new.md#new", False, True, None),
+        ("prefs.md#prefs", True, True, None),
+        ("MEMORY.md#index", True, False, None),
+    ]
+    assert ah.session_start(spill, str(mem), 3.0, ah.scan(HASHER, str(mem))) == []
+
+
+def test_an_edit_records_its_writer_and_keeps_others(tmp_path):
+    mem, spill = tmp_path / "memory", str(tmp_path / "spill")
+    write(mem / "prefs.md", "# Prefs\ntea\n\n# Editor\nvim\n")
+    ah.session_start(spill, str(mem), 1.0, ah.scan(HASHER, str(mem)))
+    write(mem / "prefs.md", "# Prefs\ncoffee\n\n# Editor\nvim\n")
+    after = ah.scan(HASHER, str(mem)).files["prefs.md"]
+    assert changes(ah.edit(spill, str(mem), "prefs.md", after, "acc-A", 2.0)) == [
+        ("prefs.md#prefs", True, True, "acc-A")
+    ]
+    write(mem / "prefs.md", "# Prefs\ncoffee\n\n# Editor\nemacs\n")
+    after = ah.scan(HASHER, str(mem)).files["prefs.md"]
+    ah.edit(spill, str(mem), "prefs.md", after, "acc-B", 3.0)
+    assert ah.writers(spill, str(mem)) == {"prefs.md#prefs": "acc-A", "prefs.md#editor": "acc-B"}
+    # An offline rewrite of a section: writer not known any more.
+    write(mem / "prefs.md", "# Prefs\nwater\n\n# Editor\nemacs\n")
+    ah.session_start(spill, str(mem), 4.0, ah.scan(HASHER, str(mem)))
+    assert ah.writers(spill, str(mem)) == {"prefs.md#prefs": None, "prefs.md#editor": "acc-B"}
+
+
+def test_the_scan_skips_dot_paths_links_and_other_files_and_keeps_unreadable_ones(tmp_path):
+    mem, spill = tmp_path / "memory", str(tmp_path / "spill")
+    write(mem / "a.md", "# A\n")
+    write(mem / "sub" / "b.md", "# B\n")
+    write(mem / ".hidden" / "c.md", "# C\n")
+    write(mem / ".d.md", "# D\n")
+    write(mem / "notes.txt", "x")
+    write(tmp_path / "outside.md", "# O\n")
+    (mem / "link.md").symlink_to(tmp_path / "outside.md")
+    write(mem / "bin.md", "# Bin\n")
+    got = ah.scan(HASHER, str(mem))
+    assert sorted(got.files) == ["a.md", "bin.md", "sub/b.md"]
+    ah.session_start(spill, str(mem), 1.0, got)
+    (mem / "bin.md").write_bytes(b"\xff\xfe not utf-8")
+    got = ah.scan(HASHER, str(mem))
+    assert got.unread == {"bin.md"}
+    assert ah.session_start(spill, str(mem), 2.0, got) == []  # unreadable is not gone
+    assert ah.relative(str(mem), str(mem / "sub" / "b.md")) == "sub/b.md"
+    assert ah.relative(str(mem), str(tmp_path / "outside.md")) is None
+    assert ah.relative(str(mem), str(mem / ".hidden" / "c.md")) is None
+
+
+def test_the_loaded_index_is_the_sections_that_start_in_its_first_200_lines():
+    lines = ["", "# Top", *[f"- item {i}" for i in range(197)], "# Cut", "- in", "- out", "# Gone", "- x"]
+    data = "\n".join(lines).encode()
+    got = ah.loaded(HASHER, data)
+    whole = ah.section_hashes(HASHER, "MEMORY.md", data)
+    assert list(got) == ["MEMORY.md#top", "MEMORY.md#cut"]  # "# Cut" is line 199 after trimming
+    assert got["MEMORY.md#cut"] == whole["MEMORY.md#cut"]  # the whole section's hash
+    assert ah.loaded(HASHER, b"\xff") == {}
