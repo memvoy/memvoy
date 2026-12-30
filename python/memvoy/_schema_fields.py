@@ -203,6 +203,7 @@ EVENT_FIELDS: dict[str, tuple[frozenset[str], frozenset[str]]] = {
                 "agent_source",
                 "framework",
                 "kind",
+                "memory_skipped",
                 "op_id",
                 "parent_run_ref",
                 "run",

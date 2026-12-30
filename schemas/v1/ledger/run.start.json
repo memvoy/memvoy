@@ -7,7 +7,11 @@
   "properties": {
     "kind": {"const": "run.start"},
     "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
-    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"}
+    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"},
+    "memory_skipped": {
+      "description": "Why the producer sends none of this run's memory events, for the platform to count and show. unparsed_store_ref: memvoy-hook could not name the store (no install id, and an origin or directory outside the documented forms) and no MEMVOY_STORE_REF override names it.",
+      "enum": ["unparsed_store_ref"]
+    }
   },
   "required": ["kind", "seq", "ts", "run"],
   "unevaluatedProperties": false

@@ -76,7 +76,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import IO
 
@@ -321,20 +321,23 @@ def prune_sessions(directory: str, keep: str, now: float) -> None:
 
 
 _warned_store = False
+SKIPPED = "unparsed_store_ref"  # run.start memory_skipped
 
 
-def _unparsed(config: dict[str, str | None]) -> bool:
-    """Whether the origin remote is outside the documented subset (`unparsed`). Every such repository
-    would share one ref, merging their files' sections, so its memory events are not sent (one
-    warning per process) unless MEMVOY_STORE_REF names it (`files=<ref>`). The run is still sent."""
+def _unparsed(config: Mapping[str, str | None]) -> bool:
+    """Whether the store ref would be `unparsed`: an origin outside the documented forms and no install
+    id (else the install's own store, `<install id>:path:<common git dir>`). Every such repository
+    would share one ref, merging their files' sections, so its memory events are not sent unless
+    MEMVOY_STORE_REF names it (`files=<ref>`): the run.start says so (`memory_skipped`), and one
+    warning per process."""
     global _warned_store
     if _storeref.endpoint("git", config) != _storeref.UNPARSED:
         return False
     if not _warned_store:
         _warned_store = True
         logger.warning(
-            "memvoy-hook: the repository's store is not recognised (its origin remote, or no remote and"
-            " no install id); memory files not recorded (MEMVOY_STORE_REF files=<ref> names it)"
+            "memvoy-hook: the repository's store is not recognised and there is no install id; memory"
+            " files not recorded (MEMVOY_STORE_REF files=<ref> names it)"
         )
     return True
 
@@ -347,11 +350,15 @@ class _Context:
         # agent's vector store and must not rename the repository.
         pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
         override = _storeref.StoreRefOverride(by_collection=pairs)
-        config = {"url": origin_url(root)}
-        if config["url"] is None:  # remote-less: this install and the repository's common git dir
-            from . import _auto_hook  # imports this module
+        from . import _auto_hook  # imports this module
 
-            config.update(machine=_auto_hook.machine_id(settings.spill_dir), path=common_dir(root))
+        # The install id and common git dir name the store when the origin cannot: none, or one
+        # outside the documented forms.
+        config = {
+            "url": origin_url(root),
+            "machine": _auto_hook.machine_id(settings.spill_dir),
+            "path": common_dir(root),
+        }
         self.store: dict[str, str] | None = None  # None: memory events are not sent (see _unparsed)
         if override.get(_storeref.GIT_COLLECTION) is not None or not _unparsed(config):
             self.store = {"kind": "git", "ref": _storeref.store_ref("git", config, hasher, override)}
@@ -362,7 +369,14 @@ class _Context:
         # store call's agent argument ("store_arg").
         agent, ref = None if self.settings.agent else DEFAULT_AGENT, self.session_id
         if event is None:
-            _events.start_run(self.settings, call_agent=agent, framework_ref=ref, framework="claude_code")
+            skipped = SKIPPED if self.store is None else None
+            _events.start_run(
+                self.settings,
+                call_agent=agent,
+                framework_ref=ref,
+                framework="claude_code",
+                memory_skipped=skipped,
+            )
         else:
             _events.emit(self.settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
 
@@ -426,6 +440,9 @@ def _repo_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, o
     if root is None or rel is None or not is_memory_path(rel):
         return
     ctx = _Context(settings, hasher, payload, root)
+    if ctx.store is None:
+        ctx.emit()  # the run.start says this edit was not recorded (memory_skipped)
+        return
     with locked_session(session_file(settings, root, ctx.session_id)) as (state, _):
         files = state["files"]
         assert isinstance(files, dict)
@@ -439,7 +456,7 @@ def _repo_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, o
             head = section_hashes(hasher, rel, _git(root, "show", f"HEAD:{rel}"))
             before = {nid: h for nid, (h, _) in (head or {}).items()}
         outputs = file_edit_outputs(hasher, before, after)
-        if outputs and ctx.store is not None:
+        if outputs:
             ctx.emit(
                 {
                     "kind": "memory.write",

@@ -15,6 +15,7 @@ commas.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import ntpath
 import os
@@ -407,20 +408,26 @@ def _git_path(path: str) -> str:
     return "/".join(parts)
 
 
+def _git_install_endpoint(config: object) -> str:
+    """`<machine>:path:<common git dir>`: memvoy-hook's install id (`machine`) and the repository's
+    common git dir (`path`), so worktrees of one repository share a store and no two repositories do.
+    The endpoint of a repository with no origin, or an origin outside the documented forms."""
+    machine, path = _field(config, "machine"), _field(config, "path")
+    if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
+        raise _Unparsed
+    _check_utf8(path)
+    return f"{machine}:path:{_local_path(path)}"
+
+
 def _git_endpoint(config: object) -> str:
-    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo. Without a remote,
-    `<machine>:path:<common git dir>` when the hook gives its install id (`machine`) and the
-    repository's common git dir (`path`), so worktrees of one repository share a store and no two
-    remote-less repositories do; otherwise unparsed (never the shared `default`).
+    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo; no URL, or one outside these
+    forms, is unparsed here (`endpoint` then tries `_git_install_endpoint`, never `default`).
     The user and password are dropped (the password is never read), as is a scheme's default port. A
     local path (`/...`, `file:///...`, a Windows drive or UNC path, `file:///C:/...`) is normalized by
     `_local_path`, the same on every platform."""
     url = _opt_str(_field(config, "url"))
     if url is None:
-        machine, path = _field(config, "machine"), _field(config, "path")
-        if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
-            raise _Unparsed
-        return f"{machine}:path:{_local_path(path)}"
+        raise _Unparsed
     scheme, sep, rest = url.partition("://")
     if sep:
         scheme = scheme.translate(_UPPER_ASCII)
@@ -492,6 +499,9 @@ def endpoint(provider: str, config: object) -> str:
         _check_utf8(text)
         return text
     except Exception:  # noqa: BLE001 - _Unparsed, or anything unexpected: never raise, never echo
+        if provider == "git":  # no origin, or one outside the forms: this install's own store
+            with contextlib.suppress(Exception):
+                return _git_install_endpoint(config)
         _warn_unparsed()
         return UNPARSED
 

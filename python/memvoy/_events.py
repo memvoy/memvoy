@@ -245,10 +245,13 @@ def start_run(
     call_agent: str | None = None,
     framework_ref: object = None,
     framework: str = "none",
+    memory_skipped: str | None = None,
 ) -> tuple[_producer.Producer, str, str, dict[str, str], str | None] | None:
     """Resolve the current agent and run and queue `run.start` if this producer has not seen the run.
     Returns (producer, ts, agent, run, agent_source) for the caller's event, or None when capture is off.
-    agent_source is None when it equals the producer's (the wire leaves it out then, design 5.2)."""
+    agent_source is None when it equals the producer's (the wire leaves it out then, design 5.2).
+    `memory_skipped`: why this process sends none of the run's memory events (`unparsed_store_ref`),
+    on the run.start, so the platform can count and show it."""
     producer = _producer.get(settings)
     hasher = settings.hasher
     if producer is None or hasher is None:
@@ -269,6 +272,8 @@ def start_run(
             if run["link_source"] == "explicit" and explicit is not None and explicit.parent_ref:
                 start["parent_run_ref"] = explicit.parent_ref
             start["framework"] = framework if run["link_source"] == "framework" else "none"
+            if memory_skipped is not None:
+                start["memory_skipped"] = memory_skipped
             producer.capture(start)
             _seen_runs[key] = source
             if len(_seen_runs) > MAX_SEEN_RUNS:

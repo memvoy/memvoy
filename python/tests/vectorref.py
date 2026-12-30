@@ -1001,6 +1001,19 @@ STORE_REF_CASES = [
         {"url": "https://github.com/o/r", "machine": M1, "path": "/x/.git"},
         None,
     ),
+    (
+        "git-unparsed-origin-install-id",
+        GIT,
+        {"url": "file://nas/git/r.git", "machine": M1, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    (
+        "git-relative-origin-install-id",
+        GIT,
+        {"url": "../r.git", "machine": M1, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    ("git-unparsed-origin-no-install-id", GIT, {"url": "file://nas/git/r.git"}, None),
     ("git-explicit-collection", GIT, {"url": "https://github.com/o/r", "collection_name": "files"}, None),
     ("git-windows-drive-backslash", GIT, {"url": "C:\\repo"}, None),
     ("git-windows-drive-slash", GIT, {"url": "C:/repo"}, None),
@@ -1265,14 +1278,21 @@ def _git_repo_path(p):
     return "/".join(segs)
 
 
+def _ref_git_install(cfg):
+    """No origin, or one outside the forms: the hook's install id and the common git dir, else None."""
+    machine, path = cfg.get("machine"), cfg.get("path")
+    if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}", machine):
+        return None
+    if not isinstance(path, str) or not _is_unicode(path):
+        return None
+    local = _ref_local(path)
+    return None if local is None else machine + ":path:" + local
+
+
 def _ref_git(cfg):
     url = cfg.get("url")
-    if _absent(url):  # remote-less: the hook's install id and the common git dir, else unparsed
-        machine, path = cfg.get("machine"), cfg.get("path")
-        if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}", machine):
-            return None
-        local = _ref_local(path) if isinstance(path, str) else None
-        return None if local is None else machine + ":path:" + local
+    if _absent(url):
+        return None
     if not isinstance(url, str):
         return None
     if "://" in url:
@@ -1395,11 +1415,15 @@ def ref_endpoint(provider, cfg):
     }.get(ref_provider(provider))
     if fn is None:
         return "default"
-    for k in ("connection_string", "url", "host", "port", "dbname", "user", "path"):
-        if isinstance(cfg.get(k), str) and not _is_unicode(cfg[k]):
-            return "unparsed"
-    ep = fn(cfg)
+    ep = None
+    if all(not isinstance(cfg.get(k), str) or _is_unicode(cfg[k]) for k in _REF_TEXT_KEYS):
+        ep = fn(cfg)
+    if ep is None and fn is _ref_git:
+        ep = _ref_git_install(cfg)
     return "unparsed" if ep is None else ep
+
+
+_REF_TEXT_KEYS = ("connection_string", "url", "host", "port", "dbname", "user", "path")
 
 
 def _is_unicode(s):

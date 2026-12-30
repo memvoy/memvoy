@@ -1321,6 +1321,37 @@
    "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
   },
   {
+   "name": "git-unparsed-origin-install-id",
+   "provider": "git",
+   "config": {
+    "url": "file://nas/git/r.git",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/home/ana/src/app/.git"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/src/app/.git",
+   "ref": "git:k1:XGENfbpaFRAK70cu0QEiJ9WXjhDiJby1yJSqv3VEm5A:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-relative-origin-install-id",
+   "provider": "git",
+   "config": {
+    "url": "../r.git",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/home/ana/src/app/.git"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/src/app/.git",
+   "ref": "git:k1:XGENfbpaFRAK70cu0QEiJ9WXjhDiJby1yJSqv3VEm5A:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-unparsed-origin-no-install-id",
+   "provider": "git",
+   "config": {
+    "url": "file://nas/git/r.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
    "name": "git-explicit-collection",
    "provider": "git",
    "config": {

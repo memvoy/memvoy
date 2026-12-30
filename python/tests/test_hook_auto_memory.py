@@ -469,6 +469,7 @@ def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, 
     start_in(cwd)
     tool(cwd, mem / "MEMORY.md", name="Read")
     assert events(hook_fake, "memory.read") == []
+    assert {e.get("memory_skipped") for e in events(hook_fake, "run.start")} == {"unparsed_store_ref"}
     assert caplog.text.count("auto memory store not recognised") == 1
     forced = _storeref.store_ref("claude_memory", {"machine": "0" * 32, "path": "/m"}, HASHER)
     monkeypatch.setenv("MEMVOY_STORE_REF", "memory=" + forced)
