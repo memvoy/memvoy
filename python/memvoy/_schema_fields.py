@@ -441,6 +441,7 @@ V1_FIELDS: dict[str, frozenset[str]] = {
             "agent_source",
             "framework",
             "kind",
+            "memory_skipped",
             "op_id",
             "parent_run_ref",
             "run",
