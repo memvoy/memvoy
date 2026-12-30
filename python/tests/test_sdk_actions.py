@@ -329,6 +329,21 @@ def test_exit_in_another_context_still_records_the_step(producer):
     assert step._open == [] and _actions._open.get() == ()
 
 
+def test_scalar_args_warn_once_and_record_the_step_without_args_hash(producer, monkeypatch, caplog):
+    monkeypatch.setattr(_context, "_warned", set())
+    for args in ("T-1", 42, None):
+        with memvoy.action("escalate_ticket", args=args):
+            pass
+    _actions.record("crm.lookup", started_at=1.0, ended_at=2.0, args="T-1")
+    events = actions(producer)
+    assert len(events) == 4 and all("args_hash" not in e for e in events)
+    assert caplog.text.count("action args (pass a dict or list)") == 1
+    with memvoy.action("escalate_ticket", args={"ticket": "T-1"}):  # the dict form still hashes
+        pass
+    assert actions(producer)[-1]["args_hash"] == HASHER.args({"ticket": "T-1"})
+    valid(producer.events)
+
+
 def test_decorator_ignores_args_with_a_warning(producer, monkeypatch, caplog):
     monkeypatch.setattr(_context, "_warned", set())
 

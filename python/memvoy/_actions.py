@@ -27,6 +27,9 @@ JSON cannot hold (objects, bytes, sets, non-str dict keys), leave `args_hash` ou
 Never raises into the caller and never changes what the wrapped code returns or raises: an invalid name
 or kind logs one warning and records nothing. As a decorator it supports plain and async functions;
 generator functions are left unwrapped (one warning), since a step would end before iteration starts.
+Decorate the async function itself: an async callable that `inspect.iscoroutinefunction` does not detect
+(an object with `async def __call__`, a wrapper without `functools.wraps`) is timed only until it returns
+its awaitable, and its errors are not seen.
 """
 
 from __future__ import annotations
@@ -120,6 +123,17 @@ def snapshot(args: object) -> object:
         return _NO_ARGS
 
 
+def _args_snapshot(args: object) -> object:
+    """snapshot(args) for a dict, list or tuple. JCS hashes only an object or array at the top level, so a
+    scalar (`args=ticket_id`) warns once and the step is recorded without args_hash."""
+    if args is _NO_ARGS:
+        return _NO_ARGS
+    if not isinstance(args, (dict, list, tuple)):
+        _context._warn_invalid("action args (pass a dict or list)")
+        return _NO_ARGS
+    return snapshot(args)
+
+
 def otel_span_id() -> str | None:
     """The current OpenTelemetry span id, if OTel is loaded and a span is active (never imports OTel)."""
     trace = sys.modules.get("opentelemetry.trace")
@@ -139,7 +153,7 @@ def begin(name: str, action: str = "tool_call", args: object = _NO_ARGS) -> Pend
     if not _events.capturing() or not valid(name, action):
         return None
     ok, span_id = _events.attempt(otel_span_id)
-    snap = _NO_ARGS if args is _NO_ARGS else snapshot(args)
+    snap = _args_snapshot(args)
     return Pending(name, action, _ts(), span_id if ok else None, snap)
 
 
@@ -169,7 +183,7 @@ def record(
         return
     if span_id is not None and (not isinstance(span_id, str) or not SPAN_ID.fullmatch(span_id)):
         span_id = None
-    snap = _NO_ARGS if args is _NO_ARGS else snapshot(args)
+    snap = _args_snapshot(args)
     _events.safe(_queue, Pending(name, action, _ts(started_at), span_id, snap), _ts(ended_at), status)
 
 
@@ -368,8 +382,8 @@ def action(
 
     `with memvoy.action("escalate_ticket", args={...}):`, `@memvoy.action`, or
     `@memvoy.action("crm.lookup", hash_args=True)`. `kind` is "tool_call" (default), "output" or
-    "handoff". `args` (with block) or `hash_args` (decorator) add a keyed hash of the arguments; the raw
-    values never leave the host. Never raises; see the module docstring for limits."""
+    "handoff". `args` (with block; a dict or list) or `hash_args` (decorator) add a keyed hash of the
+    arguments; the raw values never leave the host. Never raises; see the module docstring for limits."""
     if callable(name) and not isinstance(name, str):  # bare @memvoy.action
         return Action(None, kind, _NO_ARGS, hash_args)(name)
     return Action(name, kind, args, hash_args)
