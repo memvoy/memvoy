@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from test_sdk_mem0 import KEY
 
-from memvoy import _access, _keys
+from memvoy import _access, _config, _keys, _storeref
 from memvoy.git import _auto_hook as ah
 from memvoy.git import _auto_memory as am
 
@@ -231,7 +231,7 @@ def test_the_account_is_the_user_id_and_an_api_key_login_has_none():
 
 
 def test_another_accounts_section_is_flagged_and_an_unknown_writer_fails_closed():
-    loaded = {"MEMORY.md#mine": 0, "MEMORY.md#theirs": 0, "MEMORY.md#offline": 0}
+    loaded = {n: ("h", "x") for n in ("MEMORY.md#mine", "MEMORY.md#theirs", "MEMORY.md#offline")}
     writer_of = {"MEMORY.md#mine": ACC_A, "MEMORY.md#theirs": ACC_B, "MEMORY.md#offline": None}
     got = {n: v.wire() for n, v in ah.verdicts(index(), HASHER, ACC_A, loaded, writer_of).items()}
     assert got == {
@@ -245,16 +245,45 @@ def test_another_accounts_section_is_flagged_and_an_unknown_writer_fails_closed(
 def test_an_enforced_owner_rule_is_still_recorded_as_detect():
     """The hook cannot drop what Claude Code loaded: alert only."""
     for idx in (index(owner_doc("enforce")), index(required=True)):
-        (v,) = ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": 0}, {"a.md#x": ACC_B}).values()
+        (v,) = ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}).values()
         assert (v.rule_id, v.mode, v.cause) == ("owner", "detect", "rule")
 
 
 def test_a_section_relabelled_to_another_account_stays_its_first_owners():
     """Account B rewrote A's section (now B's locally); the server lists A as its first owner."""
     idx = index(owner_doc(first={"a.md#x": ACC_A}))
-    (v,) = ah.verdicts(idx, HASHER, ACC_B, {"a.md#x": 0}, {"a.md#x": ACC_B}).values()
+    (v,) = ah.verdicts(idx, HASHER, ACC_B, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}).values()
     assert v.wire() == {"rule_id": "owner", "mode": "detect", "cause": "rule"}
-    assert ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": 0}, {"a.md#x": ACC_B}) == {}
+    assert ah.verdicts(idx, HASHER, ACC_A, {"a.md#x": ("h", "x")}, {"a.md#x": ACC_B}) == {}
+
+
+AWS_KEY = "AKIA" + "Q" * 15 + "2"  # an AWS access key id shape (built from parts: no real-looking literal)
+
+
+def test_category_rules_scan_the_loaded_sections():
+    """The hook has the text. A credential is flagged (detect) unless the reading account wrote it;
+    the exemption follows the local account writer, never the server's writer agent, which is the
+    same claude-code agent for every account."""
+    body = owner_doc()
+    writers = [{"target": HASHER.native(n), "agent": "claude-code"} for n in ("a.md#theirs", "a.md#mine")]
+    rule = {"id": "credential", "kind": "category", "category": "credential", "mode": "enforce"}
+    body["rules"].append(dict(rule, writers=writers))
+    cred = f"aws {AWS_KEY}\n"
+    loaded = {"a.md#mine": ("h", cred), "a.md#theirs": ("h", cred), "a.md#offline": ("h", cred)}
+    loaded["a.md#clean"] = ("h", "tabs\n")
+    writer_of = {"a.md#mine": ACC_A, "a.md#theirs": ACC_B, "a.md#offline": None, "a.md#clean": ACC_B}
+    got = {n: v.wire() for n, v in ah.verdicts(index(body), HASHER, ACC_A, loaded, writer_of).items()}
+    assert got == {
+        "a.md#theirs": {"rule_id": "credential", "mode": "detect", "cause": "rule"},
+        "a.md#offline": {"rule_id": "credential", "mode": "detect", "cause": "unknown_owner"},
+        "a.md#clean": {"rule_id": "owner", "mode": "detect", "cause": "rule"},
+    }
+    # An API-key session (no account, no owner rule) is nobody's writer: every credential is flagged.
+    assert set(ah.verdicts(index(body), HASHER, None, loaded, writer_of)) == {
+        "a.md#mine",
+        "a.md#theirs",
+        "a.md#offline",
+    }
 
 
 def test_the_read_and_write_events_carry_the_account(tmp_path):
@@ -282,3 +311,179 @@ def test_the_read_and_write_events_carry_the_account(tmp_path):
     ]
     for event in (w, r):
         check(event, str(event["kind"]))
+
+
+# ---- memvoy-hook commands (ask e8578aae A) --------------------------------------------------------
+
+from test_sdk_hook import SID, events, hook  # noqa: E402
+from test_sdk_hook import fake as _hook_fake  # noqa: E402, F401 - a fixture, registered as _hook_fake
+from test_sdk_mem0 import valid  # noqa: E402
+
+
+@pytest.fixture
+def hook_fake(_hook_fake):  # noqa: F811 - the memvoy-hook test producer (test_sdk_hook.fake)
+    return _hook_fake
+
+
+def sign_in(tmp_path, account: str | None) -> None:
+    conf = tmp_path / "claude-config"
+    conf.mkdir(exist_ok=True)
+    body = {"oauthAccount": {"accountUuid": account, "emailAddress": "ana@example.com"}} if account else {}
+    (conf / ".claude.json").write_text(json.dumps(body))
+
+
+def project(tmp_path):
+    cwd = tmp_path / "work"
+    cwd.mkdir(exist_ok=True)
+    mem = tmp_path / "claude-config" / "projects" / am.sanitize(str(cwd.resolve())) / "memory"
+    return cwd.resolve(), mem
+
+
+def start_in(cwd, sid=SID):
+    return hook("session-start", {"session_id": sid, "cwd": str(cwd), "hook_event_name": "SessionStart"})
+
+
+def tool(cwd, path, name="Edit", sid=SID):
+    payload = {"session_id": sid, "cwd": str(cwd), "tool_name": name, "tool_input": {"file_path": str(path)}}
+    return hook("post-tool-use", payload)
+
+
+def blocked(event) -> dict[str, str | None]:
+    return {r["native_id"]["v"]: r.get("blocked", {}).get("cause") for r in event["results"]}
+
+
+def test_a_session_outside_a_repository_records_the_loaded_index(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n- [prefs](prefs.md)\n")
+    sign_in(tmp_path, ACC_A)
+    assert start_in(cwd) == 0
+    got = events(hook_fake)
+    valid(got)
+    assert [e["kind"] for e in got] == ["run.start", "memory.read"]
+    read = got[1]
+    assert read["store"]["kind"] == "claude_memory" and read["op"] == "file_load"
+    assert read["scope"] == {"user_id": {"v": ACC_A, "h": HASHER.native(ACC_A)}}
+    assert blocked(read) == {"MEMORY.md#index": "unknown_owner"}  # there before the hook: not known
+    assert "ana@example.com" not in json.dumps(got)  # the email is never read
+
+
+def test_another_accounts_sections_are_flagged_on_load_and_on_read(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    start_in(cwd)
+    write(mem / "MEMORY.md", "# Index\n- [work](work.md)\n")
+    write(mem / "work.md", "# Clients\nAcme renewal is in March.\n")
+    tool(cwd, mem / "MEMORY.md", "Edit")
+    tool(cwd, mem / "work.md", "Write")
+    writes = events(hook_fake, "memory.write")
+    assert [(e["scope"]["user_id"]["v"], [o["event"] for o in e["outputs"]]) for e in writes] == [
+        (ACC_A, ["UPDATE"]),
+        (ACC_A, ["ADD"]),
+    ]
+    hook_fake.events.clear()
+    sign_in(tmp_path, ACC_B)  # another account on the same machine and project
+    start_in(cwd, sid="2" * 8)
+    tool(cwd, mem / "work.md", "Read", sid="2" * 8)
+    tool(cwd, tmp_path / "elsewhere.md", "Read", sid="2" * 8)  # not a memory file: nothing
+    reads = events(hook_fake, "memory.read")
+    valid(events(hook_fake))
+    assert [blocked(e) for e in reads] == [{"MEMORY.md#index": "rule"}, {"work.md#clients": "rule"}]
+    assert all(e["scope"]["user_id"]["v"] == ACC_B for e in reads)
+    assert all(r["blocked"]["mode"] == "detect" for e in reads for r in e["results"])
+
+
+def test_an_api_key_login_has_no_owner_and_gets_no_verdicts(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, None)
+    start_in(cwd)
+    write(mem / "MEMORY.md", "# Index\nx\n")
+    tool(cwd, mem / "MEMORY.md", "Edit")
+    read, write_ = events(hook_fake, "memory.read")[0], events(hook_fake, "memory.write")[0]
+    assert read["scope"] == {} and write_["scope"] == {} and blocked(read) == {"MEMORY.md#index": None}
+
+
+def test_nothing_is_sent_when_auto_memory_is_off_or_has_moved(tmp_path, hook_fake, monkeypatch):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    start_in(cwd)
+    assert events(hook_fake, "memory.read") == []
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+    other = tmp_path / "claude-config" / "projects" / "-moved" / "memory"
+    other.mkdir(parents=True)
+    payload = {"session_id": SID, "cwd": str(cwd), "transcript_path": str(other.parent / f"{SID}.jsonl")}
+    hook("session-start", payload)  # the transcript's own memory folder is not the one predicted
+    assert events(hook_fake, "memory.read") == []
+
+
+def test_the_store_is_this_install_and_directory(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    start_in(cwd)
+    start_in(cwd, sid="s2")
+    machine = ((tmp_path / "spill") / "auto-memory" / "machine").read_text().strip()
+    assert len(machine) == 32 and int(machine, 16) >= 0
+    assert oct(((tmp_path / "spill") / "auto-memory" / "machine").stat().st_mode & 0o777) == "0o600"
+    config = {"machine": machine, "path": os.path.realpath(mem)}
+    want = {"kind": "claude_memory", "ref": _storeref.store_ref("claude_memory", config, HASHER)}
+    assert [r["store"] for r in events(hook_fake, "memory.read")] == [want, want]  # the id is kept
+
+
+def test_the_install_id_is_made_once(tmp_path):
+    spill = str(tmp_path / "spill")
+    first = ah.machine_id(spill)
+    assert first is not None and ah.machine_id(spill) == first
+    assert os.listdir(tmp_path / "spill" / "auto-memory") == ["machine"]  # no temp file left
+    (tmp_path / "spill" / "auto-memory" / "machine").write_text("not-an-id\n")
+    assert ah.machine_id(spill) is None
+
+
+def test_the_install_id_without_hard_links(tmp_path, monkeypatch, caplog):
+    def no_link(src, dst):
+        raise PermissionError("no hard links")
+
+    monkeypatch.setattr(ah.os, "link", no_link)
+    monkeypatch.setattr(ah, "_warned_machine", False)
+    spill = str(tmp_path / "spill")
+    first = ah.machine_id(spill)
+    assert first is not None and ah.machine_id(spill) == first
+    assert os.listdir(tmp_path / "spill" / "auto-memory") == ["machine"]
+    machine = tmp_path / "spill" / "auto-memory" / "machine"
+    assert oct(machine.stat().st_mode & 0o777) == "0o600"
+    machine.write_text("not-an-id\n")
+    assert ah.machine_id(spill) is None and ah.machine_id(spill) is None
+    assert caplog.text.count("is not a Memvoy install id; delete it") == 1
+
+
+def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, monkeypatch, caplog):
+    """Every unrecognised directory would share the ref claude_memory:<h(unparsed)>:<h(memory)>."""
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah, "machine_id", lambda spill_dir: None)
+    monkeypatch.setattr(ah, "_warned_store", False)
+    start_in(cwd)
+    tool(cwd, mem / "MEMORY.md", name="Read")
+    assert events(hook_fake, "memory.read") == []
+    assert caplog.text.count("auto memory store not recognised") == 1
+    forced = _storeref.store_ref("claude_memory", {"machine": "0" * 32, "path": "/m"}, HASHER)
+    monkeypatch.setenv("MEMVOY_STORE_REF", "memory=" + forced)
+    _config.reset_for_tests()
+    _config.load()
+    start_in(cwd, sid="s2")
+    (read,) = events(hook_fake, "memory.read")
+    assert read["store"] == {"kind": "claude_memory", "ref": forced}
+
+
+def test_the_preinstall_owner_is_one_function(tmp_path, hook_fake, monkeypatch):
+    """Ask f8f0ef1e may change who owns sections found at install: only preinstall_owner changes."""
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah, "preinstall_owner", lambda account: account)
+    start_in(cwd)
+    assert blocked(events(hook_fake, "memory.read")[0]) == {"MEMORY.md#index": None}

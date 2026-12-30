@@ -16,7 +16,9 @@ commas.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
+import posixpath
 import re
 from collections.abc import Mapping
 
@@ -39,7 +41,7 @@ _UPPER_ASCII = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
 
-_TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path")
+_TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path", "machine")
 PG_DEFAULT_PORT = "5432"
 QDRANT_DEFAULT_PORT = "6333"
 DEFAULT_COLLECTION = "mem0"
@@ -56,6 +58,8 @@ DEFAULT = "default"
 UNPARSED = "unparsed"
 MEM0_PLATFORM = "mem0_platform"  # hosted Mem0 (Mem0 Platform, `MemoryClient`)
 MEM0_PLATFORM_HOST = "https://api.mem0.ai"  # MemoryClient's default base URL
+CLAUDE_MEMORY = "claude_memory"  # a Claude Code auto-memory directory (memvoy-hook, ask e8578aae)
+CLAUDE_MEMORY_COLLECTION = "memory"  # not git's "files": a files= override names the repository only
 _HTTP_DEFAULT_PORTS = {"https": "443", "http": "80"}
 
 
@@ -355,6 +359,42 @@ def _mem0_platform_endpoint(config: object) -> str:
     return f"{_host(host)}:{_port(port) or default_port}"
 
 
+# --- Claude Code auto memory ----------------------------------------------------------------------
+
+
+_MACHINE = re.compile(r"[0-9a-f]{32}")  # the hook's install id (_auto_hook.machine_id)
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+_UNC = re.compile(r"[\\/]{2}[^\\/]")
+
+
+def _claude_memory_path(path: str) -> str:
+    """The directory, normalized the same way on every platform. A POSIX path (starts with "/") by
+    posixpath.normpath, which keeps a leading "//" and collapses "///" to "/". A Windows drive path or
+    UNC path (backslashes, as os.path.realpath gives them there; a leading \\\\?\\ dropped) by
+    ntpath.normpath, the drive letter lowercased. Anything else is unparsed."""
+    if path.startswith("/"):
+        return posixpath.normpath(path)
+    if path.startswith("\\\\?\\UNC\\"):
+        path = "\\\\" + path[8:]
+    elif path.startswith("\\\\?\\") and _DRIVE.match(path, 4):
+        path = path[4:]
+    if _DRIVE.match(path):
+        return path[0].lower() + ntpath.normpath(path)[1:]
+    if _UNC.match(path) and path[2] not in "?.":  # \\?\ or \\.\ forms not handled above
+        return ntpath.normpath(path)
+    raise _Unparsed
+
+
+def _claude_memory_endpoint(config: object) -> str:
+    """`<machine>:path:<dir>`: the hook's install id on this machine (32 lowercase hex, random, kept in
+    the spill directory, so a hostname change never starts a new store and two machines never share
+    one) and the directory's absolute path (`_claude_memory_path`). Never holds a store's text."""
+    machine, path = _field(config, "machine"), _field(config, "path")
+    if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
+        raise _Unparsed
+    return f"{machine}:path:{_claude_memory_path(path)}"
+
+
 # --- git ----------------------------------------------------------------------------------------
 
 
@@ -424,7 +464,7 @@ def provider_name(provider: object) -> str:
 def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
-        if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM):
+        if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM, CLAUDE_MEMORY):
             for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
                 value = _field(config, name)
                 if isinstance(value, str):
@@ -437,6 +477,8 @@ def endpoint(provider: str, config: object) -> str:
             text = _git_endpoint(config)
         elif provider == MEM0_PLATFORM:
             text = _mem0_platform_endpoint(config)
+        elif provider == CLAUDE_MEMORY:
+            text = _claude_memory_endpoint(config)
         else:
             return DEFAULT
         _check_utf8(text)
@@ -451,6 +493,8 @@ def collection_name(config: object, provider: str = "") -> str:
     `unparsed` without one (never the default collection: see `_mem0_platform_endpoint`)."""
     if provider == MEM0_PLATFORM:
         return _project_id(config) or UNPARSED
+    if provider == CLAUDE_MEMORY:  # always: the directory is the store
+        return CLAUDE_MEMORY_COLLECTION
     name = _field(config, "collection_name")
     if isinstance(name, str) and name:
         return name
@@ -467,8 +511,9 @@ def collection_hash(hasher: Hasher, name: str) -> str:
 
 def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefOverride | None = None) -> str:
     """The store ref for a Mem0 `vector_store` (provider name and its config object or dict), for
-    a git repository (provider "git", config {"url": <origin remote URL or None>}), or for a hosted
-    Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"})."""
+    a git repository (provider "git", config {"url": <origin remote URL or None>}), for a hosted
+    Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"}), or for
+    a Claude Code auto-memory directory (provider "claude_memory", config {"machine", "path"})."""
     prov = provider_name(provider)
     name = collection_name(config, prov)
     if override is not None:

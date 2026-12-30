@@ -14,7 +14,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `entry/` | Salted payload hash, entry hash, chain links, edge values (§7.2) | Go, Python |
 | `merkle/` | RFC 6962 root and compact range for tree sizes 0-33 (§7.5, PC-11) | Go (plus `x/mod/sumdb/tlog`), Python |
 | `note/` | C2SP checkpoint body signed as a C2SP signed note (Ed25519) (§7.5) | Go (`x/mod/sumdb/note`), Python |
-| `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
+| `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects, git repos and Claude Code auto memory) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
 | `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 | `plan_hash/` | A plan's `plan_hash` from its `plan.create` chunks (one chunk; two chunks ledgered out of order) | Go, Python |
@@ -136,6 +136,20 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `unparsed` and collection `unparsed` (never the default collection, which would merge every such
   project, of any org, into one store); `MEMVOY_STORE_REF` is the way out. The provider name
   `mem0_platform` is reserved for the hosted client: Mem0 OSS has no vector store of that name.
+- `claude_memory` (a Claude Code auto-memory directory, `memvoy-hook`; config `{machine, path}`: the
+  hook's install id and the directory's absolute path, symlinks already resolved by the hook): endpoint
+  `<machine>:path:<path>`. `machine` is 32 lowercase hex digits, random, made once and kept in the spill
+  directory: unlike the hostname it never changes with the network (macOS) and never repeats across
+  machines, so the same directory path on two machines is two stores. A lost spill directory starts a
+  new store. The path is normalized the same way on every platform: a path starting with `/` by
+  `posixpath.normpath` (a leading `//` is kept, three or more collapse to `/`); a Windows drive path
+  (`C:\...` or `C:/...`) or UNC path (`\\server\share\...`) by `ntpath.normpath`, the drive letter
+  lowercased, after dropping an extended-length prefix (`\\?\C:\...`, `\\?\UNC\server\...`). A missing
+  or malformed `machine`, or any other path (relative, `C:memory`, `\\.\` device paths), gives
+  `unparsed`. The hook sends nothing for a directory whose endpoint is `unparsed` unless
+  `MEMVOY_STORE_REF` names it (`memory=<ref>`), since such directories would otherwise share one ref.
+  The collection is always `memory` (not git's `files`, so a `files=<ref>` override for the repository
+  never renames it), whatever `collection_name` says.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different

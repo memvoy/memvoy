@@ -22,7 +22,17 @@ from .contract import PAUSE, UNKNOWN, History, Observation, ObservationMode, Pre
 
 CONNECTORS_SDK = f"memvoy-connectors/{__version__}"
 STORE_KINDS = frozenset(
-    {"mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages"}
+    {
+        "mem0",
+        "agentcore",
+        "git",
+        "langgraph",
+        "graphiti",
+        "mem0_entities",
+        "mem0_history",
+        "mem0_messages",
+        "claude_memory",
+    }
 )  # defs.json store_kind
 SIDE_STORE_KINDS = frozenset({"mem0_entities", "mem0_history", "mem0_messages"})  # need store.side_of
 PERSONAL_AUTHORS = frozenset({"git", "mem0"})  # store_author is a keyed hash only (version.observed.json)
