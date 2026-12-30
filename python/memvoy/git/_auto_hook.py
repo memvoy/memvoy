@@ -32,7 +32,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import os
-import socket
+import secrets
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -362,12 +362,56 @@ def locate(payload: Mapping[str, object], env: Mapping[str, str]) -> str | None:
     return memory if os.path.isdir(memory) else None
 
 
-def store(settings: Settings, hasher: Hasher, memory: str) -> dict[str, str]:
-    """{"kind": "claude_memory", "ref"}: this machine and directory (`memory=<ref>` in MEMVOY_STORE_REF
-    overrides it; a single ref is the agent's vector store's)."""
+def machine_id(spill_dir: str) -> str | None:
+    """This install's id: 32 random lowercase hex digits in `<spill dir>/auto-memory/machine` (0600),
+    made on first use. It names the machine in the store ref instead of the hostname, which can change
+    with the network (macOS) or repeat across machines. A lost spill directory starts a new store; the
+    state file is lost with it, so the next session start is a baseline either way. None if it cannot
+    be read or made."""
+    path = os.path.join(spill_dir, "auto-memory", "machine")
+    for _ in range(2):
+        data = _read(path)
+        if data is not None:
+            text = data.decode("ascii", "replace").strip()
+            return text if len(text) == 32 and all(c in "0123456789abcdef" for c in text) else None
+        try:
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
+            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(fd, "w") as f:
+                f.write(secrets.token_hex(16) + "\n")
+            try:
+                os.link(tmp, path)  # atomic and never replaces: a racing first use keeps one id
+            except FileExistsError:
+                pass
+            finally:
+                os.unlink(tmp)
+        except OSError:
+            return None
+    return None
+
+
+_warned_store = False
+
+
+def store(settings: Settings, hasher: Hasher, memory: str) -> dict[str, str] | None:
+    """{"kind": "claude_memory", "ref"}: this install and directory (`memory=<ref>` in MEMVOY_STORE_REF
+    overrides it; a single ref is the agent's vector store's). None, with one warning per process, when
+    the ref would be `unparsed` (no install id, a path in no known form) and no override names it: such
+    directories would all share one ref, merging their memories, so nothing is sent for them."""
+    global _warned_store
     pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
     override = _storeref.StoreRefOverride(by_collection=pairs)
-    config = {"host": socket.gethostname(), "path": memory}
+    config = {"machine": machine_id(settings.spill_dir), "path": memory}
+    if override.get(_storeref.CLAUDE_MEMORY_COLLECTION) is None:
+        if _storeref.endpoint(_storeref.CLAUDE_MEMORY, config) == _storeref.UNPARSED:
+            if not _warned_store:
+                _warned_store = True
+                logger.warning(
+                    "memvoy-hook: Claude Code auto memory store not recognised; not recorded"
+                    " (MEMVOY_STORE_REF memory=<ref> names it)"
+                )
+            return None
     ref = _storeref.store_ref(_storeref.CLAUDE_MEMORY, config, hasher, override)
     return {"kind": _storeref.CLAUDE_MEMORY, "ref": ref}
 
@@ -387,26 +431,33 @@ def _index(settings: Settings, hasher: Hasher) -> _access.Index:
 
 
 def _load(
-    settings: Settings, hasher: Hasher, payload: Mapping[str, object], memory: str, sections: Hashes
+    settings: Settings,
+    hasher: Hasher,
+    payload: Mapping[str, object],
+    memory: str,
+    where: Mapping[str, str],
+    sections: Hashes,
 ) -> None:
     if not sections:
         return
     reader = _auto_memory.account(os.environ)
     found = verdicts(_index(settings, hasher), hasher, reader, sections, writers(settings.spill_dir, memory))
-    _emit(settings, payload, read_event(hasher, store(settings, hasher, memory), sections, reader, found))
+    _emit(settings, payload, read_event(hasher, where, sections, reader, found))
 
 
 def on_session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
     """SessionStart: refresh the state (edits made outside a session become writer unknown), then one
     memory.read op=file_load of the MEMORY.md sections Claude Code loads, scoped to the account."""
     memory = locate(payload, os.environ)
-    if memory is None:
+    where = store(settings, hasher, memory) if memory is not None else None
+    if memory is None or where is None:
         return
     account = _auto_memory.account(os.environ)
     _emit(settings, payload, None)  # run.start, also outside a git repository
     current = scan(hasher, memory)
     session_start(settings.spill_dir, memory, time.time(), current, preinstall_owner(account))
-    _load(settings, hasher, payload, memory, loaded(hasher, _read(os.path.join(memory, _auto_memory.INDEX))))
+    index_text = _read(os.path.join(memory, _auto_memory.INDEX))
+    _load(settings, hasher, payload, memory, where, loaded(hasher, index_text))
 
 
 def on_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
@@ -420,16 +471,17 @@ def on_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, obje
         return
     memory = locate(payload, os.environ)
     rel = relative(memory, path) if memory is not None else None
-    if memory is None or rel is None:
+    where = store(settings, hasher, memory) if memory is not None and rel is not None else None
+    if memory is None or rel is None or where is None:
         return
     if tool == READ_TOOL:
-        _load(settings, hasher, payload, memory, section_hashes(hasher, rel, _read(path)) or {})
+        _load(settings, hasher, payload, memory, where, section_hashes(hasher, rel, _read(path)) or {})
         return
     after = section_hashes(hasher, rel, _read(path)) if os.path.exists(path) else {}
     if after is None:
         return
     account = _auto_memory.account(os.environ)
     changes = edit(settings.spill_dir, memory, rel, after, account, time.time())
-    event = write_event(hasher, store(settings, hasher, memory), changes, account)
+    event = write_event(hasher, where, changes, account)
     if event is not None:
         _emit(settings, payload, event)

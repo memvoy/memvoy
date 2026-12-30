@@ -1285,46 +1285,156 @@
    "name": "claude-memory",
    "provider": "claude_memory",
    "config": {
-    "host": "dev-laptop",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
     "path": "/home/ana/.claude/projects/-home-ana-src-app/memory"
    },
-   "endpoint": "dev-laptop:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
-   "ref": "claude_memory:k1:16NHKMLNair4l4txANdye1e0hpIMqBEG-rlFcKTaHK4:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
+   "ref": "claude_memory:k1:TE8iHIpc-xJix8RyC0wOluETzjkXCzk_UFVTZnBDTsc:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   },
   {
    "name": "claude-memory-normalized",
    "provider": "claude_memory",
    "config": {
-    "host": "DEV-Laptop.",
-    "path": "/home/ana/.claude/projects/-home-ana-src-app/memory/"
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/home/ana//.claude/./projects/x/../-home-ana-src-app/memory/"
    },
-   "endpoint": "dev-laptop:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
-   "ref": "claude_memory:k1:16NHKMLNair4l4txANdye1e0hpIMqBEG-rlFcKTaHK4:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
+   "ref": "claude_memory:k1:TE8iHIpc-xJix8RyC0wOluETzjkXCzk_UFVTZnBDTsc:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   },
   {
-   "name": "claude-memory-other-host",
+   "name": "claude-memory-other-machine",
    "provider": "claude_memory",
    "config": {
-    "host": "build-01",
+    "machine": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
     "path": "/home/ana/.claude/projects/-home-ana-src-app/memory"
    },
-   "endpoint": "build-01:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
-   "ref": "claude_memory:k1:_6SIihP1PlHMhqUCf1xG1vAaMWnVga6jLIsyN99S454:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+   "endpoint": "0a1b2c3d4e5f60718293a4b5c6d7e8f9:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
+   "ref": "claude_memory:k1:ayCFuEsSaW45gM_790LTGVdXyA1oq7SP4dsJDBDdJtE:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-double-slash-kept",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "//srv/home/ana/.claude/projects/-a/memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path://srv/home/ana/.claude/projects/-a/memory",
+   "ref": "claude_memory:k1:0OfN9xmr-5fSVXjz3XPdvE3YVfAdng4ADhgRg2MWGJE:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-triple-slash-collapses",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "///srv/home/ana/.claude/projects/-a/memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/srv/home/ana/.claude/projects/-a/memory",
+   "ref": "claude_memory:k1:vdx8abKBwFU1axhijEM1A9jPzuD5SDD8zIBt0ruJSxI:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-drive",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "C:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:c:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory",
+   "ref": "claude_memory:k1:axV3wEXQfYS_pbSQ0d-wvDEj3ryRR8BLAhQbo227tKU:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-drive-normalized",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "c:/Users/Ana/.claude/projects/x/../C--src-app/memory/"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:c:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory",
+   "ref": "claude_memory:k1:axV3wEXQfYS_pbSQ0d-wvDEj3ryRR8BLAhQbo227tKU:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-extended-prefix",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "\\\\?\\C:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:c:\\Users\\Ana\\.claude\\projects\\C--src-app\\memory",
+   "ref": "claude_memory:k1:axV3wEXQfYS_pbSQ0d-wvDEj3ryRR8BLAhQbo227tKU:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-unc",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "\\\\fs01\\home\\ana\\.claude\\projects\\-src-app\\memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:\\\\fs01\\home\\ana\\.claude\\projects\\-src-app\\memory",
+   "ref": "claude_memory:k1:SojP0RD5-mXoQrFsgFS1dNjx5YRmv7IdnQQ3xo8cEvc:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-unc-extended-prefix",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "\\\\?\\UNC\\fs01\\home\\ana\\.claude\\projects\\-src-app\\memory"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:\\\\fs01\\home\\ana\\.claude\\projects\\-src-app\\memory",
+   "ref": "claude_memory:k1:SojP0RD5-mXoQrFsgFS1dNjx5YRmv7IdnQQ3xo8cEvc:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-device-path",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "\\\\.\\pipe\\memory"
+   },
+   "endpoint": "unparsed",
+   "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-windows-drive-relative",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "C:memory"
+   },
+   "endpoint": "unparsed",
+   "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   },
   {
    "name": "claude-memory-relative-path",
    "provider": "claude_memory",
    "config": {
-    "host": "dev-laptop",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
     "path": "memory"
    },
    "endpoint": "unparsed",
    "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   },
   {
-   "name": "claude-memory-no-host",
+   "name": "claude-memory-no-machine",
    "provider": "claude_memory",
    "config": {
+    "path": "/home/ana/.claude/projects/-home-ana-src-app/memory"
+   },
+   "endpoint": "unparsed",
+   "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-hostname-not-an-id",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "dev-laptop",
+    "path": "/home/ana/.claude/projects/-home-ana-src-app/memory"
+   },
+   "endpoint": "unparsed",
+   "ref": "claude_memory:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+  },
+  {
+   "name": "claude-memory-upper-case-id",
+   "provider": "claude_memory",
+   "config": {
+    "machine": "5F0C1E2A9D7B4C55A39D0C9E1F2A3B4C",
     "path": "/home/ana/.claude/projects/-home-ana-src-app/memory"
    },
    "endpoint": "unparsed",
@@ -1334,12 +1444,12 @@
    "name": "claude-memory-collection-ignored",
    "provider": "claude_memory",
    "config": {
-    "host": "dev-laptop",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
     "path": "/home/ana/.claude/projects/-home-ana-src-app/memory",
     "collection_name": "x"
    },
-   "endpoint": "dev-laptop:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
-   "ref": "claude_memory:k1:16NHKMLNair4l4txANdye1e0hpIMqBEG-rlFcKTaHK4:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/.claude/projects/-home-ana-src-app/memory",
+   "ref": "claude_memory:k1:TE8iHIpc-xJix8RyC0wOluETzjkXCzk_UFVTZnBDTsc:k1:jAeCV8fSS4ybmJXz5a1ZfKp7h1jV6l5AC-IKiP0A7zQ"
   }
  ],
  "invalid_overrides": [

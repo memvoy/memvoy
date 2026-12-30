@@ -16,12 +16,14 @@ commas.
 from __future__ import annotations
 
 import logging
+import ntpath
 import os
+import posixpath
 import re
 from collections.abc import Mapping
 
 from ._errors import HashInputError
-from ._keys import Hasher, normalize_host
+from ._keys import Hasher
 
 logger = logging.getLogger(__name__)
 
@@ -39,7 +41,7 @@ _UPPER_ASCII = {c: c + 32 for c in range(ord("A"), ord("Z") + 1)}
 _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
 
-_TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path")
+_TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path", "machine")
 PG_DEFAULT_PORT = "5432"
 QDRANT_DEFAULT_PORT = "6333"
 DEFAULT_COLLECTION = "mem0"
@@ -58,7 +60,6 @@ MEM0_PLATFORM = "mem0_platform"  # hosted Mem0 (Mem0 Platform, `MemoryClient`)
 MEM0_PLATFORM_HOST = "https://api.mem0.ai"  # MemoryClient's default base URL
 CLAUDE_MEMORY = "claude_memory"  # a Claude Code auto-memory directory (memvoy-hook, ask e8578aae)
 CLAUDE_MEMORY_COLLECTION = "memory"  # not git's "files": a files= override names the repository only
-_HOSTNAME = re.compile(r"[\x21-\x7e]{1,253}")
 _HTTP_DEFAULT_PORTS = {"https": "443", "http": "80"}
 
 
@@ -361,16 +362,37 @@ def _mem0_platform_endpoint(config: object) -> str:
 # --- Claude Code auto memory ----------------------------------------------------------------------
 
 
+_MACHINE = re.compile(r"[0-9a-f]{32}")  # the hook's install id (_auto_hook.machine_id)
+_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
+_UNC = re.compile(r"[\\/]{2}[^\\/]")
+
+
+def _claude_memory_path(path: str) -> str:
+    """The directory, normalized the same way on every platform. A POSIX path (starts with "/") by
+    posixpath.normpath, which keeps a leading "//" and collapses "///" to "/". A Windows drive path or
+    UNC path (backslashes, as os.path.realpath gives them there; a leading \\\\?\\ dropped) by
+    ntpath.normpath, the drive letter lowercased. Anything else is unparsed."""
+    if path.startswith("/"):
+        return posixpath.normpath(path)
+    if path.startswith("\\\\?\\UNC\\"):
+        path = "\\\\" + path[8:]
+    elif path.startswith("\\\\?\\") and _DRIVE.match(path, 4):
+        path = path[4:]
+    if _DRIVE.match(path):
+        return path[0].lower() + ntpath.normpath(path)[1:]
+    if _UNC.match(path) and path[2] not in "?.":  # \\?\ or \\.\ forms not handled above
+        return ntpath.normpath(path)
+    raise _Unparsed
+
+
 def _claude_memory_endpoint(config: object) -> str:
-    """`<host>:path:<dir>`: the machine (hostname, normalized as Hasher.host) and the directory's
-    absolute path, normalized by os.path.normpath. The same path on two machines is two stores."""
-    host, path = _field(config, "host"), _field(config, "path")
-    if not isinstance(host, str) or not isinstance(path, str) or not path.startswith("/"):
+    """`<machine>:path:<dir>`: the hook's install id on this machine (32 lowercase hex, random, kept in
+    the spill directory, so a hostname change never starts a new store and two machines never share
+    one) and the directory's absolute path (`_claude_memory_path`). Never holds a store's text."""
+    machine, path = _field(config, "machine"), _field(config, "path")
+    if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
         raise _Unparsed
-    name = normalize_host(host)
-    if not _HOSTNAME.fullmatch(name) or ":" in name or "/" in name:
-        raise _Unparsed
-    return f"{name}:path:{os.path.normpath(path)}"
+    return f"{machine}:path:{_claude_memory_path(path)}"
 
 
 # --- git ----------------------------------------------------------------------------------------
@@ -491,7 +513,7 @@ def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefO
     """The store ref for a Mem0 `vector_store` (provider name and its config object or dict), for
     a git repository (provider "git", config {"url": <origin remote URL or None>}), for a hosted
     Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"}), or for
-    a Claude Code auto-memory directory (provider "claude_memory", config {"host", "path"})."""
+    a Claude Code auto-memory directory (provider "claude_memory", config {"machine", "path"})."""
     prov = provider_name(provider)
     name = collection_name(config, prov)
     if override is not None:

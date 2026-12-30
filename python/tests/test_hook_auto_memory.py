@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from test_sdk_mem0 import KEY
 
-from memvoy import _access, _keys, _storeref
+from memvoy import _access, _config, _keys, _storeref
 from memvoy.git import _auto_hook as ah
 from memvoy.git import _auto_memory as am
 
@@ -415,18 +415,47 @@ def test_nothing_is_sent_when_auto_memory_is_off_or_has_moved(tmp_path, hook_fak
     assert events(hook_fake, "memory.read") == []
 
 
-def test_the_store_is_this_machine_and_directory(tmp_path, hook_fake, monkeypatch):
+def test_the_store_is_this_install_and_directory(tmp_path, hook_fake):
     cwd, mem = project(tmp_path)
     write(mem / "MEMORY.md", "# Index\n")
     sign_in(tmp_path, ACC_A)
-    monkeypatch.setattr(ah.socket, "gethostname", lambda: "Dev-Laptop")
     start_in(cwd)
+    start_in(cwd, sid="s2")
+    machine = ((tmp_path / "spill") / "auto-memory" / "machine").read_text().strip()
+    assert len(machine) == 32 and int(machine, 16) >= 0
+    assert oct(((tmp_path / "spill") / "auto-memory" / "machine").stat().st_mode & 0o777) == "0o600"
+    config = {"machine": machine, "path": os.path.realpath(mem)}
+    want = {"kind": "claude_memory", "ref": _storeref.store_ref("claude_memory", config, HASHER)}
+    assert [r["store"] for r in events(hook_fake, "memory.read")] == [want, want]  # the id is kept
+
+
+def test_the_install_id_is_made_once(tmp_path):
+    spill = str(tmp_path / "spill")
+    first = ah.machine_id(spill)
+    assert first is not None and ah.machine_id(spill) == first
+    assert os.listdir(tmp_path / "spill" / "auto-memory") == ["machine"]  # no temp file left
+    (tmp_path / "spill" / "auto-memory" / "machine").write_text("not-an-id\n")
+    assert ah.machine_id(spill) is None
+
+
+def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, monkeypatch, caplog):
+    """Every unrecognised directory would share the ref claude_memory:<h(unparsed)>:<h(memory)>."""
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah, "machine_id", lambda spill_dir: None)
+    monkeypatch.setattr(ah, "_warned_store", False)
+    start_in(cwd)
+    tool(cwd, mem / "MEMORY.md", name="Read")
+    assert events(hook_fake, "memory.read") == []
+    assert caplog.text.count("auto memory store not recognised") == 1
+    forced = _storeref.store_ref("claude_memory", {"machine": "0" * 32, "path": "/m"}, HASHER)
+    monkeypatch.setenv("MEMVOY_STORE_REF", "memory=" + forced)
+    _config.reset_for_tests()
+    _config.load()
+    start_in(cwd, sid="s2")
     (read,) = events(hook_fake, "memory.read")
-    config = {"host": "Dev-Laptop", "path": os.path.realpath(mem)}
-    assert read["store"] == {
-        "kind": "claude_memory",
-        "ref": _storeref.store_ref("claude_memory", config, HASHER),
-    }
+    assert read["store"] == {"kind": "claude_memory", "ref": forced}
 
 
 def test_the_preinstall_owner_is_one_function(tmp_path, hook_fake, monkeypatch):

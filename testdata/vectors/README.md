@@ -136,13 +136,20 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `unparsed` and collection `unparsed` (never the default collection, which would merge every such
   project, of any org, into one store); `MEMVOY_STORE_REF` is the way out. The provider name
   `mem0_platform` is reserved for the hosted client: Mem0 OSS has no vector store of that name.
-- `claude_memory` (a Claude Code auto-memory directory, `memvoy-hook`; config `{host, path}`: the
-  machine's hostname and the directory's absolute path, symlinks already resolved by the hook): endpoint
-  `<host>:path:<path>`, the host normalized as the `host` purpose (one trailing dot dropped, ASCII A-Z
-  lowercased) and the path by `os.path.normpath`. The same directory path on two machines is two stores.
-  A host that is empty, holds `:` or `/`, or is not 1-253 printable ASCII characters, or a path that does
-  not start with `/`, gives `unparsed`. The collection is always `memory` (not git's `files`, so a
-  `files=<ref>` override for the repository never renames it).
+- `claude_memory` (a Claude Code auto-memory directory, `memvoy-hook`; config `{machine, path}`: the
+  hook's install id and the directory's absolute path, symlinks already resolved by the hook): endpoint
+  `<machine>:path:<path>`. `machine` is 32 lowercase hex digits, random, made once and kept in the spill
+  directory: unlike the hostname it never changes with the network (macOS) and never repeats across
+  machines, so the same directory path on two machines is two stores. A lost spill directory starts a
+  new store. The path is normalized the same way on every platform: a path starting with `/` by
+  `posixpath.normpath` (a leading `//` is kept, three or more collapse to `/`); a Windows drive path
+  (`C:\...` or `C:/...`) or UNC path (`\\server\share\...`) by `ntpath.normpath`, the drive letter
+  lowercased, after dropping an extended-length prefix (`\\?\C:\...`, `\\?\UNC\server\...`). A missing
+  or malformed `machine`, or any other path (relative, `C:memory`, `\\.\` device paths), gives
+  `unparsed`. The hook sends nothing for a directory whose endpoint is `unparsed` unless
+  `MEMVOY_STORE_REF` names it (`memory=<ref>`), since such directories would otherwise share one ref.
+  The collection is always `memory` (not git's `files`, so a `files=<ref>` override for the repository
+  never renames it), whatever `collection_name` says.
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different
