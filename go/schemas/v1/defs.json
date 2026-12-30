@@ -120,6 +120,10 @@
       "maximum": 9007199254740991
     },
     "seq": {"$ref": "#/$defs/uint53"},
+    "rule_id": {
+      "description": "An access rule (F2): owner (built-in), a built-in category rule (credential, payment_card, gov_id, health, finance) or a custom rule's ULID",
+      "anyOf": [{"enum": ["owner", "credential", "payment_card", "gov_id", "health", "finance"]}, {"$ref": "#/$defs/ulid"}]
+    },
     "bounded_number": {
       "description": "Any JSON number with |x| <= 2^53-1 (design 5.13: the JCS range rule is by value)",
       "type": "number",
