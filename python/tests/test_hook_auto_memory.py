@@ -442,6 +442,23 @@ def test_the_install_id_is_made_once(tmp_path):
     assert ah.machine_id(spill) is None
 
 
+def test_the_install_id_without_hard_links(tmp_path, monkeypatch, caplog):
+    def no_link(src, dst):
+        raise PermissionError("no hard links")
+
+    monkeypatch.setattr(ah.os, "link", no_link)
+    monkeypatch.setattr(ah, "_warned_machine", False)
+    spill = str(tmp_path / "spill")
+    first = ah.machine_id(spill)
+    assert first is not None and ah.machine_id(spill) == first
+    assert os.listdir(tmp_path / "spill" / "auto-memory") == ["machine"]
+    machine = tmp_path / "spill" / "auto-memory" / "machine"
+    assert oct(machine.stat().st_mode & 0o777) == "0o600"
+    machine.write_text("not-an-id\n")
+    assert ah.machine_id(spill) is None and ah.machine_id(spill) is None
+    assert caplog.text.count("is not a Memvoy install id; delete it") == 1
+
+
 def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, monkeypatch, caplog):
     """Every unrecognised directory would share the ref claude_memory:<h(unparsed)>:<h(memory)>."""
     cwd, mem = project(tmp_path)

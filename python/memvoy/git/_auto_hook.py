@@ -370,30 +370,66 @@ def locate(payload: Mapping[str, object], env: Mapping[str, str]) -> str | None:
     return memory if os.path.isdir(memory) else None
 
 
+_HEX = frozenset("0123456789abcdef")
+_warned_machine = False
+
+
+def _new_machine_id(path: str) -> None:
+    """Make the id file unless it exists: written to a temp file and hard-linked into place (atomic,
+    never replaces), or, on a filesystem without hard links, created in place with O_EXCL and one
+    write (a reader in that instant sees it empty and gets None for that one call)."""
+    os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+    line = (secrets.token_hex(16) + "\n").encode("ascii")
+    tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+    try:
+        os.link(tmp, path)
+        return
+    except FileExistsError:
+        return
+    except OSError:
+        pass  # no hard links here
+    finally:
+        os.unlink(tmp)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:
+        return
+    try:
+        os.write(fd, line)
+    finally:
+        os.close(fd)
+
+
 def machine_id(spill_dir: str) -> str | None:
     """This install's id: 32 random lowercase hex digits in `<spill dir>/auto-memory/machine` (0600),
     made on first use. It names the machine in the store ref instead of the hostname, which can change
     with the network (macOS) or repeat across machines. A lost spill directory starts a new store; the
     state file is lost with it, so the next session start is a baseline either way. None if it cannot
-    be read or made."""
+    be read or made; a malformed file is left alone (deleting it makes a new id, so a new store) and
+    named in one warning per process."""
+    global _warned_machine
     path = os.path.join(spill_dir, "auto-memory", "machine")
     for _ in range(2):
         data = _read(path)
+        if data == b"":
+            return None  # being made (the O_EXCL fallback)
         if data is not None:
             text = data.decode("ascii", "replace").strip()
-            return text if len(text) == 32 and all(c in "0123456789abcdef" for c in text) else None
+            if len(text) == 32 and _HEX.issuperset(text):
+                return text
+            if not _warned_machine:
+                _warned_machine = True
+                logger.warning(
+                    "memvoy-hook: %s is not a Memvoy install id; delete it to make a new one", path
+                )
+            return None
         try:
-            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
-            tmp = f"{path}.{os.getpid()}.{secrets.token_hex(4)}"
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(fd, "w") as f:
-                f.write(secrets.token_hex(16) + "\n")
-            try:
-                os.link(tmp, path)  # atomic and never replaces: a racing first use keeps one id
-            except FileExistsError:
-                pass
-            finally:
-                os.unlink(tmp)
+            _new_machine_id(path)
         except OSError:
             return None
     return None
