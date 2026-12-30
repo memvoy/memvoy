@@ -137,9 +137,10 @@ def repo_root(path: str) -> str | None:
 
 
 def common_dir(root: str) -> str | None:
-    """The repository's common git dir (symlinks resolved): one for all its worktrees."""
-    out = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-    return os.path.realpath(os.fsdecode(out.rstrip(b"\n"))) if out else None
+    """The repository's common git dir (symlinks resolved): one for all its worktrees. Without
+    --path-format (git 2.31+) git may print it relative to `root`, so it is joined to `root`."""
+    out = _git(root, "rev-parse", "--git-common-dir")
+    return os.path.realpath(os.path.join(root, os.fsdecode(out.rstrip(b"\n")))) if out else None
 
 
 def origin_url(root: str) -> str | None:
