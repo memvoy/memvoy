@@ -233,7 +233,7 @@ def emit(
     event.update({"ts": ts, "agent": agent, "run": run})
     if source is not None:
         event["agent_source"] = source
-    if text is not None and text.items:
+    if text is not None and (text.items or text.late):
         producer.capture(event, text, text.size)
     else:
         producer.capture(event)
