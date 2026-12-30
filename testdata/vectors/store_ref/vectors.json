@@ -1241,8 +1241,84 @@
    "config": {
     "url": null
    },
-   "endpoint": "default",
-   "ref": "git:k1:bGNlVc0nvVDexjtg9n8aVb1BVr4CaDesHU3Plfa7Yd0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-install-id",
+   "provider": "git",
+   "config": {
+    "url": null,
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/home/ana/src/app/.git"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/src/app/.git",
+   "ref": "git:k1:XGENfbpaFRAK70cu0QEiJ9WXjhDiJby1yJSqv3VEm5A:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-normalized",
+   "provider": "git",
+   "config": {
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/home/ana/src/./app/x/../.git/"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:/home/ana/src/app/.git",
+   "ref": "git:k1:XGENfbpaFRAK70cu0QEiJ9WXjhDiJby1yJSqv3VEm5A:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-other-machine",
+   "provider": "git",
+   "config": {
+    "url": null,
+    "machine": "0a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "path": "/home/ana/src/app/.git"
+   },
+   "endpoint": "0a1b2c3d4e5f60718293a4b5c6d7e8f9:path:/home/ana/src/app/.git",
+   "ref": "git:k1:rLjQrpT7PcTLTnK9q-8_9vBJieaDabS6ORAheZAnsls:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-windows",
+   "provider": "git",
+   "config": {
+    "url": null,
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "C:\\Users\\Ana\\src\\app\\.git"
+   },
+   "endpoint": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c:path:c:\\Users\\Ana\\src\\app\\.git",
+   "ref": "git:k1:RVvzmAkSbg_yehADCa9r3JD0YEiygvSSQ6A-7NsDzFE:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-bad-install-id",
+   "provider": "git",
+   "config": {
+    "url": null,
+    "machine": "dev-laptop",
+    "path": "/home/ana/src/app/.git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-no-origin-relative-path",
+   "provider": "git",
+   "config": {
+    "url": null,
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": ".git"
+   },
+   "endpoint": "unparsed",
+   "ref": "git:k1:IupuLzeEwbfHsXV79FAQopwXh5IdSgbBshJM1WUpJfA:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
+  },
+  {
+   "name": "git-origin-wins-over-install-id",
+   "provider": "git",
+   "config": {
+    "url": "https://github.com/o/r",
+    "machine": "5f0c1e2a9d7b4c55a39d0c9e1f2a3b4c",
+    "path": "/x/.git"
+   },
+   "endpoint": "github.com/o/r",
+   "ref": "git:k1:108ghbUnAV4xaO5thRG-ZpcKUZoPOUUr872ca4rx_Z0:k1:0td8qzPZAldA3UozZfp18YqKHvqyWfbY3FiCqqTI4kA"
   },
   {
    "name": "git-explicit-collection",

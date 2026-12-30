@@ -974,6 +974,33 @@ STORE_REF_CASES = [
     ("git-dot-git-only", GIT, {"url": "https://github.com/o/.git"}, None),
     ("git-dotdot", GIT, {"url": "https://github.com/o/../r"}, None),
     ("git-no-origin", GIT, {"url": None}, None),
+    ("git-no-origin-install-id", GIT, {"url": None, "machine": M1, "path": "/home/ana/src/app/.git"}, None),
+    ("git-no-origin-normalized", GIT, {"machine": M1, "path": "/home/ana/src/./app/x/../.git/"}, None),
+    (
+        "git-no-origin-other-machine",
+        GIT,
+        {"url": None, "machine": M2, "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    (
+        "git-no-origin-windows",
+        GIT,
+        {"url": None, "machine": M1, "path": "C:\\Users\\Ana\\src\\app\\.git"},
+        None,
+    ),
+    (
+        "git-no-origin-bad-install-id",
+        GIT,
+        {"url": None, "machine": "dev-laptop", "path": "/home/ana/src/app/.git"},
+        None,
+    ),
+    ("git-no-origin-relative-path", GIT, {"url": None, "machine": M1, "path": ".git"}, None),
+    (
+        "git-origin-wins-over-install-id",
+        GIT,
+        {"url": "https://github.com/o/r", "machine": M1, "path": "/x/.git"},
+        None,
+    ),
     ("git-explicit-collection", GIT, {"url": "https://github.com/o/r", "collection_name": "files"}, None),
     ("git-windows-drive-backslash", GIT, {"url": "C:\\repo"}, None),
     ("git-windows-drive-slash", GIT, {"url": "C:/repo"}, None),
@@ -1240,8 +1267,12 @@ def _git_repo_path(p):
 
 def _ref_git(cfg):
     url = cfg.get("url")
-    if _absent(url):
-        return "default"
+    if _absent(url):  # remote-less: the hook's install id and the common git dir, else unparsed
+        machine, path = cfg.get("machine"), cfg.get("path")
+        if not isinstance(machine, str) or not re.fullmatch(r"[0-9a-f]{32}", machine):
+            return None
+        local = _ref_local(path) if isinstance(path, str) else None
+        return None if local is None else machine + ":path:" + local
     if not isinstance(url, str):
         return None
     if "://" in url:

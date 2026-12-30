@@ -105,8 +105,13 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   pgvector URI, a missing host is `unparsed`, and everything after the authority is dropped, giving
   `<host>:<port>`. A path gives `path:` plus the absolute, normalized path (`os.path.abspath`:
   relative to the working directory, `.` and `..` resolved, repeated `/` collapsed except a leading `//`).
-- `git` (a repository; config `url` = the `origin` remote URL, collection default `files`): no URL gives
-  `default`. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
+- `git` (a repository; config `url` = the `origin` remote URL, collection default `files`). No URL:
+  `memvoy-hook` adds `machine`, its install id (as in `claude_memory`), and `path`, the repository's
+  common git dir (`git rev-parse --git-common-dir`, symlinks resolved), so the endpoint is
+  `<machine>:path:<path>` with the path normalized as below. The worktrees of one repository share
+  it, and no two remote-less repositories do. No URL without a valid `machine` (a connector, or the
+  hook without an install id) gives `unparsed`, never `default`. A connector cannot match a
+  remote-less repository's hook ref: set `files=<ref>` on both sides to join them. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
   gives `path:` plus the strictly percent-decoded path as a local path (below; `file:///C:/repo` is
   the drive path `C:/repo`; no other `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
   or `git` (9418); anything else is `unparsed`. Its authority follows the pgvector URI rules (a missing
@@ -127,7 +132,9 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   see one GitHub or GitLab repository under differently-cased URLs get different refs: set the
   `MEMVOY_STORE_REF` override (`files=<ref>`) on one side. `memvoy-hook` sends no memory events for a
   repository whose endpoint is `unparsed` unless `files=<ref>` names it, since such repositories would
-  otherwise share one ref (the run is still sent).
+  otherwise share one ref (the run is still sent). Known limit: one UNC share written two ways gets two
+  refs, since `//srv/share/r` and `file:////srv/share/r` are POSIX paths (`path://srv/share/r`) while
+  `\\srv\share\r` is a Windows one; `files=<ref>` joins them.
 - `mem0_platform` (hosted Mem0, Mem0 Platform; config = the `MemoryClient`, or `{host, project_id}` in the
   connector): the *collection* is `project_id` (not `collection_name`; same default and hashing rules), so
   the overrides' collection keys are project ids. The org id is not part of the ref: a project id names

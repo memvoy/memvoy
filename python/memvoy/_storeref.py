@@ -408,13 +408,19 @@ def _git_path(path: str) -> str:
 
 
 def _git_endpoint(config: object) -> str:
-    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo, `default` without a remote.
+    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo. Without a remote,
+    `<machine>:path:<common git dir>` when the hook gives its install id (`machine`) and the
+    repository's common git dir (`path`), so worktrees of one repository share a store and no two
+    remote-less repositories do; otherwise unparsed (never the shared `default`).
     The user and password are dropped (the password is never read), as is a scheme's default port. A
     local path (`/...`, `file:///...`, a Windows drive or UNC path, `file:///C:/...`) is normalized by
     `_local_path`, the same on every platform."""
     url = _opt_str(_field(config, "url"))
     if url is None:
-        return DEFAULT
+        machine, path = _field(config, "machine"), _field(config, "path")
+        if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
+            raise _Unparsed
+        return f"{machine}:path:{_local_path(path)}"
     scheme, sep, rest = url.partition("://")
     if sep:
         scheme = scheme.translate(_UPPER_ASCII)

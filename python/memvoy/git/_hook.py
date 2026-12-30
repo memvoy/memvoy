@@ -40,8 +40,10 @@ git still aborts the commit. It never blocks a commit: no output, exit 0, git ca
 
 The store is the repository: `git:` + the origin remote's host hash + `files` (memvoy.git). Set
 MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another URL; a single ref
-without `files=` is left to the agent's vector store. An origin outside the documented forms (store ref
-`unparsed`) sends no memory events without that override: such repositories would share one ref.
+without `files=` is left to the agent's vector store. Without an origin, the
+endpoint is this install's id and the repository's common git dir (worktrees share it). A store ref
+that is `unparsed` (an origin outside the documented forms, or no origin and no install id) sends no
+memory events without that override: such repositories would share one ref.
 
 Per repository and session, a local file `<spill dir>/hook-sessions/<repo key>/<session>.json`
 (0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Session
@@ -132,6 +134,12 @@ def repo_root(path: str) -> str | None:
     if not out:
         return None
     return os.path.realpath(os.fsdecode(out.rstrip(b"\n")))
+
+
+def common_dir(root: str) -> str | None:
+    """The repository's common git dir (symlinks resolved): one for all its worktrees."""
+    out = _git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+    return os.path.realpath(os.fsdecode(out.rstrip(b"\n"))) if out else None
 
 
 def origin_url(root: str) -> str | None:
@@ -324,8 +332,8 @@ def _unparsed(config: dict[str, str | None]) -> bool:
     if not _warned_store:
         _warned_store = True
         logger.warning(
-            "memvoy-hook: the repository's origin remote is not recognised; memory files not recorded"
-            " (MEMVOY_STORE_REF files=<ref> names it)"
+            "memvoy-hook: the repository's store is not recognised (its origin remote, or no remote and"
+            " no install id); memory files not recorded (MEMVOY_STORE_REF files=<ref> names it)"
         )
     return True
 
@@ -339,6 +347,10 @@ class _Context:
         pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
         override = _storeref.StoreRefOverride(by_collection=pairs)
         config = {"url": origin_url(root)}
+        if config["url"] is None:  # remote-less: this install and the repository's common git dir
+            from . import _auto_hook  # imports this module
+
+            config.update(machine=_auto_hook.machine_id(settings.spill_dir), path=common_dir(root))
         self.store: dict[str, str] | None = None  # None: memory events are not sent (see _unparsed)
         if override.get(_storeref.GIT_COLLECTION) is not None or not _unparsed(config):
             self.store = {"kind": "git", "ref": _storeref.store_ref("git", config, hasher, override)}
