@@ -76,7 +76,8 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   - *port*: an integer or a string of ASCII digits; leading zeros dropped; must be 1-65535, else
     `unparsed`. Absent or empty: the provider default.
   - Any `connection_string`, `url`, `host`, `port`, `dbname`, `user` or `path` string (read or not) that is
-    not valid Unicode (a lone surrogate): `unparsed`.
+    not valid Unicode (a lone surrogate): `unparsed`. Not `git`'s `path`: only its install fallback
+    reads it (and gives `unparsed` for it), so a URL the rules below parse wins whatever `path` holds.
   - *dbname*, *path*: exact. A config value that is neither absent, empty nor a string: `unparsed`.
 - `pgvector`, default port 5432. If `connection_string` is a non-empty string:
   - It starts with `postgresql://` or `postgres://` (case-sensitive): a URI. Any `#` in it: `unparsed`.
@@ -105,16 +106,25 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   pgvector URI, a missing host is `unparsed`, and everything after the authority is dropped, giving
   `<host>:<port>`. A path gives `path:` plus the absolute, normalized path (`os.path.abspath`:
   relative to the working directory, `.` and `..` resolved, repeated `/` collapsed except a leading `//`).
-- `git` (a repository; config `url` = the `origin` remote URL, collection default `files`): no URL gives
-  `default`. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
-  gives `path:` plus the strictly percent-decoded path normalized by `os.path.normpath` (no other
-  `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
+- `git` (a repository; config `url` = the `origin` remote URL, collection default `files`).
+  `memvoy-hook` also gives `machine`, its install id (as in `claude_memory`), and `path`, the
+  repository's common git dir (`git rev-parse --git-common-dir`, symlinks resolved). With no URL, or a
+  URL the rules below leave `unparsed`, the endpoint is `<machine>:path:<path>` (the path normalized
+  as below): the worktrees of one repository share it and no two repositories do, so nothing is
+  dropped and nothing merges. Without a valid `machine` too (a connector, or the hook without an
+  install id) it is `unparsed`, never `default`. A connector cannot match such a repository's hook
+  ref: set `files=<ref>` on both sides to join them. A URL with `://` has a scheme, matched case-insensitively: `file` with a path starting `/`
+  gives `path:` plus the strictly percent-decoded path as a local path (below; `file:///C:/repo` is
+  the drive path `C:/repo`; no other `file://` form is covered); `https` (default port 443), `http` (80), `ssh`, `git+ssh`, `ssh+git` (22)
   or `git` (9418); anything else is `unparsed`. Its authority follows the pgvector URI rules (a missing
   host is `unparsed`); the port is dropped when it is the scheme default, otherwise kept as `host:port`;
-  the path runs to the first `?` or `#`. Without `://`: a URL starting with `/` gives `path:` plus the
-  `os.path.normpath` of it; otherwise it is scp form `[user@]host:path`, where the part before the first
-  `:` contains no `/` and does not start with `[`
-  (a Windows drive path, one ASCII letter then `:` then `/` or `\`, is `unparsed`), the host is the text after its last `@` (non-empty),
+  the path runs to the first `?` or `#`. Without `://`: a URL starting with `/`, a Windows
+  drive path (one ASCII letter, `:`, then `/` or `\`) or a UNC path (`\\server\share\...`) gives
+  `path:` plus the local path as the `claude_memory` rule normalizes it: `posixpath.normpath` for `/`
+  (a leading `//` kept), `ntpath.normpath` for drive and UNC paths with the drive letter lowercased and
+  an extended-length prefix dropped, the same on every platform. Otherwise it is scp form
+  `[user@]host:path`, where the part before the first `:` contains no `/` and does not start with `[`,
+  the host is the text after its last `@` (non-empty),
   and the path contains no `@` (else `unparsed`, covering relative paths and `user:password@host:path`).
   The repository path is split on `/`, empty segments dropped, one `.git` suffix removed from the last
   segment; no segment left, or a segment that is empty, `.` or `..`, gives `unparsed`. Endpoint
@@ -122,7 +132,12 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `https://user:token@github.com/o/r` are both `github.com/o/r`. The user and password are never part of
   the endpoint. Case is kept because self-hosted servers can be case-sensitive; a hook and a connector that
   see one GitHub or GitLab repository under differently-cased URLs get different refs: set the
-  `MEMVOY_STORE_REF` override (`files=<ref>`) on one side.
+  `MEMVOY_STORE_REF` override (`files=<ref>`) on one side. `memvoy-hook` sends no memory events for a
+  repository whose endpoint is still `unparsed` unless `files=<ref>` names it, since such repositories
+  would otherwise share one ref; the run is still sent, its `run.start` with `memory_skipped:
+  [{"store_kind": "git", "reason": "unparsed_store_ref"}]` so the platform can count and show it. Known limit: one UNC share written two ways gets two
+  refs, since `//srv/share/r` and `file:////srv/share/r` are POSIX paths (`path://srv/share/r`) while
+  `\\srv\share\r` is a Windows one; `files=<ref>` joins them.
 - `mem0_platform` (hosted Mem0, Mem0 Platform; config = the `MemoryClient`, or `{host, project_id}` in the
   connector): the *collection* is `project_id` (not `collection_name`; same default and hashing rules), so
   the overrides' collection keys are project ids. The org id is not part of the ref: a project id names
@@ -147,7 +162,10 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   lowercased, after dropping an extended-length prefix (`\\?\C:\...`, `\\?\UNC\server\...`). A missing
   or malformed `machine`, or any other path (relative, `C:memory`, `\\.\` device paths), gives
   `unparsed`. The hook sends nothing for a directory whose endpoint is `unparsed` unless
-  `MEMVOY_STORE_REF` names it (`memory=<ref>`), since such directories would otherwise share one ref.
+  `MEMVOY_STORE_REF` names it (`memory=<ref>`), since such directories would otherwise share one ref;
+  the session's `run.start` carries `memory_skipped: [{"store_kind": "claude_memory", "reason":
+  "unparsed_store_ref"}]` (a second `run.start` when the process already sent one for the run, since
+  the platform merges a run's entries).
   The collection is always `memory` (not git's `files`, so a `files=<ref>` override for the repository
   never renames it), whatever `collection_name` says.
 - Any other provider: `default`.

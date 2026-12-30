@@ -7,7 +7,22 @@
   "properties": {
     "kind": {"const": "run.start"},
     "framework": {"enum": ["langgraph", "agentcore", "mem0", "strands", "claude_code", "none"]},
-    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"}
+    "parent_run_ref": {"$ref": "../defs.json#/$defs/ref_token"},
+    "memory_skipped": {
+      "description": "Memory events this producer does not send for this run, one entry per store kind, for the platform to count and show (it merges a run's run.start entries: every entry of any of them counts). unparsed_store_ref: memvoy-hook could not name the store (no install id, and an origin or directory outside the documented forms), so it sends none of this run's memory events of that store kind. git: the repository's memory files (MEMVOY_STORE_REF files=<ref> names the store); claude_memory: Claude Code auto memory (MEMVOY_STORE_REF memory=<ref> names it).",
+      "type": "array",
+      "minItems": 1,
+      "uniqueItems": true,
+      "items": {
+        "type": "object",
+        "properties": {
+          "store_kind": {"enum": ["git", "claude_memory"]},
+          "reason": {"enum": ["unparsed_store_ref"]}
+        },
+        "required": ["store_kind", "reason"],
+        "unevaluatedProperties": false
+      }
+    }
   },
   "required": ["kind", "run"],
   "unevaluatedProperties": false

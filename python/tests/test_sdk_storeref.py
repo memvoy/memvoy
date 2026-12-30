@@ -215,6 +215,25 @@ def test_collection_is_always_hashed_in_one_place():
     assert surrogate.endswith(":" + HASHER.native("unparsed"))
 
 
+def test_a_git_origin_wins_over_install_fields_that_are_not_unicode():
+    # A repository in a directory whose name is not UTF-8 (fsdecode surrogateescape on Linux): the
+    # parsed origin names the store; only the install fallback reads the common git dir, and checks it.
+    import vectorref
+
+    machine = "0123456789abcdef0123456789abcdef"
+    bad = "/home/ana/caf\udce9/app/.git"
+    for cfg, want in [
+        ({"url": "https://github.com/o/r", "machine": machine, "path": bad}, "github.com/o/r"),
+        ({"machine": machine, "path": bad}, "unparsed"),
+        ({"url": "https://github.com/o/r", "machine": "caf\udce9", "path": "/r/.git"}, "github.com/o/r"),
+        (
+            {"url": "https://github.com/o/caf\udce9", "machine": machine, "path": "/r/.git"},
+            f"{machine}:path:/r/.git",
+        ),
+    ]:
+        assert _storeref.endpoint("git", cfg) == want == vectorref.ref_endpoint("git", cfg), cfg
+
+
 def test_relative_qdrant_path_is_made_absolute(tmp_path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     assert _storeref.endpoint("qdrant", {"path": "q/../qdrant"}) == f"path:{tmp_path}/qdrant"

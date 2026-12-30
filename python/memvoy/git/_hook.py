@@ -40,7 +40,10 @@ git still aborts the commit. It never blocks a commit: no output, exit 0, git ca
 
 The store is the repository: `git:` + the origin remote's host hash + `files` (memvoy.git). Set
 MEMVOY_STORE_REF=files=<ref> when a connector sees the repository under another URL; a single ref
-without `files=` is left to the agent's vector store.
+without `files=` is left to the agent's vector store. Without an origin, the
+endpoint is this install's id and the repository's common git dir (worktrees share it). A store ref
+that is `unparsed` (an origin outside the documented forms, or no origin and no install id) sends no
+memory events without that override: such repositories would share one ref.
 
 Per repository and session, a local file `<spill dir>/hook-sessions/<repo key>/<session>.json`
 (0600) keeps the section hashes the session has seen: an edit's "before" (no new wire field). Session
@@ -73,7 +76,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import IO
 
@@ -131,6 +134,13 @@ def repo_root(path: str) -> str | None:
     if not out:
         return None
     return os.path.realpath(os.fsdecode(out.rstrip(b"\n")))
+
+
+def common_dir(root: str) -> str | None:
+    """The repository's common git dir (symlinks resolved): one for all its worktrees. Without
+    --path-format (git 2.31+) git may print it relative to `root`, so it is joined to `root`."""
+    out = _git(root, "rev-parse", "--git-common-dir")
+    return os.path.realpath(os.path.join(root, os.fsdecode(out.rstrip(b"\n")))) if out else None
 
 
 def origin_url(root: str) -> str | None:
@@ -310,6 +320,28 @@ def prune_sessions(directory: str, keep: str, now: float) -> None:
 # --- commands ------------------------------------------------------------------------------------
 
 
+_warned_store = False
+SKIPPED = "unparsed_store_ref"  # run.start memory_skipped reason
+
+
+def _unparsed(config: Mapping[str, str | None]) -> bool:
+    """Whether the store ref would be `unparsed`: an origin outside the documented forms and no install
+    id (else the install's own store, `<install id>:path:<common git dir>`). Every such repository
+    would share one ref, merging their files' sections, so its memory events are not sent unless
+    MEMVOY_STORE_REF names it (`files=<ref>`): the run.start says so (`memory_skipped`), and one
+    warning per process."""
+    global _warned_store
+    if _storeref.endpoint("git", config) != _storeref.UNPARSED:
+        return False
+    if not _warned_store:
+        _warned_store = True
+        logger.warning(
+            "memvoy-hook: the repository's store is not recognised and there is no install id; memory"
+            " files not recorded (MEMVOY_STORE_REF files=<ref> names it)"
+        )
+    return True
+
+
 class _Context:
     def __init__(self, settings: Settings, hasher: Hasher, payload: dict[str, object], root: str) -> None:
         self.settings, self.hasher, self.root = settings, hasher, root
@@ -318,8 +350,18 @@ class _Context:
         # agent's vector store and must not rename the repository.
         pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
         override = _storeref.StoreRefOverride(by_collection=pairs)
-        ref = _storeref.store_ref("git", {"url": origin_url(root)}, hasher, override)
-        self.store = {"kind": "git", "ref": ref}
+        from . import _auto_hook  # imports this module
+
+        # The install id and common git dir name the store when the origin cannot: none, or one
+        # outside the documented forms.
+        config = {
+            "url": origin_url(root),
+            "machine": _auto_hook.machine_id(settings.spill_dir),
+            "path": common_dir(root),
+        }
+        self.store: dict[str, str] | None = None  # None: memory events are not sent (see _unparsed)
+        if override.get(_storeref.GIT_COLLECTION) is not None or not _unparsed(config):
+            self.store = {"kind": "git", "ref": _storeref.store_ref("git", config, hasher, override)}
 
     def emit(self, event: dict[str, object] | None = None) -> None:
         """Queue `event` (None: only the session's run.start, sent once per process)."""
@@ -327,7 +369,14 @@ class _Context:
         # store call's agent argument ("store_arg").
         agent, ref = None if self.settings.agent else DEFAULT_AGENT, self.session_id
         if event is None:
-            _events.start_run(self.settings, call_agent=agent, framework_ref=ref, framework="claude_code")
+            skipped = [("git", SKIPPED)] if self.store is None else []
+            _events.start_run(
+                self.settings,
+                call_agent=agent,
+                framework_ref=ref,
+                framework="claude_code",
+                memory_skipped=skipped,
+            )
         else:
             _events.emit(self.settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
 
@@ -373,7 +422,8 @@ def _repo_session_start(settings: Settings, hasher: Hasher, payload: dict[str, o
             hashes = section_hashes(hasher, rel, _read(os.path.join(root, rel)))
             if hashes is None:
                 continue
-            ctx.emit(file_load_event(hasher, ctx.store, hashes))
+            if ctx.store is not None:
+                ctx.emit(file_load_event(hasher, ctx.store, hashes))
             files[rel] = {nid: h for nid, (h, _) in hashes.items()}
         state.update(session_id=ctx.session_id, updated=time.time())
 
@@ -390,6 +440,9 @@ def _repo_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, o
     if root is None or rel is None or not is_memory_path(rel):
         return
     ctx = _Context(settings, hasher, payload, root)
+    if ctx.store is None:
+        ctx.emit()  # the run.start says this edit was not recorded (memory_skipped)
+        return
     with locked_session(session_file(settings, root, ctx.session_id)) as (state, _):
         files = state["files"]
         assert isinstance(files, dict)

@@ -459,6 +459,34 @@ def test_the_install_id_without_hard_links(tmp_path, monkeypatch, caplog):
     assert caplog.text.count("is not a Memvoy install id; delete it") == 1
 
 
+def test_a_parsed_repository_and_an_unparsed_auto_memory_say_which_store_was_skipped(
+    tmp_path, hook_fake, monkeypatch
+):
+    """No install id and a GitHub origin: the repository's store is named, auto memory's is not. One
+    process sends the repository's run.start first, then another one with auto memory's marker."""
+    from test_sdk_hook import git
+
+    cwd, mem = project(tmp_path)
+    git(cwd, "init", "-q")
+    git(cwd, "remote", "add", "origin", "https://github.com/o/r")
+    (cwd / "CLAUDE.md").write_text("# Rules\nx\n")
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah, "machine_id", lambda spill_dir: None)
+    start_in(cwd)
+    got = events(hook_fake)
+    valid(got)
+    starts = [e for e in got if e["kind"] == "run.start"]
+    assert [e.get("memory_skipped") for e in starts] == [
+        None,
+        [{"store_kind": "claude_memory", "reason": "unparsed_store_ref"}],
+    ]
+    assert starts[0]["run"] == starts[1]["run"]
+    assert {e["store"]["kind"] for e in got if e["kind"] == "memory.read"} == {"git"}
+    tool(cwd, mem / "MEMORY.md", name="Read")  # the same process: its run.start already said so
+    assert [e["kind"] for e in events(hook_fake)[len(got) :]] == []
+
+
 def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, monkeypatch, caplog):
     """Every unrecognised directory would share the ref claude_memory:<h(unparsed)>:<h(memory)>."""
     cwd, mem = project(tmp_path)
@@ -469,6 +497,8 @@ def test_an_unparsed_store_sends_nothing_unless_overridden(tmp_path, hook_fake, 
     start_in(cwd)
     tool(cwd, mem / "MEMORY.md", name="Read")
     assert events(hook_fake, "memory.read") == []
+    skipped = [{"store_kind": "claude_memory", "reason": "unparsed_store_ref"}]
+    assert [e.get("memory_skipped") for e in events(hook_fake, "run.start")] == [skipped]
     assert caplog.text.count("auto memory store not recognised") == 1
     forced = _storeref.store_ref("claude_memory", {"machine": "0" * 32, "path": "/m"}, HASHER)
     monkeypatch.setenv("MEMVOY_STORE_REF", "memory=" + forced)

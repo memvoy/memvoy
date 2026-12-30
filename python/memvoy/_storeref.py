@@ -15,6 +15,7 @@ commas.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import ntpath
 import os
@@ -42,6 +43,7 @@ _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
 
 _TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path", "machine")
+_GIT_INSTALL_FIELDS = ("path", "machine")  # read only by _git_install_endpoint
 PG_DEFAULT_PORT = "5432"
 QDRANT_DEFAULT_PORT = "6333"
 DEFAULT_COLLECTION = "mem0"
@@ -363,11 +365,10 @@ def _mem0_platform_endpoint(config: object) -> str:
 
 
 _MACHINE = re.compile(r"[0-9a-f]{32}")  # the hook's install id (_auto_hook.machine_id)
-_DRIVE = re.compile(r"[A-Za-z]:[\\/]")
 _UNC = re.compile(r"[\\/]{2}[^\\/]")
 
 
-def _claude_memory_path(path: str) -> str:
+def _local_path(path: str) -> str:
     """The directory, normalized the same way on every platform. A POSIX path (starts with "/") by
     posixpath.normpath, which keeps a leading "//" and collapses "///" to "/". A Windows drive path or
     UNC path (backslashes, as os.path.realpath gives them there; a leading \\\\?\\ dropped) by
@@ -388,11 +389,11 @@ def _claude_memory_path(path: str) -> str:
 def _claude_memory_endpoint(config: object) -> str:
     """`<machine>:path:<dir>`: the hook's install id on this machine (32 lowercase hex, random, kept in
     the spill directory, so a hostname change never starts a new store and two machines never share
-    one) and the directory's absolute path (`_claude_memory_path`). Never holds a store's text."""
+    one) and the directory's absolute path (`_local_path`). Never holds a store's text."""
     machine, path = _field(config, "machine"), _field(config, "path")
     if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
         raise _Unparsed
-    return f"{machine}:path:{_claude_memory_path(path)}"
+    return f"{machine}:path:{_local_path(path)}"
 
 
 # --- git ----------------------------------------------------------------------------------------
@@ -408,19 +409,36 @@ def _git_path(path: str) -> str:
     return "/".join(parts)
 
 
+def _git_install_endpoint(config: object) -> str:
+    """`<machine>:path:<common git dir>`: memvoy-hook's install id (`machine`) and the repository's
+    common git dir (`path`), so worktrees of one repository share a store and no two repositories do.
+    The endpoint of a repository with no origin, or an origin outside the documented forms."""
+    machine, path = _field(config, "machine"), _field(config, "path")
+    if not isinstance(machine, str) or not _MACHINE.fullmatch(machine) or not isinstance(path, str):
+        raise _Unparsed
+    _check_utf8(path)
+    return f"{machine}:path:{_local_path(path)}"
+
+
 def _git_endpoint(config: object) -> str:
-    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo, `default` without a remote.
-    The user and password are dropped (the password is never read), as is a scheme's default port."""
+    """`<host>[:port]/<path>` for a remote, `path:<abs>` for a local repo; no URL, or one outside these
+    forms, is unparsed here (`endpoint` then tries `_git_install_endpoint`, never `default`).
+    The user and password are dropped (the password is never read), as is a scheme's default port. A
+    local path (`/...`, `file:///...`, a Windows drive or UNC path, `file:///C:/...`) is normalized by
+    `_local_path`, the same on every platform."""
     url = _opt_str(_field(config, "url"))
     if url is None:
-        return DEFAULT
+        raise _Unparsed
     scheme, sep, rest = url.partition("://")
     if sep:
         scheme = scheme.translate(_UPPER_ASCII)
         if scheme == "file":
             if not rest.startswith("/"):
                 raise _Unparsed  # file://host/... names another machine
-            return "path:" + os.path.normpath(_pct_decode(rest))
+            decoded = _pct_decode(rest)
+            if _DRIVE.match(decoded, 1):  # file:///C:/repo
+                decoded = decoded[1:]
+            return "path:" + _local_path(decoded)
         default_port = _GIT_DEFAULT_PORTS.get(scheme)
         if default_port is None:
             raise _Unparsed
@@ -431,10 +449,8 @@ def _git_endpoint(config: object) -> str:
         hostport = _host(host) if port_text == default_port else f"{_host(host)}:{port_text}"
         found = [i for i in (tail.find("?"), tail.find("#")) if i >= 0]
         return f"{hostport}/{_git_path(tail[: min(found, default=len(tail))])}"
-    if url.startswith("/"):
-        return "path:" + os.path.normpath(url)
-    if _DRIVE.match(url):
-        raise _Unparsed  # a Windows drive path (C:\repo, C:/repo) is local, not scp host "c"
+    if url.startswith("/") or _DRIVE.match(url) or url.startswith("\\\\"):
+        return "path:" + _local_path(url)  # a Windows drive path (C:\repo) is local, not scp host "c"
     hostpart, colon, path = url.partition(":")
     if not colon or "/" in hostpart or hostpart.startswith("["):
         raise _Unparsed  # a relative path, or an scp form this subset does not cover
@@ -465,7 +481,12 @@ def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
         if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM, CLAUDE_MEMORY):
-            for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
+            # Any value that is not valid Unicode, read or not. Not git's install fields: only its
+            # fallback reads them (and checks them), so a parsed origin wins whatever they hold.
+            skip = _GIT_INSTALL_FIELDS if provider == "git" else ()
+            for name in _TEXT_FIELDS:
+                if name in skip:
+                    continue
                 value = _field(config, name)
                 if isinstance(value, str):
                     _check_utf8(value)
@@ -484,6 +505,9 @@ def endpoint(provider: str, config: object) -> str:
         _check_utf8(text)
         return text
     except Exception:  # noqa: BLE001 - _Unparsed, or anything unexpected: never raise, never echo
+        if provider == "git":  # no origin, or one outside the forms: this install's own store
+            with contextlib.suppress(Exception):
+                return _git_install_endpoint(config)
         _warn_unparsed()
         return UNPARSED
 

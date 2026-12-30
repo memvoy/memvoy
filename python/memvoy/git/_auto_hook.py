@@ -41,7 +41,7 @@ from .. import _access, _detect, _events, _producer, _storeref
 from .._config import Settings
 from .._keys import Hasher
 from . import _auto_memory
-from ._hook import DEFAULT_AGENT, EDIT_TOOLS, MAX_FILE, MAX_ITEMS, locked_session, section_hashes
+from ._hook import DEFAULT_AGENT, EDIT_TOOLS, MAX_FILE, MAX_ITEMS, SKIPPED, locked_session, section_hashes
 
 logger = logging.getLogger(__name__)
 READ_TOOL = "Read"
@@ -460,10 +460,17 @@ def store(settings: Settings, hasher: Hasher, memory: str) -> dict[str, str] | N
     return {"kind": _storeref.CLAUDE_MEMORY, "ref": ref}
 
 
-def _emit(settings: Settings, payload: Mapping[str, object], event: dict[str, object] | None) -> None:
+def _emit(
+    settings: Settings, payload: Mapping[str, object], event: dict[str, object] | None, skipped: bool = False
+) -> None:
+    """Queue `event` (None: only the run.start; `skipped`: it says this process records none of the
+    session's auto memory, memory_skipped claude_memory `unparsed_store_ref`)."""
     agent, ref = None if settings.agent else DEFAULT_AGENT, str(payload["session_id"])
     if event is None:
-        _events.start_run(settings, call_agent=agent, framework_ref=ref, framework="claude_code")
+        reason = [(_storeref.CLAUDE_MEMORY, SKIPPED)] if skipped else []
+        _events.start_run(
+            settings, call_agent=agent, framework_ref=ref, framework="claude_code", memory_skipped=reason
+        )
     else:
         _events.emit(settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
 
@@ -493,8 +500,11 @@ def on_session_start(settings: Settings, hasher: Hasher, payload: dict[str, obje
     """SessionStart: refresh the state (edits made outside a session become writer unknown), then one
     memory.read op=file_load of the MEMORY.md sections Claude Code loads, scoped to the account."""
     memory = locate(payload, os.environ)
-    where = store(settings, hasher, memory) if memory is not None else None
-    if memory is None or where is None:
+    if memory is None:
+        return
+    where = store(settings, hasher, memory)
+    if where is None:
+        _emit(settings, payload, None, skipped=True)
         return
     account = _auto_memory.account(os.environ)
     _emit(settings, payload, None)  # run.start, also outside a git repository
@@ -515,8 +525,11 @@ def on_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, obje
         return
     memory = locate(payload, os.environ)
     rel = relative(memory, path) if memory is not None else None
-    where = store(settings, hasher, memory) if memory is not None and rel is not None else None
-    if memory is None or rel is None or where is None:
+    if memory is None or rel is None:
+        return
+    where = store(settings, hasher, memory)
+    if where is None:
+        _emit(settings, payload, None, skipped=True)
         return
     if tool == READ_TOOL:
         _load(settings, hasher, payload, memory, where, section_hashes(hasher, rel, _read(path)) or {})
