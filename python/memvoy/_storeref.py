@@ -43,6 +43,7 @@ _LIBPQ_SPACE = " \t\n\v\f\r"  # C isspace()
 _PG_URI_PREFIXES = ("postgresql://", "postgres://")
 
 _TEXT_FIELDS = ("connection_string", "url", "host", "port", "dbname", "user", "path", "machine")
+_GIT_INSTALL_FIELDS = ("path", "machine")  # read only by _git_install_endpoint
 PG_DEFAULT_PORT = "5432"
 QDRANT_DEFAULT_PORT = "6333"
 DEFAULT_COLLECTION = "mem0"
@@ -480,7 +481,12 @@ def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
         if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM, CLAUDE_MEMORY):
-            for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
+            # Any value that is not valid Unicode, read or not. Not git's install fields: only its
+            # fallback reads them (and checks them), so a parsed origin wins whatever they hold.
+            skip = _GIT_INSTALL_FIELDS if provider == "git" else ()
+            for name in _TEXT_FIELDS:
+                if name in skip:
+                    continue
                 value = _field(config, name)
                 if isinstance(value, str):
                     _check_utf8(value)

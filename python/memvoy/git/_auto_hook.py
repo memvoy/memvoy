@@ -464,10 +464,10 @@ def _emit(
     settings: Settings, payload: Mapping[str, object], event: dict[str, object] | None, skipped: bool = False
 ) -> None:
     """Queue `event` (None: only the run.start; `skipped`: it says this process records none of the
-    session's auto memory, memory_skipped `unparsed_store_ref`)."""
+    session's auto memory, memory_skipped claude_memory `unparsed_store_ref`)."""
     agent, ref = None if settings.agent else DEFAULT_AGENT, str(payload["session_id"])
     if event is None:
-        reason = SKIPPED if skipped else None
+        reason = [(_storeref.CLAUDE_MEMORY, SKIPPED)] if skipped else []
         _events.start_run(
             settings, call_agent=agent, framework_ref=ref, framework="claude_code", memory_skipped=reason
         )

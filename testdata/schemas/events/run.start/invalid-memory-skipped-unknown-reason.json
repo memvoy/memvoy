@@ -5,5 +5,5 @@
   "agent": "claude-code",
   "run": {"ref": "0b6f6d3e-6c1e-4c39-9f0a-5d2c8e1f4a77", "link_source": "framework"},
   "framework": "claude_code",
-  "memory_skipped": "disk_full"
+  "memory_skipped": [{"store_kind": "claude_memory", "reason": "disk_full"}]
 }

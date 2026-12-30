@@ -14,7 +14,7 @@ import re
 import threading
 import time
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from datetime import datetime, timezone
 from typing import Any
 
@@ -30,8 +30,10 @@ KEY_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.-]{0,63}")  # defs.json key_name
 CLASS_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_.]{0,127}")  # defs.json class_name
 
 _seen_lock = threading.Lock()
-# (producer, agent, link source, run ref) -> the agent's agent_source when it differs from the producer's
-_seen_runs: OrderedDict[tuple[str, str, str, str], str | None] = OrderedDict()
+Skipped = tuple[str, str]  # run.start memory_skipped entry: (store_kind, reason)
+# (producer, agent, link source, run ref) -> (the agent's agent_source when it differs from the
+# producer's, the memory_skipped entries this process's run.start events for the run carried)
+_seen_runs: OrderedDict[tuple[str, str, str, str], tuple[str | None, frozenset[Skipped]]] = OrderedDict()
 failures = 0
 _failures_lock = threading.Lock()
 _warned_failure = False
@@ -245,13 +247,15 @@ def start_run(
     call_agent: str | None = None,
     framework_ref: object = None,
     framework: str = "none",
-    memory_skipped: str | None = None,
+    memory_skipped: Iterable[Skipped] = (),
 ) -> tuple[_producer.Producer, str, str, dict[str, str], str | None] | None:
     """Resolve the current agent and run and queue `run.start` if this producer has not seen the run.
     Returns (producer, ts, agent, run, agent_source) for the caller's event, or None when capture is off.
     agent_source is None when it equals the producer's (the wire leaves it out then, design 5.2).
-    `memory_skipped`: why this process sends none of the run's memory events (`unparsed_store_ref`),
-    on the run.start, so the platform can count and show it."""
+    `memory_skipped`: (store_kind, reason) for each store whose memory events this process does not
+    send for the run, on the run.start, so the platform can count and show it. An entry this process's
+    run.start for the run did not carry queues another run.start with it: the ledger keeps every
+    run.start, and the platform merges a run's entries."""
     producer = _producer.get(settings)
     hasher = settings.hasher
     if producer is None or hasher is None:
@@ -263,8 +267,11 @@ def start_run(
     )
     ts = now_ts()
     key = (producer.id, agent, run["link_source"], run["ref"])
+    skipped = frozenset(memory_skipped)
     with _seen_lock:  # held while queueing run.start, so no event of the run gets a lower seq
-        if key not in _seen_runs:
+        seen = _seen_runs.get(key)
+        new = skipped - seen[1] if seen is not None else skipped
+        if seen is None or new:
             start: dict[str, object] = {"kind": "run.start", "ts": ts, "agent": agent, "run": run}
             if source is not None:
                 start["agent_source"] = source
@@ -272,10 +279,10 @@ def start_run(
             if run["link_source"] == "explicit" and explicit is not None and explicit.parent_ref:
                 start["parent_run_ref"] = explicit.parent_ref
             start["framework"] = framework if run["link_source"] == "framework" else "none"
-            if memory_skipped is not None:
-                start["memory_skipped"] = memory_skipped
+            if new:
+                start["memory_skipped"] = [{"store_kind": k, "reason": r} for k, r in sorted(new)]
             producer.capture(start)
-            _seen_runs[key] = source
+            _seen_runs[key] = (source, skipped) if seen is None else (seen[0], seen[1] | skipped)
             if len(_seen_runs) > MAX_SEEN_RUNS:
                 _seen_runs.popitem(last=False)
     return producer, ts, agent, run, source
@@ -289,7 +296,7 @@ def _on_run_end(run: _context.Run) -> None:
         return
     with _seen_lock:  # forget the run, so a later run with the same ref gets its own run.start
         keys = [k for k in _seen_runs if k[0] in producers and k[2] == "explicit" and k[3] == run.ref]
-        ended = [(k[0], k[1], _seen_runs.pop(k)) for k in keys]
+        ended = [(k[0], k[1], _seen_runs.pop(k)[0]) for k in keys]
     for producer_id, agent, source in ended:
         end: dict[str, object] = {"kind": "run.end", "ts": now_ts(), "agent": agent}
         if source is not None:

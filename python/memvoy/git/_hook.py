@@ -321,7 +321,7 @@ def prune_sessions(directory: str, keep: str, now: float) -> None:
 
 
 _warned_store = False
-SKIPPED = "unparsed_store_ref"  # run.start memory_skipped
+SKIPPED = "unparsed_store_ref"  # run.start memory_skipped reason
 
 
 def _unparsed(config: Mapping[str, str | None]) -> bool:
@@ -369,7 +369,7 @@ class _Context:
         # store call's agent argument ("store_arg").
         agent, ref = None if self.settings.agent else DEFAULT_AGENT, self.session_id
         if event is None:
-            skipped = SKIPPED if self.store is None else None
+            skipped = [("git", SKIPPED)] if self.store is None else []
             _events.start_run(
                 self.settings,
                 call_agent=agent,

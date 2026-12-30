@@ -336,6 +336,9 @@ def test_store_ref_override_applies_only_as_a_files_pair(repo, fake, monkeypatch
         assert {e["store"]["ref"] for e in events(fake, "memory.read")} == {want}
 
 
+GIT_SKIPPED = [{"store_kind": "git", "reason": "unparsed_store_ref"}]
+
+
 def test_an_unrecognised_origin_is_this_install_and_its_git_dir(repo, fake, tmp_path):
     """An origin outside the forms falls back to the remote-less store: nothing dropped, never merged."""
     git(repo, "remote", "set-url", "origin", "file://nas/git/r.git")  # another machine's path
@@ -362,7 +365,7 @@ def test_with_no_install_id_an_unrecognised_origin_sends_only_a_marked_run(repo,
     hook("post-tool-use", dict(edit, tool_input={"file_path": str(repo / "CLAUDE.md")}))
     got = events(fake)
     valid(got)
-    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", "unparsed_store_ref")] * 2
+    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", GIT_SKIPPED)] * 2
     assert caplog.text.count("store is not recognised") == 1
     forced = repo_store_ref("https://github.com/o/forced", HASHER)
     monkeypatch.setenv("MEMVOY_STORE_REF", "files=" + forced)
@@ -400,7 +403,7 @@ def test_a_remote_less_repository_without_an_install_id_sends_no_memory_events(r
     monkeypatch.setattr(_hook, "_warned_store", False)
     start(repo)
     got = events(fake)  # never the shared "default" ref
-    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", "unparsed_store_ref")]
+    assert [(e["kind"], e.get("memory_skipped")) for e in got] == [("run.start", GIT_SKIPPED)]
 
 
 def test_memvoy_agent_names_the_hooks_agent_with_the_producers_source(repo, fake, monkeypatch):

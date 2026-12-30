@@ -1416,7 +1416,8 @@ def ref_endpoint(provider, cfg):
     if fn is None:
         return "default"
     ep = None
-    if all(not isinstance(cfg.get(k), str) or _is_unicode(cfg[k]) for k in _REF_TEXT_KEYS):
+    keys = [k for k in _REF_TEXT_KEYS if not (fn is _ref_git and k == "path")]  # the fallback checks it
+    if all(not isinstance(cfg.get(k), str) or _is_unicode(cfg[k]) for k in keys):
         ep = fn(cfg)
     if ep is None and fn is _ref_git:
         ep = _ref_git_install(cfg)

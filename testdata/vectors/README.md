@@ -76,7 +76,8 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   - *port*: an integer or a string of ASCII digits; leading zeros dropped; must be 1-65535, else
     `unparsed`. Absent or empty: the provider default.
   - Any `connection_string`, `url`, `host`, `port`, `dbname`, `user` or `path` string (read or not) that is
-    not valid Unicode (a lone surrogate): `unparsed`.
+    not valid Unicode (a lone surrogate): `unparsed`. Not `git`'s `path`: only its install fallback
+    reads it (and gives `unparsed` for it), so a URL the rules below parse wins whatever `path` holds.
   - *dbname*, *path*: exact. A config value that is neither absent, empty nor a string: `unparsed`.
 - `pgvector`, default port 5432. If `connection_string` is a non-empty string:
   - It starts with `postgresql://` or `postgres://` (case-sensitive): a URI. Any `#` in it: `unparsed`.
@@ -134,7 +135,7 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `MEMVOY_STORE_REF` override (`files=<ref>`) on one side. `memvoy-hook` sends no memory events for a
   repository whose endpoint is still `unparsed` unless `files=<ref>` names it, since such repositories
   would otherwise share one ref; the run is still sent, its `run.start` with `memory_skipped:
-  "unparsed_store_ref"` so the platform can count and show it. Known limit: one UNC share written two ways gets two
+  [{"store_kind": "git", "reason": "unparsed_store_ref"}]` so the platform can count and show it. Known limit: one UNC share written two ways gets two
   refs, since `//srv/share/r` and `file:////srv/share/r` are POSIX paths (`path://srv/share/r`) while
   `\\srv\share\r` is a Windows one; `files=<ref>` joins them.
 - `mem0_platform` (hosted Mem0, Mem0 Platform; config = the `MemoryClient`, or `{host, project_id}` in the
@@ -162,7 +163,9 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   or malformed `machine`, or any other path (relative, `C:memory`, `\\.\` device paths), gives
   `unparsed`. The hook sends nothing for a directory whose endpoint is `unparsed` unless
   `MEMVOY_STORE_REF` names it (`memory=<ref>`), since such directories would otherwise share one ref;
-  the session's `run.start` carries `memory_skipped: "unparsed_store_ref"`.
+  the session's `run.start` carries `memory_skipped: [{"store_kind": "claude_memory", "reason":
+  "unparsed_store_ref"}]` (a second `run.start` when the process already sent one for the run, since
+  the platform merges a run's entries).
   The collection is always `memory` (not git's `files`, so a `files=<ref>` override for the repository
   never renames it), whatever `collection_name` says.
 - Any other provider: `default`.
