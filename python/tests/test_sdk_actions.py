@@ -307,6 +307,28 @@ def test_stored_action_from_two_threads_pairs_each_end_with_its_start(producer):
     assert ok["started_at"] < error["started_at"]  # A's start ends as "ok"; B's as "error"
 
 
+def test_exit_in_another_context_still_records_the_step(producer):
+    """FastAPI's contextmanager_in_threadpool runs a sync yield dependency's enter and exit in separate
+    copied contexts, each on a pool thread: the step must still be recorded, exactly once."""
+    import contextvars
+    from concurrent.futures import ThreadPoolExecutor
+
+    step = memvoy.action("dep")
+    with ThreadPoolExecutor(2) as pool:
+        pool.submit(contextvars.copy_context().run, step.__enter__).result()
+        pool.submit(contextvars.copy_context().run, step.__exit__, ValueError, ValueError(), None).result()
+    assert [e["status"] for e in actions(producer)] == ["error"]
+
+    # Entered here, ended in a copy: the stale entry left here must not end a later step twice.
+    step.__enter__()
+    contextvars.copy_context().run(step.__exit__, None, None, None)
+    with step:
+        pass
+    step.__exit__(None, None, None)  # nothing open: records nothing
+    assert [e["status"] for e in actions(producer)] == ["error", "ok", "ok"]
+    assert step._open == [] and _actions._open.get() == ()
+
+
 def test_decorator_ignores_args_with_a_warning(producer, monkeypatch, caplog):
     monkeypatch.setattr(_context, "_warned", set())
 

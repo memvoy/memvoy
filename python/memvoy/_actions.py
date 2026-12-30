@@ -206,10 +206,21 @@ def _queue(pending: Pending, ended_at: str, status: str) -> None:
 # --- public: memvoy.action() ------------------------------------------------------------------------------
 
 
-# Steps open in `with` blocks, per thread and asyncio task: (Action, Pending) pairs, innermost last. One
+class _Step:
+    """One open `with` step. It is open while it is in its Action's `_open` list; removing it from that
+    list (atomic under the GIL) is the claim that lets exactly one exit end it."""
+
+    __slots__ = ("pending",)
+
+    def __init__(self, pending: Pending | None) -> None:
+        self.pending = pending
+
+
+# Steps open in `with` blocks, per thread and asyncio task: (Action, _Step) pairs, innermost last. One
 # module-level ContextVar, so one stored Action entered from two threads or tasks at once pairs each end
-# with its own start.
-_open: contextvars.ContextVar[tuple[tuple[Action, Pending | None], ...]] = contextvars.ContextVar(
+# with its own start. An exit in another context than its enter (FastAPI runs a sync `yield` dependency's
+# enter and exit in separate copied contexts) finds nothing here and falls back to the Action's own list.
+_open: contextvars.ContextVar[tuple[tuple[Action, _Step], ...]] = contextvars.ContextVar(
     "memvoy_open_actions", default=()
 )
 
@@ -219,15 +230,18 @@ class Action:
 
     `args=` is for `with` blocks; a decorator hashes the call's arguments with `hash_args=True` instead
     (a decorator given `args=` warns once and ignores them). One Action can be stored and reused, nested
-    or from several threads and tasks at once."""
+    or from several threads and tasks at once. When a `with` block ends in another context than it
+    started in, it ends the Action's most recent open step (exact unless that stored Action is also open
+    elsewhere at the same time)."""
 
-    __slots__ = ("_name", "_kind", "_args", "_hash_args")
+    __slots__ = ("_name", "_kind", "_args", "_hash_args", "_open")
 
     def __init__(self, name: str | None, kind: str, args: object, hash_args: bool) -> None:
         self._name = name
         self._kind = kind
         self._args = args
         self._hash_args = hash_args
+        self._open: list[_Step] = []  # open steps of this Action, in any context, oldest first
 
     def __enter__(self) -> Action:
         pending = None
@@ -235,16 +249,36 @@ class Action:
             _context._warn_invalid("action name")  # a with block needs a name
         else:
             pending = _safe_begin(self._name, self._kind, self._args)
-        _open.set(_open.get() + ((self, pending),))
+        step = _Step(pending)
+        self._open.append(step)
+        _open.set(_open.get() + ((self, step),))
         return self
 
     def __exit__(self, exc_type: object, exc: BaseException | None, tb: object) -> None:
         stack = _open.get()
-        for i in range(len(stack) - 1, -1, -1):  # innermost entry of this Action; normally the last
-            if stack[i][0] is self:
-                _open.set(stack[:i] + stack[i + 1 :])
-                end(stack[i][1], exc)
+        found: _Step | None = None
+        for i in range(len(stack) - 1, -1, -1):  # this Action's innermost entry; normally the last
+            action, step = stack[i]
+            if action is self:
+                stack = stack[:i] + stack[i + 1 :]  # ours, or stale (ended from another context): drop
+                if self._claim(step):
+                    found = step
+                    break
+        if stack is not _open.get():
+            _open.set(stack)
+        if found is None:  # entered in another context: end this Action's most recent open step
+            try:
+                found = self._open.pop()
+            except IndexError:
                 return
+        end(found.pending, exc)
+
+    def _claim(self, step: _Step) -> bool:
+        try:
+            self._open.remove(step)
+        except ValueError:
+            return False
+        return True
 
     def __call__(self, fn: F) -> F:
         name = self._name if self._name is not None else getattr(fn, "__name__", None)
