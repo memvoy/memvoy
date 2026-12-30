@@ -1,0 +1,58 @@
+{
+  "kind": "redact.residual",
+  "of": {
+    "seq": 41,
+    "kind": "memory.read",
+    "payload_hash": "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940"
+  },
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "read": {
+    "ts": "2026-12-12T16:40:02.018330Z",
+    "agent": "coding",
+    "run": {
+      "ref": "01JF3RA1C9QW8E7R6T5Y4U3IAB",
+      "link_source": "explicit"
+    },
+    "read_id": "01PSR9G8YW8ZGHPNYMJQT9DTQ5",
+    "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+    },
+    "op": "search",
+    "reader": "agent",
+    "top_k": 5,
+    "reranked": false,
+    "results": [
+      {
+        "native_id": "01PHFH4EKXMQQDMZW7ZV1F6HPR",
+        "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+        "rank": 2,
+        "score": 0.71,
+        "score_details": {
+          "vector": 0.7
+        }
+      }
+    ]
+  },
+  "write": {
+    "ts": "2026-12-12T16:41:00Z",
+    "agent": "support",
+    "agent_source": "token",
+    "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+    },
+    "op": "add",
+    "status": "ok",
+    "model": {
+      "llm": "gpt-4o-mini"
+    },
+    "outputs": [
+      {
+        "native_id": "01PHFH4EKXMQQDMZW7ZV1F6HPR",
+        "event": "ADD",
+        "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"
+      }
+    ]
+  }
+}

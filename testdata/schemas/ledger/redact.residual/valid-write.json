@@ -1,0 +1,30 @@
+{
+  "kind": "redact.residual",
+  "of": {
+    "seq": 52,
+    "kind": "memory.write",
+    "payload_hash": "148de9c5a7a44d19e56cd9ae1a554bf67847afb0c58f6e12fa29ac7ddfca9940"
+  },
+  "command_id": "01JF4B7Q2W8C1N3P5R7T9V0X2Z",
+  "write": {
+    "ts": "2026-12-12T16:41:00Z",
+    "agent": "support",
+    "agent_source": "token",
+    "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+    },
+    "op": "add",
+    "status": "ok",
+    "model": {
+      "llm": "gpt-4o-mini"
+    },
+    "outputs": [
+      {
+        "native_id": "01PHFH4EKXMQQDMZW7ZV1F6HPR",
+        "event": "ADD",
+        "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk"
+      }
+    ]
+  }
+}

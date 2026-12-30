@@ -147,6 +147,32 @@ def test_signatures_and_negatives():
         assert ref.open_grant(gpub, bad["token"]) is None, bad["why"]
 
 
+def test_residual_vectors():
+    """Each case's entry payload is valid as ledgered, each residual is canonical, valid against the
+    redact.residual schema and free of every erased ref (the rule itself is checked by recomputing the
+    group, and from the rule's text by go/internal/vectorcheck)."""
+    root = ref.ROOT / "schemas" / "v2"
+    docs = [json.loads(p.read_text(encoding="utf-8")) for p in root.rglob("*.json")]
+    registry = Registry().with_resources((d["$id"], Resource.from_contents(d)) for d in docs)
+
+    def validator(kind):
+        schema = json.loads((root / "ledger" / f"{kind}.json").read_text(encoding="utf-8"))
+        return jsonschema.Draft202012Validator(schema, registry=registry)
+
+    cases = load("residual")["cases"]
+    assert any(c["residual"] is None for c in cases) and any(
+        c["entry"]["kind"] == "redact.residual" for c in cases
+    )
+    for c in cases:
+        assert not list(validator(c["entry"]["kind"]).iter_errors(c["entry"]["payload"])), c["name"]
+        if c["residual"] is None:
+            continue
+        raw = c["residual"].encode()
+        assert rfc8785.dumps(json.loads(raw)) == raw, c["name"]
+        assert not list(validator("redact.residual").iter_errors(json.loads(raw))), c["name"]
+        assert not [x for x in c["erased"] if x.encode() in raw], c["name"]
+
+
 def test_plan_hash_vectors():
     """Each case's entries are valid plan.create payloads, and P rebuilt from them by the rule hashes to
     the plan_hash every entry carries (plan.create $comment)."""

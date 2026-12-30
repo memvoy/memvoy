@@ -324,7 +324,7 @@ func TestKinds(t *testing.T) {
 			t.Errorf("wire kinds lack %s", k)
 		}
 	}
-	for _, k := range []string{"memory.write", "ledger.redact", "ledger.key_rotate", "ledger.restore", "ledger.archive"} {
+	for _, k := range []string{"memory.write", "ledger.redact", "ledger.key_rotate", "ledger.restore", "ledger.archive", "redact.residual"} {
 		if !slices.Contains(led, k) {
 			t.Errorf("ledgered kinds lack %s", k)
 		}
@@ -345,8 +345,8 @@ func TestKinds(t *testing.T) {
 	if len(wireAudit) < 14 || !slices.Equal(wireAudit, ledAudit) {
 		t.Errorf("audit kinds: wire %v, ledgered %v", wireAudit, ledAudit)
 	}
-	if n := len(led) - len(ledAudit); n != 33 {
-		t.Errorf("%d ledgered kinds besides audit.*, want 33", n)
+	if n := len(led) - len(ledAudit); n != 34 {
+		t.Errorf("%d ledgered kinds besides audit.*, want 34", n)
 	}
 	// v2 changes memory.read only: the same kinds in every form.
 	for _, f := range []Form{Wire, Ledgered, Batch} {
