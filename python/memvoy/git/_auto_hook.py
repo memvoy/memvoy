@@ -251,16 +251,24 @@ def verdicts(
     section's writer is another account, its first owner per the server's first_owners is, or its
     writer is not known: fail closed), the rules that need no text, and the category rules on the
     section's text (scanned here, as a Mem0 read's results). All recorded as detect: the hook cannot
-    drop a section Claude Code has loaded."""
+    drop a section Claude Code has loaded.
+
+    A category rule exempts the section's writer. Here that is the account that wrote it (`writer_of`,
+    this directory's state), not the server's writer agent: every account writes as the same agent, so
+    the server's would exempt another account's section too. Cause `rule` when the writer is another
+    account, `unknown_owner` when not known."""
     ids = list(sections)
     results = [_access.Result(hasher.native(nid), writer_of.get(nid)) for nid in ids]
     categories = index.scanned(True) + index.scanned(False)
     out: dict[str, _access.Verdict] = {}
-    for nid, r, verdict in zip(ids, results, index.check(reader, results, hasher.native), strict=True):
+    for nid, verdict in zip(ids, index.check(reader, results, hasher.native), strict=True):
         found = [verdict] if verdict is not None else []
-        if categories:
+        writer = writer_of.get(nid)
+        if categories and not (reader is not None and writer == reader):
             hits, complete = _scan(sections[nid][1], categories)
-            found += index.category_verdicts(r.native_hash, categories, hits, complete, lambda _: False)
+            cause = "rule" if writer is not None else "unknown_owner"
+            for v in index.category_verdicts(None, categories, hits, complete, lambda _: False):
+                found.append(v if v.cause == "scan_incomplete" else _access.Verdict(v.rule_id, v.mode, cause))
         if found:
             best = min(found, key=_access.order)
             out[nid] = _access.Verdict(best.rule_id, "detect", best.cause)

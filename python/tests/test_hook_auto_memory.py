@@ -261,25 +261,29 @@ AWS_KEY = "AKIA" + "Q" * 15 + "2"  # an AWS access key id shape (built from part
 
 
 def test_category_rules_scan_the_loaded_sections():
-    """The hook has the text: a credential in an account's own section is flagged (detect), the owner
-    verdict still applies to another account's, and a clean section of one's own gets nothing."""
+    """The hook has the text. A credential is flagged (detect) unless the reading account wrote it;
+    the exemption follows the local account writer, never the server's writer agent, which is the
+    same claude-code agent for every account."""
     body = owner_doc()
-    body["rules"].append(
-        {"id": "credential", "kind": "category", "category": "credential", "mode": "enforce"}
-    )
-    loaded = {
-        "a.md#key": ("h", f"aws {AWS_KEY}\n"),
-        "a.md#clean": ("h", "tabs\n"),
-        "a.md#theirs": ("h", "x\n"),
-    }
-    writer_of = {"a.md#key": ACC_A, "a.md#clean": ACC_A, "a.md#theirs": ACC_B}
+    writers = [{"target": HASHER.native(n), "agent": "claude-code"} for n in ("a.md#theirs", "a.md#mine")]
+    rule = {"id": "credential", "kind": "category", "category": "credential", "mode": "enforce"}
+    body["rules"].append(dict(rule, writers=writers))
+    cred = f"aws {AWS_KEY}\n"
+    loaded = {"a.md#mine": ("h", cred), "a.md#theirs": ("h", cred), "a.md#offline": ("h", cred)}
+    loaded["a.md#clean"] = ("h", "tabs\n")
+    writer_of = {"a.md#mine": ACC_A, "a.md#theirs": ACC_B, "a.md#offline": None, "a.md#clean": ACC_B}
     got = {n: v.wire() for n, v in ah.verdicts(index(body), HASHER, ACC_A, loaded, writer_of).items()}
     assert got == {
-        "a.md#key": {"rule_id": "credential", "mode": "detect", "cause": "unknown_owner"},
-        "a.md#theirs": {"rule_id": "owner", "mode": "detect", "cause": "rule"},
+        "a.md#theirs": {"rule_id": "credential", "mode": "detect", "cause": "rule"},
+        "a.md#offline": {"rule_id": "credential", "mode": "detect", "cause": "unknown_owner"},
+        "a.md#clean": {"rule_id": "owner", "mode": "detect", "cause": "rule"},
     }
-    # An API-key session (no owner rule) still gets the category verdict.
-    assert set(ah.verdicts(index(body), HASHER, None, loaded, writer_of)) == {"a.md#key"}
+    # An API-key session (no account, no owner rule) is nobody's writer: every credential is flagged.
+    assert set(ah.verdicts(index(body), HASHER, None, loaded, writer_of)) == {
+        "a.md#mine",
+        "a.md#theirs",
+        "a.md#offline",
+    }
 
 
 def test_the_read_and_write_events_carry_the_account(tmp_path):
