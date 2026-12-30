@@ -12,8 +12,16 @@ It is per directory, not per session, because the point is a second account read
 wrote: both accounts sign in as the same OS user, so they share it. A section changed while no
 Claude session ran (seen at the next session start) has writer null: not known.
 
-The wire shape (store kind, the account's scope key) waits on asks e8578aae and 8a579bb2: this
-module computes the changes and the loaded sections; _hook turns them into events.
+Ownership (ask 8a579bb2 A, DECISIONS 2026-12-30): the Claude account's internal id (accountUuid, never
+the email) is the memory's user_id, sent as a native {v, h} pair like a Mem0 user_id: plain inside the
+customer's Memvoy, hashed in the ledger. A session's edits are scoped to its account, and so are its
+loads, so the built-in owner rule (with its first_owners relabel protection) flags another account's
+read of a section. A hook cannot hide what Claude Code already loaded: every verdict is recorded as
+detect (alert only). An API-key login has no account: its writes and loads carry no user_id (owner
+unknown), and its loads get no owner verdict, as a Mem0 read with no user filter.
+
+The store (kind and ref) waits on ask e8578aae: the event builders here take it as an argument, and
+_hook does not call them yet.
 """
 
 from __future__ import annotations
@@ -23,9 +31,10 @@ import os
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
+from .. import _access, _events
 from .._keys import Hasher
 from . import _auto_memory
-from ._hook import MAX_FILE, locked_session, section_hashes
+from ._hook import MAX_FILE, MAX_ITEMS, locked_session, section_hashes
 
 MAX_FILES = 1000  # memory files scanned per session start
 MAX_DEPTH = 4  # topic files may sit in subdirectories
@@ -195,3 +204,96 @@ def loaded(hasher: Hasher, data: bytes | None) -> Hashes:
     prefix = text[: lead + len(_auto_memory.loaded_index(text))]
     head = section_hashes(hasher, _auto_memory.INDEX, prefix.encode("utf-8")) or {}
     return {nid: whole[nid] for nid in head if nid in whole}
+
+
+# ---- ownership and events (ask 8a579bb2 A) ------------------------------------------------------
+
+
+def scope(hasher: Hasher, account: str | None) -> dict[str, dict[str, str]]:
+    """An auto-memory event's scope: {"user_id": the account} (none for an API-key login)."""
+    return _events.scope(hasher, {"user_id": account}) if account is not None else {}
+
+
+def verdicts(
+    index: _access.Index,
+    hasher: Hasher,
+    reader: str | None,
+    sections: Mapping[str, object],
+    writer_of: Mapping[str, str | None],
+) -> dict[str, _access.Verdict]:
+    """The access verdict on each loaded section read by `reader`'s session: the owner rule (the
+    section's writer is another account, its first owner per the server's first_owners is, or its
+    writer is not known: fail closed) and the other rules that need no text. All recorded as detect: the
+    hook cannot drop a section Claude Code has loaded."""
+    ids = list(sections)
+    results = [_access.Result(hasher.native(nid), writer_of.get(nid)) for nid in ids]
+    out: dict[str, _access.Verdict] = {}
+    for nid, verdict in zip(ids, index.check(reader, results, hasher.native), strict=True):
+        if verdict is not None:
+            out[nid] = _access.Verdict(verdict.rule_id, "detect", verdict.cause)
+    return out
+
+
+def read_event(
+    hasher: Hasher,
+    store: Mapping[str, str],
+    loaded_sections: Hashes,
+    reader: str | None,
+    found: Mapping[str, _access.Verdict],
+) -> dict[str, object]:
+    """memory.read op=file_load for the sections Claude Code loaded, scoped to the reading account."""
+    results: list[dict[str, object]] = []
+    for nid, (content_hash, _) in loaded_sections.items():
+        pair = _events.native(hasher, nid)
+        if pair is None or len(results) >= MAX_ITEMS:
+            continue
+        result: dict[str, object] = {
+            "native_id": pair,
+            "content_hash": content_hash,
+            "rank": len(results) + 1,
+        }
+        if nid in found:
+            result["blocked"] = found[nid].wire()
+        results.append(result)
+    return {
+        "kind": "memory.read",
+        "store": dict(store),
+        "scope": scope(hasher, reader),
+        "op": "file_load",
+        "reader": "agent",
+        "results": results,
+    }
+
+
+def write_event(
+    hasher: Hasher, store: Mapping[str, str], changes: list[Change], writer: str | None
+) -> dict[str, object] | None:
+    """memory.write op=file_edit for one edit's changed sections, scoped to the writing account; None
+    when nothing changed. ADD and UPDATE carry the new hash and fingerprints, DELETE none."""
+    outputs: list[dict[str, object]] = []
+    for c in changes:
+        pair = _events.native(hasher, c.native_id)
+        if pair is None:
+            continue
+        if c.after is None:
+            outputs.append({"native_id": pair, "event": "DELETE"})
+            continue
+        out: dict[str, object] = {
+            "native_id": pair,
+            "event": "ADD" if c.before is None else "UPDATE",
+            "content_hash": c.after,
+        }
+        fps = hasher.fingerprints(c.text) if c.text is not None else None
+        if fps:
+            out["fps"] = fps
+        outputs.append(out)
+    if not outputs:
+        return None
+    return {
+        "kind": "memory.write",
+        "store": dict(store),
+        "op": "file_edit",
+        "scope": scope(hasher, writer),
+        "outputs": outputs[:MAX_ITEMS],
+        "status": "ok",
+    }
