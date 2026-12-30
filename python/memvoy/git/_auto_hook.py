@@ -20,21 +20,31 @@ read of a section. A hook cannot hide what Claude Code already loaded: every ver
 detect (alert only). An API-key login has no account: its writes and loads carry no user_id (owner
 unknown), and its loads get no owner verdict, as a Mem0 read with no user filter.
 
-The store (kind and ref) waits on ask e8578aae: the event builders here take it as an argument, and
-_hook does not call them yet.
+The store is kind `claude_memory` (ask e8578aae A): this machine and directory (`store`). memvoy-hook
+calls `on_session_start` and `on_post_tool_use` next to the repository's own handling. An edit made
+while no session ran is not sent (an SDK producer cannot send version.observed): it shows as a load of
+a version no write produced, and its sections' writer becomes unknown. A Read with offset or limit
+counts as a load of the whole file.
 """
 
 from __future__ import annotations
 
 import hashlib
+import logging
 import os
+import socket
+import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 
-from .. import _access, _events
+from .. import _access, _events, _producer, _storeref
+from .._config import Settings
 from .._keys import Hasher
 from . import _auto_memory
-from ._hook import MAX_FILE, MAX_ITEMS, locked_session, section_hashes
+from ._hook import DEFAULT_AGENT, EDIT_TOOLS, MAX_FILE, MAX_ITEMS, locked_session, section_hashes
+
+logger = logging.getLogger(__name__)
+READ_TOOL = "Read"
 
 MAX_FILES = 1000  # memory files scanned per session start
 MAX_DEPTH = 4  # topic files may sit in subdirectories
@@ -149,17 +159,23 @@ def _store(files: dict[str, object], rel: str, after: Hashes, changes: list[Chan
     }
 
 
-def session_start(spill_dir: str, memory: str, now: float, current: Scan) -> list[Change]:
+def session_start(
+    spill_dir: str, memory: str, now: float, current: Scan, baseline: str | None = None
+) -> list[Change]:
     """Sections changed since the last view (offline edits: writer None), with the state updated to
-    `current`. A first run records the directory as it is and reports nothing (no baseline). A file
-    that could not be read this time (too big, not UTF-8) keeps its cached sections: not gone."""
+    `current`. A first run records the directory as it is, each section with writer `baseline` (see
+    `preinstall_owner`), and reports nothing. A file that could not be read this time (too big, not
+    UTF-8) keeps its cached sections: not gone."""
     with locked_session(state_file(spill_dir, memory)) as (state, _):
         files = state["files"]
         assert isinstance(files, dict)
         first = "updated" not in state
         changes: list[Change] = []
         for rel, after in current.files.items():
-            found = [] if first else diff(_cached(files, rel), after, None)
+            if first:
+                _store(files, rel, after, [Change(n, None, h, None, baseline) for n, (h, _) in after.items()])
+                continue
+            found = diff(_cached(files, rel), after, None)
             changes += found
             _store(files, rel, after, found)
         for rel in [r for r in files if r not in current.files and r not in current.unread]:
@@ -297,3 +313,106 @@ def write_event(
         "outputs": outputs[:MAX_ITEMS],
         "status": "ok",
     }
+
+
+# ---- memvoy-hook commands (ask e8578aae A: store kind claude_memory) -----------------------------
+
+
+def preinstall_owner(account: str | None) -> str | None:
+    """The writer recorded for sections already there when the hook first sees the directory. None:
+    not known, so another account's read of them fails closed (owner / unknown_owner). The one place
+    to change if ask f8f0ef1e picks another rule (attributing them to the first account seen is not
+    an option to ship)."""
+    return None
+
+
+def locate(payload: Mapping[str, object], env: Mapping[str, str]) -> str | None:
+    """The session's auto-memory directory (symlinks resolved), or None: auto memory off, no such
+    directory yet, or a layout that no longer matches the pinned one (logged, nothing sent)."""
+    cwd = payload.get("cwd")
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return None
+    root = _auto_memory.git_root(cwd)
+    if not _auto_memory.enabled(env, root or cwd):
+        return None
+    memory = os.path.realpath(_auto_memory.memory_dir(env, cwd, root))
+    transcript = payload.get("transcript_path")
+    try:
+        _auto_memory.check_layout(memory, transcript if isinstance(transcript, str) else None)
+    except _auto_memory.LayoutError:
+        logger.warning("memvoy-hook: Claude Code auto memory is not where expected; not recorded")
+        return None
+    return memory if os.path.isdir(memory) else None
+
+
+def store(settings: Settings, hasher: Hasher, memory: str) -> dict[str, str]:
+    """{"kind": "claude_memory", "ref"}: this machine and directory (`memory=<ref>` in MEMVOY_STORE_REF
+    overrides it; a single ref is the agent's vector store's)."""
+    pairs = settings.store_ref.by_collection if settings.store_ref is not None else {}
+    override = _storeref.StoreRefOverride(by_collection=pairs)
+    config = {"host": socket.gethostname(), "path": memory}
+    ref = _storeref.store_ref(_storeref.CLAUDE_MEMORY, config, hasher, override)
+    return {"kind": _storeref.CLAUDE_MEMORY, "ref": ref}
+
+
+def _emit(settings: Settings, payload: Mapping[str, object], event: dict[str, object] | None) -> None:
+    agent, ref = None if settings.agent else DEFAULT_AGENT, str(payload["session_id"])
+    if event is None:
+        _events.start_run(settings, call_agent=agent, framework_ref=ref, framework="claude_code")
+    else:
+        _events.emit(settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
+
+
+def _index(settings: Settings, hasher: Hasher) -> _access.Index:
+    producer = _producer.get(settings)
+    access = producer.access if producer is not None else None
+    return access.index if access is not None else _access.Index(None, hasher.kid, settings.access_enforce)
+
+
+def _load(
+    settings: Settings, hasher: Hasher, payload: Mapping[str, object], memory: str, sections: Hashes
+) -> None:
+    if not sections:
+        return
+    reader = _auto_memory.account(os.environ)
+    found = verdicts(_index(settings, hasher), hasher, reader, sections, writers(settings.spill_dir, memory))
+    _emit(settings, payload, read_event(hasher, store(settings, hasher, memory), sections, reader, found))
+
+
+def on_session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    """SessionStart: refresh the state (edits made outside a session become writer unknown), then one
+    memory.read op=file_load of the MEMORY.md sections Claude Code loads, scoped to the account."""
+    memory = locate(payload, os.environ)
+    if memory is None:
+        return
+    account = _auto_memory.account(os.environ)
+    _emit(settings, payload, None)  # run.start, also outside a git repository
+    current = scan(hasher, memory)
+    session_start(settings.spill_dir, memory, time.time(), current, preinstall_owner(account))
+    _load(settings, hasher, payload, memory, loaded(hasher, _read(os.path.join(memory, _auto_memory.INDEX))))
+
+
+def on_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    """PostToolUse: an Edit, Write or MultiEdit of a memory file is one memory.write op=file_edit by the
+    session's account; a Read of one is a memory.read op=file_load of all its sections."""
+    tool, tool_input = payload.get("tool_name"), payload.get("tool_input")
+    if tool not in EDIT_TOOLS and tool != READ_TOOL or not isinstance(tool_input, dict):
+        return
+    path = tool_input.get("file_path")
+    if not isinstance(path, str) or not os.path.isabs(path):
+        return
+    memory = locate(payload, os.environ)
+    rel = relative(memory, path) if memory is not None else None
+    if memory is None or rel is None:
+        return
+    if tool == READ_TOOL:
+        _load(settings, hasher, payload, memory, section_hashes(hasher, rel, _read(path)) or {})
+        return
+    after = section_hashes(hasher, rel, _read(path)) if os.path.exists(path) else {}
+    if after is None:
+        return
+    account = _auto_memory.account(os.environ)
+    changes = edit(settings.spill_dir, memory, rel, after, account, time.time())
+    event = write_event(hasher, store(settings, hasher, memory), changes, account)
+    if event is not None:
+        _emit(settings, payload, event)

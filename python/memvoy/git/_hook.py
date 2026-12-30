@@ -1,7 +1,8 @@
 """`memvoy-hook`: Claude Code hooks for file memory (design 9.3, issue #31).
 
     memvoy-hook session-start   # SessionStart: one memory.read op=file_load per file Claude Code loads
-    memvoy-hook post-tool-use   # PostToolUse on Edit|Write|MultiEdit: memory.write op=file_edit
+    memvoy-hook post-tool-use   # PostToolUse on Edit|Write|MultiEdit: memory.write op=file_edit;
+                                #   on Read of an auto-memory file: memory.read op=file_load
     memvoy-hook commit-msg F    # git commit-msg hook: adds "Memvoy-Run: <run ref>" to message file F
     memvoy-hook flush           # replays spill files left by earlier hook runs for up to 10 s
 
@@ -13,7 +14,7 @@ Install (`pip install memvoy[git]`, then the project's `.claude/settings.json`):
 
     {"hooks": {
       "SessionStart": [{"hooks": [{"type": "command", "command": "memvoy-hook session-start"}]}],
-      "PostToolUse": [{"matcher": "Edit|Write|MultiEdit",
+      "PostToolUse": [{"matcher": "Edit|Write|MultiEdit|Read",
                        "hooks": [{"type": "command", "command": "memvoy-hook post-tool-use"}]}],
       "Stop": [{"hooks": [{"type": "command", "command": "memvoy-hook flush", "async": true}]}]}}
 
@@ -48,9 +49,13 @@ hook does nothing.
 
 session-start reports only the files Claude Code loads at launch (see _claude_md): CLAUDE.md,
 .claude/CLAUDE.md, rules without `paths`, CLAUDE.local.md, AGENTS.md as the "Project instructions"
-setting decides, and their `@path` imports. MEMORY.md is auto memory under ~/.claude, outside the
-repository. Files loaded later in the session (subdirectory CLAUDE.md, path-scoped rules) are not
-reported.
+setting decides, and their `@path` imports. Files loaded later in the session (subdirectory
+CLAUDE.md, path-scoped rules) are not reported.
+
+Claude Code's auto memory (MEMORY.md and topic files under ~/.claude/projects/<project>/memory/, outside
+the repository; see _auto_memory and _auto_hook) is its own store, kind `claude_memory`, recorded with
+the Claude account as user_id: session start loads MEMORY.md's first 200 lines, a Read of a topic file
+loads it, and an edit is a file_edit. This works outside a git repository too.
 
 Limits: PostToolUse carries no pre-image, so an edit's "before" is the session's last view of the file
 (else HEAD). A human edit between two tool calls is attributed to the agent's next edit; a PreToolUse
@@ -68,7 +73,7 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import IO
 
@@ -327,7 +332,30 @@ class _Context:
             _events.emit(self.settings, event, call_agent=agent, framework_ref=ref, framework="claude_code")
 
 
+def _each(
+    settings: Settings, hasher: Hasher, payload: dict[str, object], *parts: Callable[..., None]
+) -> None:
+    """Run every part even if one fails (the repository's files and auto memory are independent)."""
+    for part in parts:
+        try:
+            part(settings, hasher, payload)
+        except Exception as exc:  # noqa: BLE001 - hook boundary, per part
+            logger.debug("memvoy-hook: %s failed (%s)", part.__name__, _events.error_class(exc))
+
+
 def session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    from . import _auto_hook  # imports this module
+
+    _each(settings, hasher, payload, _repo_session_start, _auto_hook.on_session_start)
+
+
+def post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+    from . import _auto_hook
+
+    _each(settings, hasher, payload, _repo_post_tool_use, _auto_hook.on_post_tool_use)
+
+
+def _repo_session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
     cwd = payload.get("cwd")
     if not isinstance(cwd, str):
         return
@@ -350,7 +378,7 @@ def session_start(settings: Settings, hasher: Hasher, payload: dict[str, object]
         state.update(session_id=ctx.session_id, updated=time.time())
 
 
-def post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
+def _repo_post_tool_use(settings: Settings, hasher: Hasher, payload: dict[str, object]) -> None:
     tool_input = payload.get("tool_input")
     if payload.get("tool_name") not in EDIT_TOOLS or not isinstance(tool_input, dict):
         return

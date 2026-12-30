@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from referencing import Registry, Resource
 from test_sdk_mem0 import KEY
 
-from memvoy import _access, _keys
+from memvoy import _access, _keys, _storeref
 from memvoy.git import _auto_hook as ah
 from memvoy.git import _auto_memory as am
 
@@ -282,3 +282,133 @@ def test_the_read_and_write_events_carry_the_account(tmp_path):
     ]
     for event in (w, r):
         check(event, str(event["kind"]))
+
+
+# ---- memvoy-hook commands (ask e8578aae A) --------------------------------------------------------
+
+from test_sdk_hook import SID, events, hook  # noqa: E402
+from test_sdk_hook import fake as _hook_fake  # noqa: E402, F401 - a fixture, registered as _hook_fake
+from test_sdk_mem0 import valid  # noqa: E402
+
+
+@pytest.fixture
+def hook_fake(_hook_fake):  # noqa: F811 - the memvoy-hook test producer (test_sdk_hook.fake)
+    return _hook_fake
+
+
+def sign_in(tmp_path, account: str | None) -> None:
+    conf = tmp_path / "claude-config"
+    conf.mkdir(exist_ok=True)
+    body = {"oauthAccount": {"accountUuid": account, "emailAddress": "ana@example.com"}} if account else {}
+    (conf / ".claude.json").write_text(json.dumps(body))
+
+
+def project(tmp_path):
+    cwd = tmp_path / "work"
+    cwd.mkdir(exist_ok=True)
+    mem = tmp_path / "claude-config" / "projects" / am.sanitize(str(cwd.resolve())) / "memory"
+    return cwd.resolve(), mem
+
+
+def start_in(cwd, sid=SID):
+    return hook("session-start", {"session_id": sid, "cwd": str(cwd), "hook_event_name": "SessionStart"})
+
+
+def tool(cwd, path, name="Edit", sid=SID):
+    payload = {"session_id": sid, "cwd": str(cwd), "tool_name": name, "tool_input": {"file_path": str(path)}}
+    return hook("post-tool-use", payload)
+
+
+def blocked(event) -> dict[str, str | None]:
+    return {r["native_id"]["v"]: r.get("blocked", {}).get("cause") for r in event["results"]}
+
+
+def test_a_session_outside_a_repository_records_the_loaded_index(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n- [prefs](prefs.md)\n")
+    sign_in(tmp_path, ACC_A)
+    assert start_in(cwd) == 0
+    got = events(hook_fake)
+    valid(got)
+    assert [e["kind"] for e in got] == ["run.start", "memory.read"]
+    read = got[1]
+    assert read["store"]["kind"] == "claude_memory" and read["op"] == "file_load"
+    assert read["scope"] == {"user_id": {"v": ACC_A, "h": HASHER.native(ACC_A)}}
+    assert blocked(read) == {"MEMORY.md#index": "unknown_owner"}  # there before the hook: not known
+    assert "ana@example.com" not in json.dumps(got)  # the email is never read
+
+
+def test_another_accounts_sections_are_flagged_on_load_and_on_read(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    start_in(cwd)
+    write(mem / "MEMORY.md", "# Index\n- [work](work.md)\n")
+    write(mem / "work.md", "# Clients\nAcme renewal is in March.\n")
+    tool(cwd, mem / "MEMORY.md", "Edit")
+    tool(cwd, mem / "work.md", "Write")
+    writes = events(hook_fake, "memory.write")
+    assert [(e["scope"]["user_id"]["v"], [o["event"] for o in e["outputs"]]) for e in writes] == [
+        (ACC_A, ["UPDATE"]),
+        (ACC_A, ["ADD"]),
+    ]
+    hook_fake.events.clear()
+    sign_in(tmp_path, ACC_B)  # another account on the same machine and project
+    start_in(cwd, sid="2" * 8)
+    tool(cwd, mem / "work.md", "Read", sid="2" * 8)
+    tool(cwd, tmp_path / "elsewhere.md", "Read", sid="2" * 8)  # not a memory file: nothing
+    reads = events(hook_fake, "memory.read")
+    valid(events(hook_fake))
+    assert [blocked(e) for e in reads] == [{"MEMORY.md#index": "rule"}, {"work.md#clients": "rule"}]
+    assert all(e["scope"]["user_id"]["v"] == ACC_B for e in reads)
+    assert all(r["blocked"]["mode"] == "detect" for e in reads for r in e["results"])
+
+
+def test_an_api_key_login_has_no_owner_and_gets_no_verdicts(tmp_path, hook_fake):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, None)
+    start_in(cwd)
+    write(mem / "MEMORY.md", "# Index\nx\n")
+    tool(cwd, mem / "MEMORY.md", "Edit")
+    read, write_ = events(hook_fake, "memory.read")[0], events(hook_fake, "memory.write")[0]
+    assert read["scope"] == {} and write_["scope"] == {} and blocked(read) == {"MEMORY.md#index": None}
+
+
+def test_nothing_is_sent_when_auto_memory_is_off_or_has_moved(tmp_path, hook_fake, monkeypatch):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY", "1")
+    start_in(cwd)
+    assert events(hook_fake, "memory.read") == []
+    monkeypatch.delenv("CLAUDE_CODE_DISABLE_AUTO_MEMORY")
+    other = tmp_path / "claude-config" / "projects" / "-moved" / "memory"
+    other.mkdir(parents=True)
+    payload = {"session_id": SID, "cwd": str(cwd), "transcript_path": str(other.parent / f"{SID}.jsonl")}
+    hook("session-start", payload)  # the transcript's own memory folder is not the one predicted
+    assert events(hook_fake, "memory.read") == []
+
+
+def test_the_store_is_this_machine_and_directory(tmp_path, hook_fake, monkeypatch):
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah.socket, "gethostname", lambda: "Dev-Laptop")
+    start_in(cwd)
+    (read,) = events(hook_fake, "memory.read")
+    config = {"host": "Dev-Laptop", "path": os.path.realpath(mem)}
+    assert read["store"] == {
+        "kind": "claude_memory",
+        "ref": _storeref.store_ref("claude_memory", config, HASHER),
+    }
+
+
+def test_the_preinstall_owner_is_one_function(tmp_path, hook_fake, monkeypatch):
+    """Ask f8f0ef1e may change who owns sections found at install: only preinstall_owner changes."""
+    cwd, mem = project(tmp_path)
+    write(mem / "MEMORY.md", "# Index\n")
+    sign_in(tmp_path, ACC_A)
+    monkeypatch.setattr(ah, "preinstall_owner", lambda account: account)
+    start_in(cwd)
+    assert blocked(events(hook_fake, "memory.read")[0]) == {"MEMORY.md#index": None}
