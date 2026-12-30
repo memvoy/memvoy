@@ -1,0 +1,21 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000011",
+  "finding_kind": "access_blocked",
+  "status": "open",
+  "severity": "low",
+  "refs": [
+    {
+      "type": "seq",
+      "seq": 8121
+    },
+    {
+      "type": "agent",
+      "id": "01JF6A00000000000000000001"
+    },
+    {
+      "type": "access_rule",
+      "id": "01JF9R00000000000000000001"
+    }
+  ]
+}
