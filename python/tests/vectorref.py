@@ -1564,6 +1564,227 @@ def gen_plan_hash() -> dict:
     }
 
 
+# --- PP7 redact.residual (ledger/redact.residual.json $comment) -------------------------
+
+RESIDUAL_READ_KEYS = (
+    "ts",
+    "agent",
+    "agent_source",
+    "run",
+    "read_id",
+    "store",
+    "op",
+    "reader",
+    "top_k",
+    "reranked",
+)
+RESIDUAL_RESULT_KEYS = ("native_id", "content_hash", "rank", "score", "score_details", "blocked")
+RESIDUAL_WRITE_KEYS = ("ts", "agent", "agent_source", "run", "store", "op", "status", "model")
+RESIDUAL_OUTPUT_KEYS = ("native_id", "event", "content_hash", "fps", "attr", "native_version_ref", "labels")
+
+
+def residual(entry: dict, command_id: str, erased: list[str]) -> bytes | None:
+    """R(E, C, X): the redact.residual of entry E under redact command C with erased refs X, or None."""
+    x = set(erased)
+    p = entry["payload"]
+    if entry["kind"] == "redact.residual":
+        of = p["of"]
+        body = p["read"] if of["kind"] == "memory.read" else p["write"]
+        replaces = {"seq": entry["seq"], "payload_hash": entry["payload_hash"]}
+    else:
+        of = {"seq": entry["seq"], "kind": entry["kind"], "payload_hash": entry["payload_hash"]}
+        body, replaces = p, None
+    read = of["kind"] == "memory.read"
+    if not read and body.get("status") != "ok":
+        return None
+    keys, list_key, item_keys = (
+        (RESIDUAL_READ_KEYS, "results", RESIDUAL_RESULT_KEYS)
+        if read
+        else (RESIDUAL_WRITE_KEYS, "outputs", RESIDUAL_OUTPUT_KEYS)
+    )
+    out = {k: body[k] for k in keys if k in body}
+    if "scope" in body and not x & set(body["scope"].values()):
+        out["scope"] = body["scope"]
+    if "run" in out and out["run"]["ref"] in x:
+        del out["run"]
+    items = [
+        {k: it[k] for k in item_keys if k in it} for it in body.get(list_key, []) if it["native_id"] not in x
+    ]
+    if not items:
+        return None
+    out[list_key] = items
+    res = {"kind": "redact.residual", "of": of, "command_id": command_id, "read" if read else "write": out}
+    if replaces:
+        res["replaces"] = replaces
+    raw = jcs(res)
+    assert not any(r.encode() in raw for r in x), "residual leaks an erased ref"
+    return raw
+
+
+def gen_residual() -> dict:
+    store = {"kind": "mem0", "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"}
+    kh = ["k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk", "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"]
+    alice, bob, agent = (
+        "01JF5NA0A1B2C3D4E5F6G7H8J9",
+        "01JF5NB0A1B2C3D4E5F6G7H8J9",
+        "01JF5NC0A1B2C3D4E5F6G7H8J9",
+    )
+    rec_a, rec_a2, rec_b, rec_c = (
+        "01JF5RA0A1B2C3D4E5F6G7H8J9",
+        "01JF5RA1A1B2C3D4E5F6G7H8J9",
+        "01JF5RB0A1B2C3D4E5F6G7H8J9",
+        "01JF5RC0A1B2C3D4E5F6G7H8J9",
+    )
+    run_a, run_x = "01JF5NR0A1B2C3D4E5F6G7H8J9", "01JF5NR1A1B2C3D4E5F6G7H8J9"
+    mem_a, ver_a = "01JF5M0A1B2C3D4E5F6G7H8J9K", "01JF5V0A1B2C3D4E5F6G7H8J9K"
+    cmd1, cmd2 = "01JF6C0A1B2C3D4E5F6G7H8J9K", "01JF6C1A1B2C3D4E5F6G7H8J9K"
+    blocked = {"rule_id": "owner", "mode": "detect", "cause": "rule"}
+    x_alice = [rec_a, rec_a2, mem_a, ver_a, alice, run_a]  # her records, memory, version, user id and run id
+    read = {
+        "seq": 41,
+        "kind": "memory.read",
+        "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+        "ts": "2026-12-12T16:40:02.01833Z",
+        "agent": "coding",
+        "agent_source": "token",
+        "op_id": "01JF5P0A1B2C3D4E5F6G7H8J9K",
+        "run": {"ref": run_x, "link_source": "explicit"},
+        "store": store,
+        "op": "search",
+        "scope": {"user_id": bob, "agent_id": agent},
+        "query_hash": kh[1],
+        "filters_hash": kh[0],
+        "top_k": 5,
+        "reranked": True,
+        "reader": "agent",
+        "page": {"index": 0, "count": 2},
+        "total_results": 6,
+        "results": [
+            {
+                "native_id": rec_b,
+                "content_hash": kh[0],
+                "rank": 1,
+                "score": 0.83,
+                "score_details": {"vector": 0.79, "rerank": 0.9},
+            },
+            {"native_id": rec_a, "content_hash": kh[1], "rank": 2, "score": 0.71, "blocked": blocked},
+            {"native_id": rec_c, "rank": 3, "score": 0.5, "blocked": dict(blocked, mode="enforce")},
+        ],
+    }
+    in_alice = dict(read, seq=43, scope={"user_id": alice}, run={"ref": run_a, "link_source": "otel"})
+    in_alice.pop("page")
+    in_alice.pop("total_results")
+    in_alice.pop("op_id")
+    write = {
+        "seq": 52,
+        "kind": "memory.write",
+        "ts": "2026-12-12T16:41:00Z",
+        "agent": "support",
+        "op_id": "01JF5P1A1B2C3D4E5F6G7H8J9K",
+        "run": {"ref": run_x, "link_source": "otel"},
+        "store": store,
+        "op": "add",
+        "scope": {"agent_id": agent},
+        "inputs": [{"role": "user", "hash": kh[1], "len": 212, "fps": ["k1:E_WrfB_ARGje5ywTzenRrA"]}],
+        "sources": [{"kind": "user_message", "ref": "01A68YET1AEBGE4KN20G4FZMM2", "resolver": "acme-chat"}],
+        "outputs": [
+            {
+                "native_id": rec_a2,
+                "event": "ADD",
+                "content_hash": kh[1],
+                "fps": ["k1:Pe5GOz7xaCeAKw9Y6-WiPQ"],
+            },
+            {
+                "native_id": rec_b,
+                "event": "UPDATE",
+                "content_hash": kh[0],
+                "fps": ["k1:E_WrfB_ARGje5ywTzenRrA"],
+                "attr": {"key_hash": kh[0], "value_hash": kh[1]},
+                "native_version_ref": "v7",
+                "labels": [{"category": "health", "confidence": "low"}],
+            },
+        ],
+        "model": {"llm": "ollama/qwen2.5:3b", "embedder": "ollama/nomic-embed-text"},
+        "meta_keys": ["category"],
+        "status": "ok",
+    }
+    failed = dict(write, seq=53, status="error", error_class="timeout")
+    failed.pop("outputs")
+
+    def h(n: int) -> str:  # stands in for the entry's (salted) payload hash
+        return sha256(b"residual-vector-%d" % n).hex()
+
+    cases = []
+
+    def case(name, entry, command_id, erased):
+        r = residual(entry, command_id, erased)
+        cases.append(
+            {
+                "name": name,
+                "entry": entry,
+                "command_id": command_id,
+                "erased": erased,
+                "residual": None if r is None else r.decode(),
+            }
+        )
+        return r
+
+    e1 = {"seq": 41, "kind": "memory.read", "payload_hash": h(1), "payload": read}
+    r1 = case(
+        "read in bob's scope: alice's result goes, bob's and carol's stay with their verdicts, scope kept",
+        e1,
+        cmd1,
+        x_alice,
+    )
+    case(
+        "read in alice's scope by her run: scope and run go",
+        {"seq": 43, "kind": "memory.read", "payload_hash": h(2), "payload": in_alice},
+        cmd1,
+        x_alice,
+    )
+    case(
+        "write: alice's output goes; inputs, sources and meta_keys go; scope kept",
+        {"seq": 52, "kind": "memory.write", "payload_hash": h(3), "payload": write},
+        cmd1,
+        x_alice,
+    )
+    case(
+        "failed write: no residual",
+        {"seq": 53, "kind": "memory.write", "payload_hash": h(4), "payload": failed},
+        cmd1,
+        x_alice,
+    )
+    case(
+        "read whose every result is erased: no residual",
+        {
+            "seq": 41,
+            "kind": "memory.read",
+            "payload_hash": h(1),
+            "payload": dict(read, results=[read["results"][1]]),
+        },
+        cmd1,
+        x_alice,
+    )
+    case(
+        "the first residual redacted again (carol erased): of unchanged, replaces names it",
+        {"seq": 97, "kind": "redact.residual", "payload_hash": h(5), "payload": json.loads(r1)},
+        cmd2,
+        [rec_c],
+    )
+    case(
+        "the first residual redacted again (bob erased, his user id unused): scope goes too",
+        {"seq": 97, "kind": "redact.residual", "payload_hash": h(5), "payload": json.loads(r1)},
+        cmd2,
+        [rec_b, bob],
+    )
+    return {
+        "description": "redact.residual (ledger/redact.residual.json $comment): residual = R(entry, command_id, erased), "
+        "the JCS bytes as a string, or null for no residual. payload_hash values stand in for the entries' salted "
+        "payload hashes: the rule copies them, it does not compute them.",
+        "cases": cases,
+    }
+
+
 GROUPS = {
     "jcs": gen_jcs,
     "keys": gen_keys,
@@ -1575,6 +1796,7 @@ GROUPS = {
     "store_ref": gen_store_ref,
     "sections": gen_sections,
     "plan_hash": gen_plan_hash,
+    "residual": gen_residual,
 }
 
 

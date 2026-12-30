@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://github.com/memvoy/memvoy/schemas/v2/ledger/redact.residual.json",
   "title": "redact.residual (PP7, DECISIONS 2026-12-30 ask 725319c6 B): written only by the server producer (the redact job, memvoy-redact), in the same transaction as, and just before, the ledger.redact of a memory.read or memory.write payload that also named memories outside the erasure; holds that payload minus the erased person's parts, so a projection rebuild or a restore keeps the other people's rows",
-  "$comment": "of names the redacted entry (its seq, kind and payload hash); command_id is the redact command whose ledger.redact follows. read (of.kind memory.read) keeps only the results whose native_id is outside the erasure, without their blocked verdict (a redacted read's verdicts are cleared), and drops scope, query_hash, filters_hash, total_results, page and op_id (subject-derived or about the erased results). write (of.kind memory.write) keeps only the outputs whose native_id is outside the erasure, and drops scope, inputs, sources and meta_keys (the request's own content, which may be the erased person's). Attribution (agent, agent_source, run) and ts are kept: the projector applies the residual as the original entry, at of.seq and that entry's at. replaces: a later erasure of another person still named here redacts this residual and writes a new one from it (of unchanged). Not a ledger.* kind, so a later erasure can redact it like any payload. No text, no native values: ids, keyed hashes and labels only, as in the original.",
+  "$comment": "The residual R(E, C, X) is deterministic (golden vectors: testdata/vectors/residual). E is the redacted entry (its seq, kind, payload_hash and ledgered payload P), C the redact command id, and X the refs the redaction erases (the erased records' native ids, the erased memories' and versions' ids, and the subject scope values no remaining memory uses). If E is a redact.residual (a residual redacted again): of = P.of, replaces = {seq: E.seq, payload_hash: E.payload_hash}, B = P.read or P.write, K = of.kind. Otherwise of = {seq: E.seq, kind: E.kind, payload_hash: E.payload_hash}, B = P, K = E.kind. K memory.read: body = the keys ts, agent, agent_source, run, read_id, store, op, reader, top_k, reranked of B that are present; scope as in B when present and none of its values is in X (else absent); results = B's results, in order, whose native_id is not in X, each cut to native_id, content_hash, rank, score, score_details, blocked. K memory.write: no residual unless B.status is ok; body = the keys ts, agent, agent_source, run, store, op, status, model of B that are present; scope as for a read; outputs = B's outputs, in order, whose native_id is not in X, each cut to native_id, event, content_hash, fps, attr, native_version_ref, labels. Both: run is left out when run.ref is in X; no residual when no result or output is left. Every other field is dropped (query_hash, filters_hash, total_results, page, op_id; a write's inputs, sources and meta_keys, which may be the erased person's). The residual is JCS({kind: redact.residual, of, command_id: C, replaces when set, read or write: body}); the writer fails closed if any ref in X still appears in it. Recomputing without X (while P is still readable: an anchored segment, an export from before the redaction): take X' = the native ids of B's results or outputs missing from the residual, plus B's scope values when B has a scope and the residual none, plus B's run.ref when B has a run and the residual none; the residual must equal R(E, C, X') byte for byte. Structure (checkable always): (1) the entry at of.seq has kind of.kind and payload_hash of.payload_hash; (2) the next entry is a ledger.redact with the same command_id whose payload_hash_redacted is replaces.payload_hash when replaces is set, else of.payload_hash; (3) replaces, when set, names the entry at replaces.seq, a redact.residual with the same of and payload_hash replaces.payload_hash; (4) at most one unredacted residual per of.seq. The projector applies the body as the original entry, at of.seq and that entry's at. Not a ledger.* kind, so a later erasure redacts it like any payload. No text, no native values: ids, keyed hashes and labels only, as in the original.",
   "type": "object",
   "properties": {
     "kind": {
@@ -35,7 +35,20 @@
       "$ref": "../defs.json#/$defs/ulid"
     },
     "replaces": {
-      "$ref": "../defs.json#/$defs/sha256_hex"
+      "type": "object",
+      "properties": {
+        "seq": {
+          "$ref": "../defs.json#/$defs/uint53"
+        },
+        "payload_hash": {
+          "$ref": "../defs.json#/$defs/sha256_hex"
+        }
+      },
+      "required": [
+        "seq",
+        "payload_hash"
+      ],
+      "additionalProperties": false
     },
     "read": {
       "type": "object",
@@ -57,6 +70,9 @@
         },
         "store": {
           "$ref": "../defs.json#/$defs/store"
+        },
+        "scope": {
+          "$ref": "../defs.json#/$defs/ledger_scope"
         },
         "op": {
           "enum": [
@@ -112,6 +128,55 @@
                 "additionalProperties": {
                   "$ref": "../defs.json#/$defs/bounded_number"
                 }
+              },
+              "blocked": {
+                "description": "Enforce mode (F2): the SDK guard's verdict on this result. mode enforce: dropped before the agent saw it (still recorded); detect: would have been dropped. rule_id: owner (built-in), a built-in category rule (credential, payment_card, gov_id; health and finance, which only ever detect) or the rule's ULID, the rule that applied. cause: rule (the result matched it), unknown_owner (the owner could not be determined: fail closed), key_unknown (the SDK's key id is not among the rule's targets: fail closed), scan_incomplete (a category rule could not scan all of the result's text, past the read-time cap or on a detector error: fail closed). When several rules apply, the one recorded is enforce before detect, then the lowest rule_id in byte order (ULIDs, then credential, finance, gov_id, health, owner, payment_card).",
+                "type": "object",
+                "properties": {
+                  "rule_id": {
+                    "$ref": "../defs.json#/$defs/rule_id"
+                  },
+                  "mode": {
+                    "enum": [
+                      "detect",
+                      "enforce"
+                    ]
+                  },
+                  "cause": {
+                    "enum": [
+                      "rule",
+                      "unknown_owner",
+                      "key_unknown",
+                      "scan_incomplete"
+                    ]
+                  }
+                },
+                "required": [
+                  "rule_id",
+                  "mode",
+                  "cause"
+                ],
+                "if": {
+                  "properties": {
+                    "rule_id": {
+                      "enum": [
+                        "health",
+                        "finance"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "rule_id"
+                  ]
+                },
+                "then": {
+                  "properties": {
+                    "mode": {
+                      "const": "detect"
+                    }
+                  }
+                },
+                "additionalProperties": false
               }
             },
             "required": [
@@ -154,6 +219,9 @@
         },
         "store": {
           "$ref": "../defs.json#/$defs/store"
+        },
+        "scope": {
+          "$ref": "../defs.json#/$defs/ledger_scope"
         },
         "op": {
           "enum": [

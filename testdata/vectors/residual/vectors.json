@@ -1,0 +1,514 @@
+{
+ "description": "redact.residual (ledger/redact.residual.json $comment): residual = R(entry, command_id, erased), the JCS bytes as a string, or null for no residual. payload_hash values stand in for the entries' salted payload hashes: the rule copies them, it does not compute them.",
+ "cases": [
+  {
+   "name": "read in bob's scope: alice's result goes, bob's and carol's stay with their verdicts, scope kept",
+   "entry": {
+    "seq": 41,
+    "kind": "memory.read",
+    "payload_hash": "dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d",
+    "payload": {
+     "seq": 41,
+     "kind": "memory.read",
+     "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+     "ts": "2026-12-12T16:40:02.01833Z",
+     "agent": "coding",
+     "agent_source": "token",
+     "op_id": "01JF5P0A1B2C3D4E5F6G7H8J9K",
+     "run": {
+      "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9",
+      "link_source": "explicit"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "search",
+     "scope": {
+      "user_id": "01JF5NB0A1B2C3D4E5F6G7H8J9",
+      "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9"
+     },
+     "query_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+     "filters_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+     "top_k": 5,
+     "reranked": true,
+     "reader": "agent",
+     "page": {
+      "index": 0,
+      "count": 2
+     },
+     "total_results": 6,
+     "results": [
+      {
+       "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+       "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+       "rank": 1,
+       "score": 0.83,
+       "score_details": {
+        "vector": 0.79,
+        "rerank": 0.9
+       }
+      },
+      {
+       "native_id": "01JF5RA0A1B2C3D4E5F6G7H8J9",
+       "content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "rank": 2,
+       "score": 0.71,
+       "blocked": {
+        "rule_id": "owner",
+        "mode": "detect",
+        "cause": "rule"
+       }
+      },
+      {
+       "native_id": "01JF5RC0A1B2C3D4E5F6G7H8J9",
+       "rank": 3,
+       "score": 0.5,
+       "blocked": {
+        "rule_id": "owner",
+        "mode": "enforce",
+        "cause": "rule"
+       }
+      }
+     ]
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA0A1B2C3D4E5F6G7H8J9",
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K",
+    "01JF5NA0A1B2C3D4E5F6G7H8J9",
+    "01JF5NR0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": "{\"command_id\":\"01JF6C0A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.read\",\"payload_hash\":\"dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d\",\"seq\":41},\"read\":{\"agent\":\"coding\",\"agent_source\":\"token\",\"op\":\"search\",\"read_id\":\"01JF5RD0A1B2C3D4E5F6G7H8J9\",\"reader\":\"agent\",\"reranked\":true,\"results\":[{\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"rank\":1,\"score\":0.83,\"score_details\":{\"rerank\":0.9,\"vector\":0.79}},{\"blocked\":{\"cause\":\"rule\",\"mode\":\"enforce\",\"rule_id\":\"owner\"},\"native_id\":\"01JF5RC0A1B2C3D4E5F6G7H8J9\",\"rank\":3,\"score\":0.5}],\"run\":{\"link_source\":\"explicit\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"scope\":{\"agent_id\":\"01JF5NC0A1B2C3D4E5F6G7H8J9\",\"user_id\":\"01JF5NB0A1B2C3D4E5F6G7H8J9\"},\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"top_k\":5,\"ts\":\"2026-12-12T16:40:02.01833Z\"}}"
+  },
+  {
+   "name": "read in alice's scope by her run: scope and run go",
+   "entry": {
+    "seq": 43,
+    "kind": "memory.read",
+    "payload_hash": "0921071e4c3199e8300c3a27fd32b7bc311b5040af01a918a00c9bfbeb5c4a47",
+    "payload": {
+     "seq": 43,
+     "kind": "memory.read",
+     "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+     "ts": "2026-12-12T16:40:02.01833Z",
+     "agent": "coding",
+     "agent_source": "token",
+     "run": {
+      "ref": "01JF5NR0A1B2C3D4E5F6G7H8J9",
+      "link_source": "otel"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "search",
+     "scope": {
+      "user_id": "01JF5NA0A1B2C3D4E5F6G7H8J9"
+     },
+     "query_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+     "filters_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+     "top_k": 5,
+     "reranked": true,
+     "reader": "agent",
+     "results": [
+      {
+       "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+       "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+       "rank": 1,
+       "score": 0.83,
+       "score_details": {
+        "vector": 0.79,
+        "rerank": 0.9
+       }
+      },
+      {
+       "native_id": "01JF5RA0A1B2C3D4E5F6G7H8J9",
+       "content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "rank": 2,
+       "score": 0.71,
+       "blocked": {
+        "rule_id": "owner",
+        "mode": "detect",
+        "cause": "rule"
+       }
+      },
+      {
+       "native_id": "01JF5RC0A1B2C3D4E5F6G7H8J9",
+       "rank": 3,
+       "score": 0.5,
+       "blocked": {
+        "rule_id": "owner",
+        "mode": "enforce",
+        "cause": "rule"
+       }
+      }
+     ]
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA0A1B2C3D4E5F6G7H8J9",
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K",
+    "01JF5NA0A1B2C3D4E5F6G7H8J9",
+    "01JF5NR0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": "{\"command_id\":\"01JF6C0A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.read\",\"payload_hash\":\"0921071e4c3199e8300c3a27fd32b7bc311b5040af01a918a00c9bfbeb5c4a47\",\"seq\":43},\"read\":{\"agent\":\"coding\",\"agent_source\":\"token\",\"op\":\"search\",\"read_id\":\"01JF5RD0A1B2C3D4E5F6G7H8J9\",\"reader\":\"agent\",\"reranked\":true,\"results\":[{\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"rank\":1,\"score\":0.83,\"score_details\":{\"rerank\":0.9,\"vector\":0.79}},{\"blocked\":{\"cause\":\"rule\",\"mode\":\"enforce\",\"rule_id\":\"owner\"},\"native_id\":\"01JF5RC0A1B2C3D4E5F6G7H8J9\",\"rank\":3,\"score\":0.5}],\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"top_k\":5,\"ts\":\"2026-12-12T16:40:02.01833Z\"}}"
+  },
+  {
+   "name": "write: alice's output goes; inputs, sources and meta_keys go; scope kept",
+   "entry": {
+    "seq": 52,
+    "kind": "memory.write",
+    "payload_hash": "64b5dadcfc10814f3e1a153436de3083dec2dacbb631757eaeda1face296a65a",
+    "payload": {
+     "seq": 52,
+     "kind": "memory.write",
+     "ts": "2026-12-12T16:41:00Z",
+     "agent": "support",
+     "op_id": "01JF5P1A1B2C3D4E5F6G7H8J9K",
+     "run": {
+      "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9",
+      "link_source": "otel"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "add",
+     "scope": {
+      "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9"
+     },
+     "inputs": [
+      {
+       "role": "user",
+       "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "len": 212,
+       "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+       ]
+      }
+     ],
+     "sources": [
+      {
+       "kind": "user_message",
+       "ref": "01A68YET1AEBGE4KN20G4FZMM2",
+       "resolver": "acme-chat"
+      }
+     ],
+     "outputs": [
+      {
+       "native_id": "01JF5RA1A1B2C3D4E5F6G7H8J9",
+       "event": "ADD",
+       "content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "fps": [
+        "k1:Pe5GOz7xaCeAKw9Y6-WiPQ"
+       ]
+      },
+      {
+       "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+       "event": "UPDATE",
+       "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+       "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+       ],
+       "attr": {
+        "key_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+        "value_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw"
+       },
+       "native_version_ref": "v7",
+       "labels": [
+        {
+         "category": "health",
+         "confidence": "low"
+        }
+       ]
+      }
+     ],
+     "model": {
+      "llm": "ollama/qwen2.5:3b",
+      "embedder": "ollama/nomic-embed-text"
+     },
+     "meta_keys": [
+      "category"
+     ],
+     "status": "ok"
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA0A1B2C3D4E5F6G7H8J9",
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K",
+    "01JF5NA0A1B2C3D4E5F6G7H8J9",
+    "01JF5NR0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": "{\"command_id\":\"01JF6C0A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.write\",\"payload_hash\":\"64b5dadcfc10814f3e1a153436de3083dec2dacbb631757eaeda1face296a65a\",\"seq\":52},\"write\":{\"agent\":\"support\",\"model\":{\"embedder\":\"ollama/nomic-embed-text\",\"llm\":\"ollama/qwen2.5:3b\"},\"op\":\"add\",\"outputs\":[{\"attr\":{\"key_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"value_hash\":\"k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw\"},\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"event\":\"UPDATE\",\"fps\":[\"k1:E_WrfB_ARGje5ywTzenRrA\"],\"labels\":[{\"category\":\"health\",\"confidence\":\"low\"}],\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"native_version_ref\":\"v7\"}],\"run\":{\"link_source\":\"otel\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"scope\":{\"agent_id\":\"01JF5NC0A1B2C3D4E5F6G7H8J9\"},\"status\":\"ok\",\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"ts\":\"2026-12-12T16:41:00Z\"}}"
+  },
+  {
+   "name": "failed write: no residual",
+   "entry": {
+    "seq": 53,
+    "kind": "memory.write",
+    "payload_hash": "38918057fc75490a11a55ad8b4b61abe02513866d8bc10b5dc229813e4ad8961",
+    "payload": {
+     "seq": 53,
+     "kind": "memory.write",
+     "ts": "2026-12-12T16:41:00Z",
+     "agent": "support",
+     "op_id": "01JF5P1A1B2C3D4E5F6G7H8J9K",
+     "run": {
+      "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9",
+      "link_source": "otel"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "add",
+     "scope": {
+      "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9"
+     },
+     "inputs": [
+      {
+       "role": "user",
+       "hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "len": 212,
+       "fps": [
+        "k1:E_WrfB_ARGje5ywTzenRrA"
+       ]
+      }
+     ],
+     "sources": [
+      {
+       "kind": "user_message",
+       "ref": "01A68YET1AEBGE4KN20G4FZMM2",
+       "resolver": "acme-chat"
+      }
+     ],
+     "model": {
+      "llm": "ollama/qwen2.5:3b",
+      "embedder": "ollama/nomic-embed-text"
+     },
+     "meta_keys": [
+      "category"
+     ],
+     "status": "error",
+     "error_class": "timeout"
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA0A1B2C3D4E5F6G7H8J9",
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K",
+    "01JF5NA0A1B2C3D4E5F6G7H8J9",
+    "01JF5NR0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": null
+  },
+  {
+   "name": "read whose every result is erased: no residual",
+   "entry": {
+    "seq": 41,
+    "kind": "memory.read",
+    "payload_hash": "dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d",
+    "payload": {
+     "seq": 41,
+     "kind": "memory.read",
+     "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+     "ts": "2026-12-12T16:40:02.01833Z",
+     "agent": "coding",
+     "agent_source": "token",
+     "op_id": "01JF5P0A1B2C3D4E5F6G7H8J9K",
+     "run": {
+      "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9",
+      "link_source": "explicit"
+     },
+     "store": {
+      "kind": "mem0",
+      "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+     },
+     "op": "search",
+     "scope": {
+      "user_id": "01JF5NB0A1B2C3D4E5F6G7H8J9",
+      "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9"
+     },
+     "query_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+     "filters_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+     "top_k": 5,
+     "reranked": true,
+     "reader": "agent",
+     "page": {
+      "index": 0,
+      "count": 2
+     },
+     "total_results": 6,
+     "results": [
+      {
+       "native_id": "01JF5RA0A1B2C3D4E5F6G7H8J9",
+       "content_hash": "k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw",
+       "rank": 2,
+       "score": 0.71,
+       "blocked": {
+        "rule_id": "owner",
+        "mode": "detect",
+        "cause": "rule"
+       }
+      }
+     ]
+    }
+   },
+   "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RA0A1B2C3D4E5F6G7H8J9",
+    "01JF5RA1A1B2C3D4E5F6G7H8J9",
+    "01JF5M0A1B2C3D4E5F6G7H8J9K",
+    "01JF5V0A1B2C3D4E5F6G7H8J9K",
+    "01JF5NA0A1B2C3D4E5F6G7H8J9",
+    "01JF5NR0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": null
+  },
+  {
+   "name": "the first residual redacted again (carol erased): of unchanged, replaces names it",
+   "entry": {
+    "seq": 97,
+    "kind": "redact.residual",
+    "payload_hash": "54de20061a97a87db3de035b83e6c5430e17dfc01863ff80c468c43f647596ca",
+    "payload": {
+     "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+     "kind": "redact.residual",
+     "of": {
+      "kind": "memory.read",
+      "payload_hash": "dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d",
+      "seq": 41
+     },
+     "read": {
+      "agent": "coding",
+      "agent_source": "token",
+      "op": "search",
+      "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+      "reader": "agent",
+      "reranked": true,
+      "results": [
+       {
+        "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+        "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+        "rank": 1,
+        "score": 0.83,
+        "score_details": {
+         "rerank": 0.9,
+         "vector": 0.79
+        }
+       },
+       {
+        "blocked": {
+         "cause": "rule",
+         "mode": "enforce",
+         "rule_id": "owner"
+        },
+        "native_id": "01JF5RC0A1B2C3D4E5F6G7H8J9",
+        "rank": 3,
+        "score": 0.5
+       }
+      ],
+      "run": {
+       "link_source": "explicit",
+       "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9"
+      },
+      "scope": {
+       "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9",
+       "user_id": "01JF5NB0A1B2C3D4E5F6G7H8J9"
+      },
+      "store": {
+       "kind": "mem0",
+       "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "top_k": 5,
+      "ts": "2026-12-12T16:40:02.01833Z"
+     }
+    }
+   },
+   "command_id": "01JF6C1A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RC0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": "{\"command_id\":\"01JF6C1A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.read\",\"payload_hash\":\"dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d\",\"seq\":41},\"read\":{\"agent\":\"coding\",\"agent_source\":\"token\",\"op\":\"search\",\"read_id\":\"01JF5RD0A1B2C3D4E5F6G7H8J9\",\"reader\":\"agent\",\"reranked\":true,\"results\":[{\"content_hash\":\"k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk\",\"native_id\":\"01JF5RB0A1B2C3D4E5F6G7H8J9\",\"rank\":1,\"score\":0.83,\"score_details\":{\"rerank\":0.9,\"vector\":0.79}}],\"run\":{\"link_source\":\"explicit\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"scope\":{\"agent_id\":\"01JF5NC0A1B2C3D4E5F6G7H8J9\",\"user_id\":\"01JF5NB0A1B2C3D4E5F6G7H8J9\"},\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"top_k\":5,\"ts\":\"2026-12-12T16:40:02.01833Z\"},\"replaces\":{\"payload_hash\":\"54de20061a97a87db3de035b83e6c5430e17dfc01863ff80c468c43f647596ca\",\"seq\":97}}"
+  },
+  {
+   "name": "the first residual redacted again (bob erased, his user id unused): scope goes too",
+   "entry": {
+    "seq": 97,
+    "kind": "redact.residual",
+    "payload_hash": "54de20061a97a87db3de035b83e6c5430e17dfc01863ff80c468c43f647596ca",
+    "payload": {
+     "command_id": "01JF6C0A1B2C3D4E5F6G7H8J9K",
+     "kind": "redact.residual",
+     "of": {
+      "kind": "memory.read",
+      "payload_hash": "dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d",
+      "seq": 41
+     },
+     "read": {
+      "agent": "coding",
+      "agent_source": "token",
+      "op": "search",
+      "read_id": "01JF5RD0A1B2C3D4E5F6G7H8J9",
+      "reader": "agent",
+      "reranked": true,
+      "results": [
+       {
+        "content_hash": "k1:yg3yyVqhRMHQ_y_zyPln_cHenvDEEgs3JkFnAbUZ1hk",
+        "native_id": "01JF5RB0A1B2C3D4E5F6G7H8J9",
+        "rank": 1,
+        "score": 0.83,
+        "score_details": {
+         "rerank": 0.9,
+         "vector": 0.79
+        }
+       },
+       {
+        "blocked": {
+         "cause": "rule",
+         "mode": "enforce",
+         "rule_id": "owner"
+        },
+        "native_id": "01JF5RC0A1B2C3D4E5F6G7H8J9",
+        "rank": 3,
+        "score": 0.5
+       }
+      ],
+      "run": {
+       "link_source": "explicit",
+       "ref": "01JF5NR1A1B2C3D4E5F6G7H8J9"
+      },
+      "scope": {
+       "agent_id": "01JF5NC0A1B2C3D4E5F6G7H8J9",
+       "user_id": "01JF5NB0A1B2C3D4E5F6G7H8J9"
+      },
+      "store": {
+       "kind": "mem0",
+       "ref": "pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories"
+      },
+      "top_k": 5,
+      "ts": "2026-12-12T16:40:02.01833Z"
+     }
+    }
+   },
+   "command_id": "01JF6C1A1B2C3D4E5F6G7H8J9K",
+   "erased": [
+    "01JF5RB0A1B2C3D4E5F6G7H8J9",
+    "01JF5NB0A1B2C3D4E5F6G7H8J9"
+   ],
+   "residual": "{\"command_id\":\"01JF6C1A1B2C3D4E5F6G7H8J9K\",\"kind\":\"redact.residual\",\"of\":{\"kind\":\"memory.read\",\"payload_hash\":\"dc0fa5f21be110168de8d47f024cb6dddc75c4ff3039b906d404bff755ac084d\",\"seq\":41},\"read\":{\"agent\":\"coding\",\"agent_source\":\"token\",\"op\":\"search\",\"read_id\":\"01JF5RD0A1B2C3D4E5F6G7H8J9\",\"reader\":\"agent\",\"reranked\":true,\"results\":[{\"blocked\":{\"cause\":\"rule\",\"mode\":\"enforce\",\"rule_id\":\"owner\"},\"native_id\":\"01JF5RC0A1B2C3D4E5F6G7H8J9\",\"rank\":3,\"score\":0.5}],\"run\":{\"link_source\":\"explicit\",\"ref\":\"01JF5NR1A1B2C3D4E5F6G7H8J9\"},\"store\":{\"kind\":\"mem0\",\"ref\":\"pgvector:k1:qKb4Gg-mMsuqtSrwZ0mIo_ZVHsNgkz8BdHa3irkDCPw:memories\"},\"top_k\":5,\"ts\":\"2026-12-12T16:40:02.01833Z\"},\"replaces\":{\"payload_hash\":\"54de20061a97a87db3de035b83e6c5430e17dfc01863ff80c468c43f647596ca\",\"seq\":97}}"
+  }
+ ]
+}

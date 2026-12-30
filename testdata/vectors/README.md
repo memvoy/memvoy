@@ -18,6 +18,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 | `plan_hash/` | A plan's `plan_hash` from its `plan.create` chunks (one chunk; two chunks ledgered out of order) | Go, Python |
+| `residual/` | A `redact.residual` (PP7) from the redacted entry, the redact command and the erased refs: kept and dropped results, outputs, scope and run; no residual; a residual redacted again (`replaces`) | Go (`vectorcheck`, and the platform redact job), Python |
 
 ## Rules
 

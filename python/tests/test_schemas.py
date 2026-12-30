@@ -435,7 +435,7 @@ def test_schema_version_only_on_batch():
 SERVER_KINDS = ["producer.batch", "producer.close", "ledger.redact", "ledger.key_rotate", "ledger.restore"]
 SERVER_KINDS += ["ledger.archive"]
 SERVER_KINDS += ["finding.raise", "finding.retract", "finding.resolve"]
-SERVER_KINDS += ["redact.residual"]  # PP7: a redacted mixed read or write, minus the erased person (ask 725319c6 B)
+SERVER_KINDS += ["redact.residual"]  # PP7: a redacted mixed read or write, minus the erased person
 COMMAND_STATES = ("create", "approve", "sign", "step", "done", "fail", "cancel", "expire")
 SERVER_KINDS += [f"command.{k}" for k in COMMAND_STATES]  # the internal redact command only (PC-08)
 SERVER_KINDS += [f"plan.{k}" for k in ("create", "approve", "verify", "receipt", "cancel", "expire")]
