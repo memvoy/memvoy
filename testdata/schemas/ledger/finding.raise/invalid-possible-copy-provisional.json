@@ -1,0 +1,22 @@
+{
+  "kind": "finding.raise",
+  "finding_id": "01JF8F00000000000000000011",
+  "finding_kind": "possible_copy",
+  "status": "provisional",
+  "severity": "info",
+  "refs": [
+    {
+      "type": "seq",
+      "seq": 8201
+    },
+    {
+      "type": "agent",
+      "id": "01JF6A00000000000000000001"
+    },
+    {
+      "type": "store",
+      "id": "01JF8S00000000000000000001"
+    }
+  ],
+  "due_at": "2026-12-31T00:00:00Z"
+}
