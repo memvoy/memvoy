@@ -14,7 +14,7 @@ reproduces every vector and rejects every `must_reject` / `invalid_*` item.
 | `entry/` | Salted payload hash, entry hash, chain links, edge values (§7.2) | Go, Python |
 | `merkle/` | RFC 6962 root and compact range for tree sizes 0-33 (§7.5, PC-11) | Go (plus `x/mod/sumdb/tlog`), Python |
 | `note/` | C2SP checkpoint body signed as a C2SP signed note (Ed25519) (§7.5) | Go (`x/mod/sumdb/note`), Python |
-| `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects and git repos) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
+| `store_ref/` | `store.ref` natural key (Mem0 stores, hosted Mem0 projects, git repos and Claude Code auto memory) and the `MEMVOY_STORE_REF` override (§5.5) | Python (SDK and connectors) |
 | `sections/` | Markdown memory file sections, slugs and native ids (§9.3, file/git connector) | Python (`memvoy-hook` and the git connector) |
 | `signatures/` | Command signature (§14.2) and view-grant token (§12.2), with must-fail cases | Go, Python |
 | `plan_hash/` | A plan's `plan_hash` from its `plan.create` chunks (one chunk; two chunks ledgered out of order) | Go, Python |
@@ -136,6 +136,13 @@ endpoint `unparsed` (the SDK logs one fixed warning per process).
   `unparsed` and collection `unparsed` (never the default collection, which would merge every such
   project, of any org, into one store); `MEMVOY_STORE_REF` is the way out. The provider name
   `mem0_platform` is reserved for the hosted client: Mem0 OSS has no vector store of that name.
+- `claude_memory` (a Claude Code auto-memory directory, `memvoy-hook`; config `{host, path}`: the
+  machine's hostname and the directory's absolute path, symlinks already resolved by the hook): endpoint
+  `<host>:path:<path>`, the host normalized as the `host` purpose (one trailing dot dropped, ASCII A-Z
+  lowercased) and the path by `os.path.normpath`. The same directory path on two machines is two stores.
+  A host that is empty, holds `:` or `/`, or is not 1-253 printable ASCII characters, or a path that does
+  not start with `/`, gives `unparsed`. The collection is always `memory` (not git's `files`, so a
+  `files=<ref>` override for the repository never renames it).
 - Any other provider: `default`.
 - *Override* (`MEMVOY_STORE_REF`, `configure(store_ref=)`, `memvoy.store_ref(override=)`, and the same
   option in connector config; set it when the agent and the connector reach the database under different

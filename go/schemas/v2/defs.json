@@ -93,7 +93,7 @@
       "pattern": "^[A-Za-z0-9_.-]{1,64}$"
     },
     "reason_code": {"enum": ["incident", "user_request", "data_quality", "security", "test", "other"]},
-    "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages"]},
+    "store_kind": {"enum": ["mem0", "agentcore", "git", "langgraph", "graphiti", "mem0_entities", "mem0_history", "mem0_messages", "claude_memory"]},
     "store": {
       "description": "A memory store: its kind and natural key (ref). side_of: for a side copy of a store (mem0_entities, mem0_history, mem0_messages: Mem0's entity index, history and messages tables, which hold copies of a store's memories), the main store's ref. A side copy has its own ref, so it is its own store; side_of links it without parsing refs (they are opaque).",
       "type": "object",

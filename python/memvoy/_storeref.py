@@ -21,7 +21,7 @@ import re
 from collections.abc import Mapping
 
 from ._errors import HashInputError
-from ._keys import Hasher
+from ._keys import Hasher, normalize_host
 
 logger = logging.getLogger(__name__)
 
@@ -56,6 +56,9 @@ DEFAULT = "default"
 UNPARSED = "unparsed"
 MEM0_PLATFORM = "mem0_platform"  # hosted Mem0 (Mem0 Platform, `MemoryClient`)
 MEM0_PLATFORM_HOST = "https://api.mem0.ai"  # MemoryClient's default base URL
+CLAUDE_MEMORY = "claude_memory"  # a Claude Code auto-memory directory (memvoy-hook, ask e8578aae)
+CLAUDE_MEMORY_COLLECTION = "memory"  # not git's "files": a files= override names the repository only
+_HOSTNAME = re.compile(r"[\x21-\x7e]{1,253}")
 _HTTP_DEFAULT_PORTS = {"https": "443", "http": "80"}
 
 
@@ -355,6 +358,21 @@ def _mem0_platform_endpoint(config: object) -> str:
     return f"{_host(host)}:{_port(port) or default_port}"
 
 
+# --- Claude Code auto memory ----------------------------------------------------------------------
+
+
+def _claude_memory_endpoint(config: object) -> str:
+    """`<host>:path:<dir>`: the machine (hostname, normalized as Hasher.host) and the directory's
+    absolute path, normalized by os.path.normpath. The same path on two machines is two stores."""
+    host, path = _field(config, "host"), _field(config, "path")
+    if not isinstance(host, str) or not isinstance(path, str) or not path.startswith("/"):
+        raise _Unparsed
+    name = normalize_host(host)
+    if not _HOSTNAME.fullmatch(name) or ":" in name or "/" in name:
+        raise _Unparsed
+    return f"{name}:path:{os.path.normpath(path)}"
+
+
 # --- git ----------------------------------------------------------------------------------------
 
 
@@ -424,7 +442,7 @@ def provider_name(provider: object) -> str:
 def endpoint(provider: str, config: object) -> str:
     """The plain endpoint string that is hashed; never sent, logged or raised."""
     try:
-        if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM):
+        if provider in ("pgvector", "qdrant", "git", MEM0_PLATFORM, CLAUDE_MEMORY):
             for name in _TEXT_FIELDS:  # any value that is not valid Unicode, read or not
                 value = _field(config, name)
                 if isinstance(value, str):
@@ -437,6 +455,8 @@ def endpoint(provider: str, config: object) -> str:
             text = _git_endpoint(config)
         elif provider == MEM0_PLATFORM:
             text = _mem0_platform_endpoint(config)
+        elif provider == CLAUDE_MEMORY:
+            text = _claude_memory_endpoint(config)
         else:
             return DEFAULT
         _check_utf8(text)
@@ -454,6 +474,8 @@ def collection_name(config: object, provider: str = "") -> str:
     name = _field(config, "collection_name")
     if isinstance(name, str) and name:
         return name
+    if provider == CLAUDE_MEMORY:
+        return CLAUDE_MEMORY_COLLECTION
     return GIT_COLLECTION if provider == "git" else DEFAULT_COLLECTION
 
 
@@ -467,8 +489,9 @@ def collection_hash(hasher: Hasher, name: str) -> str:
 
 def store_ref(provider: str, config: object, hasher: Hasher, override: StoreRefOverride | None = None) -> str:
     """The store ref for a Mem0 `vector_store` (provider name and its config object or dict), for
-    a git repository (provider "git", config {"url": <origin remote URL or None>}), or for a hosted
-    Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"})."""
+    a git repository (provider "git", config {"url": <origin remote URL or None>}), for a hosted
+    Mem0 project (provider "mem0_platform", config a `MemoryClient` or {"host", "project_id"}), or for
+    a Claude Code auto-memory directory (provider "claude_memory", config {"host", "path"})."""
     prov = provider_name(provider)
     name = collection_name(config, prov)
     if override is not None:
